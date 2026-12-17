@@ -441,3 +441,48 @@ Everything else still open (`@graphql-tools/utils`, `webpack-dev-middleware`,
 is unchanged from the 2026-10-07 table. `braces` and `sprintf-js` no longer
 appear in the audit. The baseline is now the exact observed count (low 9,
 moderate 5, high 19, critical 0).
+
+## Baseline re-set on 2026-12-18: in-range re-resolution, high 32 -> 16, critical 3 -> 0, moderate 59 -> 19
+
+Advisories published since 2026-10-24 had taken `main` to low 9, moderate 59,
+high 32, critical 3, so the gate was already red. A lockfile re-resolution
+(no `package.json` change, no added or duplicated packages) closes every one
+that has a patched release inside the declared range:
+
+| Package | Was | Now | Where it runs |
+|---|---|---|---|
+| `cross-spawn` (alerts 47, 51) | 7.0.6 | 7.1.2 | build and lint tooling |
+| `engine.io` (alerts 45, 48) | 6.6.11 | 6.6.13 | `gatsby develop` socket server |
+| `ws` (alert 46) | 8.21.3 | 8.23.3 | `gatsby develop`, within the `^8.21.0` override |
+| `terser` (alert 44) | 5.51.2 | 5.51.4 | webpack minifier, build time |
+| `semver` 5 / 6 / 7 (alert 55 and the 6.x and 7.x advisories) | 5.7.2 / 6.3.1 / 7.8.5 | 5.7.3 / 6.3.2 / 7.8.6 | build tooling |
+| `joi` | 17.13.8 | 17.13.9 | runtime, in the browser bundle: validates the mint, transfer, list and buy forms and addresses; direct dependency, same major. The advisory is `email({ multiple })`, which `src` never calls |
+| `follow-redirects` | 1.16.1 | 1.16.3 | build-time downloads |
+| `qs` | 6.16.0 | 6.17.2 | inside the existing `^6.16.0` override |
+
+### Still open (alerts 42, 49, 50, 52, 53, 54)
+
+- `decode-uri-component` (alert 42, high): the fix, 0.5.1, is ESM-only.
+  Gatsby's `query-string` 6 calls `require("decode-uri-component")` as a function;
+  with 0.5.1 that `require` returns `{ __esModule, default }` (checked on Node
+  22), so an override would break it. Only `query-string` 10 drops the
+  dependency; it is Gatsby's own, not ours. Deferred.
+- `css-what` (alerts 52-54, moderate): reached through
+  `css-select` 4 on three build-time routes (`node-html-parser`, `gatsby-cli >
+  pretty-error > renderkid`, and `css-minimizer-webpack-plugin > cssnano > svgo`),
+  which need `css-what` 6; the fix is two majors away. Each advisory counts once
+  per route (9 moderate). Build time, parsing our own HTML. Deferred.
+- `glob` (alert 49, moderate): fix is 14.0.6, seven majors past the glob 7 that Gatsby
+  and Babel tooling call (mostly `glob.sync`). Build tooling (5 moderate). Deferred.
+- `webpack-dev-middleware` (alert 50, high): `gatsby develop` only, two majors
+  past Gatsby's `^5.3.4` (see 2026-09-30). Deferred.
+
+The baseline is now the exact observed count (low 9, moderate 19, high 16,
+critical 0). Moderate rises from 5 because new advisories on `css-what` (9) and
+`glob` (5), published after 2026-10-24, are deferred above; high falls from 19
+to 16 (`http-cache-semantics` no longer appears, `decode-uri-component` adds
+one). `sharp` (9 high), `@graphql-tools/utils` (5 high), `file-type` (3),
+`@parcel/reporter-dev-server` (1) and `elliptic` (9 low) are unchanged from the
+2026-10-24 section. `qs` 6.17.2 and `ws` 8.23.3 sit outside `body-parser` and
+`socket.io-adapter` pins but inside our `resolutions`; both run in
+`gatsby develop` only.

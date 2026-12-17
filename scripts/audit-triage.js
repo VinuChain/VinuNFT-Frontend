@@ -26,6 +26,9 @@ const path = require("node:path");
 // ranges (no package.json change): critical 2 -> 0, high 28 -> 22, moderate
 // 32 -> 26. See the 2026-09-14 section of docs/dependency-audit-triage.md.
 //
+// Re-set 2026-12-18: moderate 5 -> 19 (deferred css-what x9, glob x5 advisories
+// published since 2026-10-24), high 19 -> 16; see docs/dependency-audit-triage.md.
+//
 // Ratchet, re-set 2026-09-01 after the dependency remediation described in
 // docs/dependency-audit-triage.md. Previous ceiling (2026-08-20) was
 // low 109, moderate 153, high 252, critical 39 — 553 advisories carried as one
@@ -51,8 +54,8 @@ const path = require("node:path");
 const baseline = {
     info: 0,
     low: 9,
-    moderate: 5,
-    high: 19,
+    moderate: 19,
+    high: 16,
     critical: 0,
 };
 
