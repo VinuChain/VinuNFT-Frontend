@@ -1,13 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { diffInvariants, loadPins } from "../scripts/deployed-invariants.mjs";
+import { ethers } from "ethers";
+import {
+    commissionAccountNote,
+    diffInvariants,
+    loadPins,
+} from "../scripts/deployed-invariants.mjs";
 
 const pinned = loadPins();
 
+// Fixed addresses for the custody cases, so repinning the owner or the
+// commission account changes no test here.
+const DEPLOYER = pinned._deployer;
+const VINUSAFE = "0xA529d46D97C9be7b93F44A9A0Ca4672C4591B93a";
+const TREASURY = "0x000000000000000000000000000000000000bEEF";
+
+/** The committed pins with marketplace views replaced, as a repin would. */
+const repinned = (views) => {
+    const copy = structuredClone(pinned);
+    Object.assign(copy.marketplace.views, views);
+    return copy;
+};
+
 /** The live values as verify-deployed-truth.mjs captures them, unmutated. */
-const asPinned = () =>
+const stateMatching = (pins) =>
     Object.fromEntries(
-        Object.entries(pinned)
+        Object.entries(pins)
             .filter(([name]) => !name.startsWith("_"))
             .map(([name, pin]) => [
                 name,
@@ -15,43 +33,99 @@ const asPinned = () =>
             ])
     );
 
+const sorted = (lines) => [...lines].sort();
+
+// Every expected message is built from the pins in use, so a custody repin
+// (#26, #27) is a pin-file change only; test/repinIsPinOnly.test.mjs runs
+// this unchanged file against repinned copies to prove it.
+const views = pinned.marketplace.views;
+
 test("chain state matching the pin reports no drift", () => {
-    assert.deepEqual(diffInvariants(asPinned(), pinned), []);
+    assert.deepEqual(diffInvariants(stateMatching(pinned), pinned), []);
 });
 
 test("every admin lever moving is reported, one line each", () => {
-    const actual = asPinned();
-    actual.marketplace.views.paused = "true";
-    actual.marketplace.views.platformFeePercentage = "1000";
-    actual.marketplace.views.commissionAccount =
-        "0xdEaD000000000000000000000000000000000000";
-    actual.marketplace.views.PLATFORM_FEE_TIMELOCK = "3600";
-    actual.image.codeHash = `0x${"11".repeat(32)}`;
+    const actual = stateMatching(pinned);
+    const drifted = {
+        paused: views.paused === "true" ? "false" : "true",
+        platformFeePercentage: views.platformFeePercentage === "1000" ? "1001" : "1000",
+        commissionAccount:
+            views.commissionAccount === "0xdEaD000000000000000000000000000000000000"
+                ? "0xdEaD000000000000000000000000000000000001"
+                : "0xdEaD000000000000000000000000000000000000",
+        PLATFORM_FEE_TIMELOCK: views.PLATFORM_FEE_TIMELOCK === "3600" ? "3601" : "3600",
+    };
+    Object.assign(actual.marketplace.views, drifted);
+    const imageHash = `0x${"11".repeat(32)}`;
+    actual.image.codeHash = imageHash;
 
-    const diffs = diffInvariants(actual, pinned);
-    assert.equal(diffs.length, 5, diffs.join("\n"));
-    assert.match(
-        diffs.join("\n"),
-        /platformFeePercentage: pinned 500, chain reports 1000/
-    );
-    assert.match(diffs.join("\n"), /paused: pinned false, chain reports true/);
-    assert.match(
-        diffs.join("\n"),
-        /commissionAccount: pinned 0x12BD0b15D5010De455DCe7944265Fe1D35a84023, chain reports 0xdEaD/
-    );
-    assert.match(
-        diffs.join("\n"),
-        /PLATFORM_FEE_TIMELOCK: pinned 604800, chain reports 3600/
-    );
-    assert.match(diffs.join("\n"), /image: deployed bytecode hash changed/);
+    assert.deepEqual(sorted(diffInvariants(actual, pinned)), sorted([
+        ...Object.entries(drifted).map(
+            ([fn, got]) => `marketplace.${fn}: pinned ${views[fn]}, chain reports ${got}`
+        ),
+        `image: deployed bytecode hash changed — pinned ${pinned.image.codeHash}, chain reports ${imageHash}`,
+    ]));
 });
 
 test("a pinned view that stops answering is drift, not silence", () => {
-    const actual = asPinned();
+    const actual = stateMatching(pinned);
     delete actual.marketplace.views.owner;
     assert.deepEqual(diffInvariants(actual, pinned), [
-        "marketplace.owner: pinned 0x12BD0b15D5010De455DCe7944265Fe1D35a84023, but the call no longer answers",
+        `marketplace.owner: pinned ${views.owner}, but the call no longer answers`,
     ]);
+});
+
+// The verifier decodes addresses through ethers (checksummed) and compares
+// strings exactly, so the owner repin must use the checksummed form.
+test("an owner pinned to VinuSafe matches a chain reporting VinuSafe; the lowercase pin does not", () => {
+    const live = stateMatching(pinned);
+    live.marketplace.views.owner = VINUSAFE;
+
+    const safePin = repinned({ owner: VINUSAFE });
+    assert.deepEqual(diffInvariants(live, safePin), []);
+    assert.equal(
+        live.marketplace.views.commissionAccount,
+        safePin.marketplace.views.commissionAccount,
+        "the commission account pin is untouched by the owner repin"
+    );
+
+    const lowerPin = repinned({ owner: VINUSAFE.toLowerCase() });
+    assert.deepEqual(diffInvariants(live, lowerPin), [
+        `marketplace.owner: pinned ${VINUSAFE.toLowerCase()}, chain reports ${VINUSAFE}`,
+    ]);
+});
+
+test("the deployer pin is a checksummed address", () => {
+    assert.equal(DEPLOYER, ethers.utils.getAddress(DEPLOYER));
+});
+
+// The backend rule names the deployer, not the owner, so the owner is not an
+// input: today's state and "keep" after the transfer (owner VinuSafe) are the
+// same row, and a rotation clears the note whoever owns the contract.
+test("readiness: the commission-account note follows the deployer, not the owner", () => {
+    for (const [commission, warns, why] of [
+        [DEPLOYER, true, "today, and keep after the transfer: commission is the deployer"],
+        [DEPLOYER.toLowerCase(), true, "the same, in different checksum casing"],
+        [VINUSAFE, false, "rotation to VinuSafe"],
+        [TREASURY, false, "rotation to a third-party treasury"],
+    ]) {
+        const note = commissionAccountNote(commission, DEPLOYER);
+        if (warns) {
+            assert.equal(
+                note,
+                `commerce: commissionAccount is the deployer (${DEPLOYER}), which the backend's AGENTS.md forbids. ` +
+                    "Only an owner-only setCommissionAccount call can change it.",
+                why
+            );
+        } else {
+            assert.equal(note, null, why);
+        }
+    }
+});
+
+test("readiness: a missing deployer pin fails loudly instead of passing silently", () => {
+    assert.throws(() => commissionAccountNote(DEPLOYER, undefined), /deployer is not an address/);
+    assert.throws(() => commissionAccountNote("", DEPLOYER), /commissionAccount is not an address/);
 });
 
 // The reason pinning is by explicit key: a generic "pin every zero-arg view"
