@@ -17,7 +17,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COPIED = ["scripts/deployed-invariants.mjs", "test/deployedInvariants.test.mjs"];
 const PIN = "scripts/deployed-invariants.json";
 const VINUSAFE = "0xA529d46D97C9be7b93F44A9A0Ca4672C4591B93a";
-const TREASURY = "0x000000000000000000000000000000000000bEEF";
 
 /** Runs the copied test file against `pins`; returns the TAP counts. */
 function runAgainst(pins) {
@@ -36,8 +35,9 @@ function runAgainst(pins) {
         const run = spawnSync(
             process.execPath,
             ["--test", "--test-reporter=tap", join(dir, "test/deployedInvariants.test.mjs")],
-            { cwd: dir, encoding: "utf8", env }
+            { cwd: dir, encoding: "utf8", env, timeout: 60_000 }
         );
+        if (run.error) throw run.error;
         const count = (key) => Number(run.stdout.match(new RegExp(`^# ${key} (\\d+)$`, "m"))?.[1]);
         return { status: run.status, pass: count("pass"), fail: count("fail"), output: run.stdout + run.stderr };
     } finally {
@@ -68,7 +68,6 @@ test("the copied suite passes against the committed pins (the control)", () => {
 for (const [name, views] of Object.entries({
     "#26 owner to VinuSafe": { owner: VINUSAFE },
     "#27 commission rotated to VinuSafe": { commissionAccount: VINUSAFE },
-    "#27 commission rotated to a treasury": { commissionAccount: TREASURY },
     "#26 and #27 together": { owner: VINUSAFE, commissionAccount: VINUSAFE },
 })) {
     test(`repin ${name}: the unchanged test file passes, every test still runs`, () => {

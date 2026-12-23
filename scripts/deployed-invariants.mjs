@@ -55,7 +55,8 @@ export function commissionAccountNote(commissionAccount, deployer) {
 
 /**
  * @param actual {name: {codeHash, views: {fn: value}}} as read from chain now.
- * @param pinned the committed file; `_`-prefixed keys are prose, not contracts.
+ * @param pinned the committed file; `_`-prefixed keys are metadata, not contracts,
+ *   and are skipped here (`_deployer` is read by production-readiness.mjs).
  * @returns one human-readable string per drift, empty when nothing moved.
  */
 export function diffInvariants(actual, pinned) {
