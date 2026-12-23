@@ -486,3 +486,20 @@ one). `sharp` (9 high), `@graphql-tools/utils` (5 high), `file-type` (3),
 2026-10-24 section. `qs` 6.17.2 and `ws` 8.23.3 sit outside `body-parser` and
 `socket.io-adapter` pins but inside our `resolutions`; both run in
 `gatsby develop` only.
+
+## 2026-12-24
+
+Re-resolved inside the declared ranges: `postcss-selector-parser` 7.1.8
+(alert 57, resolution floor raised), `axios` 1.21.1 (through Gatsby's `^1.6.4`)
+and `http-cache-semantics` 4.3.0 (closes the advisory deferred as item 35).
+
+`domutils` (alert 56 and four advisories published 2026-12-22; 6 high, 9
+moderate by path): the fix is 4.1.0, and the parents need `^2` (`css-select` 4,
+`htmlparser2` 6) or `^3` (`htmlparser2` 9 in `add_csp.js`). The sinks are
+`removeSubsets`, `getText`, `findOne`, `uniqueSort` and `getFeed` on untrusted
+documents. Every route here is build tooling that parses our own HTML, and
+`add_csp.js` uses only the `htmlparser2` tokenizer. Deferred.
+
+The baseline is the observed count: low 9, moderate 23, high 22, critical 0.
+Moderate is 19 + 9 (`domutils`) - 5 (`glob`, which the audit no longer reports,
+so its entry above is closed). High is 16 + 6 (`domutils`).
