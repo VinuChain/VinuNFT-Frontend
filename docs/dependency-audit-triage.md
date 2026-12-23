@@ -510,6 +510,6 @@ so its entry above is closed). High is 16 + 6 (`domutils`).
 
 `axios` re-resolved inside Gatsby's `^1.6.4`, from 1.21.1 to 1.23.0 (lockfile
 only). This closes GHSA-26pv-57r2-4g6r (`allowAbsoluteUrls` bypass; patched
->=1.22.0), which reached `yarn audit` after the 1.21.1 bump above and took
+`>=1.22.0`), which reached `yarn audit` after the 1.21.1 bump above and took
 moderate to 24. 1.23.0 also drops its `proxy-from-env` dependency. The
 baseline is unchanged at low 9, moderate 23, high 22, critical 0.
