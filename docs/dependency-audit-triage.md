@@ -486,3 +486,22 @@ one). `sharp` (9 high), `@graphql-tools/utils` (5 high), `file-type` (3),
 2026-10-24 section. `qs` 6.17.2 and `ws` 8.23.3 sit outside `body-parser` and
 `socket.io-adapter` pins but inside our `resolutions`; both run in
 `gatsby develop` only.
+
+## 2026-12-24
+
+Re-resolved inside the declared ranges: `postcss-selector-parser` 7.1.8
+(alert 57, resolution floor raised), `axios` 1.21.1 (through Gatsby's `^1.6.4`)
+and `http-cache-semantics` 4.3.0 (advisory GHSA-f27v).
+
+`domutils`, counted by the gate: five advisories (GHSA-42h4, 67qx, 5pwf, f3vc,
+pvqx; 6 high, 9 moderate by path) on 2.8.0. The fix is 4.1.0 and `css-select` 4
+needs `^2.8.0`. Every route is build tooling parsing our own HTML. Deferred.
+
+Alert 56 (GHSA-qx47, `find`/`findAll`) is not in the gate count: it is on
+`domutils` 3.x under our devDependency `htmlparser2` 9, and the gate reads only
+`dependencies`. It is fixable by moving to `htmlparser2` 12, a major that needs
+Node 20.19+. `add_csp.js` uses only the tokenizer, so it is deferred.
+
+The baseline is the observed count: low 9, moderate 23, high 22, critical 0.
+Moderate is 19 + 9 (`domutils`) - 5 (`glob`, which the audit no longer reports,
+so its entry above is closed). High is 16 + 6 (`domutils`).

@@ -26,6 +26,10 @@ const path = require("node:path");
 // ranges (no package.json change): critical 2 -> 0, high 28 -> 22, moderate
 // 32 -> 26. See the 2026-09-14 section of docs/dependency-audit-triage.md.
 //
+// Re-set 2026-12-24: moderate 19 -> 23 (+9 domutils, -5 glob no longer
+// reported), high 16 -> 22 (+6 domutils). No in-range
+// domutils fix; see docs/dependency-audit-triage.md.
+//
 // Re-set 2026-12-18: moderate 5 -> 19 (deferred css-what x9, glob x5 advisories
 // published since 2026-10-24), high 19 -> 16; see docs/dependency-audit-triage.md.
 //
@@ -54,8 +58,8 @@ const path = require("node:path");
 const baseline = {
     info: 0,
     low: 9,
-    moderate: 19,
-    high: 16,
+    moderate: 23,
+    high: 22,
     critical: 0,
 };
 
