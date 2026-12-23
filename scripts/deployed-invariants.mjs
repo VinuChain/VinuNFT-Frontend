@@ -24,6 +24,35 @@ export function loadPins(file = PIN_FILE) {
     return JSON.parse(readFileSync(file, "utf8"));
 }
 
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+/**
+ * The backend's custody rule (VinuNFT-Backend AGENTS.md, "Production
+ * deployment rule"): the deployer key is never the commission account. The
+ * rule names the deployer, not the owner, so it still applies once ownership
+ * moves to a multisig, and rotating the commission account to that multisig
+ * satisfies it.
+ *
+ * @param commissionAccount the Marketplace's live commissionAccount().
+ * @param deployer the pinned deployer (`_deployer` in deployed-invariants.json).
+ * @returns the readiness note to print, or null when the rule holds.
+ */
+export function commissionAccountNote(commissionAccount, deployer) {
+    for (const [label, value] of [
+        ["commissionAccount", commissionAccount],
+        ["deployer", deployer],
+    ]) {
+        if (typeof value !== "string" || !ADDRESS.test(value)) {
+            throw new Error(`${label} is not an address: ${value}`);
+        }
+    }
+    if (commissionAccount.toLowerCase() !== deployer.toLowerCase()) return null;
+    return (
+        `commerce: commissionAccount is the deployer (${deployer}), which the backend's AGENTS.md forbids. ` +
+        "Only an owner-only setCommissionAccount call can change it."
+    );
+}
+
 /**
  * @param actual {name: {codeHash, views: {fn: value}}} as read from chain now.
  * @param pinned the committed file; `_`-prefixed keys are prose, not contracts.

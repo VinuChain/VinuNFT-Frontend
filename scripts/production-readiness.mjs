@@ -30,6 +30,7 @@ import * as configModule from "../src/config.js";
 import * as abiModule from "../src/common/abi.js";
 import * as nftInfoModule from "../src/common/nftInfo.js";
 import * as wanbridgeModule from "../src/common/wanbridge.js";
+import { commissionAccountNote, loadPins } from "./deployed-invariants.mjs";
 
 // tsx CJS interop: named exports from src/ land on the .default namespace.
 // The same shape the test suite uses (see test/wanbridge-amounts.test.mjs).
@@ -203,21 +204,18 @@ const probes = {
     },
 
     async commerce() {
-        const [paused, fee, commission, owner] = await Promise.all([
+        const [paused, fee, commission] = await Promise.all([
             marketplace.paused(),
             marketplace.platformFeePercentage(),
             marketplace.commissionAccount(),
-            marketplace.owner(),
         ]);
         if (paused) throw new Error("the marketplace is paused — nothing can be listed or bought");
         if (fee.toString() !== "500") throw new Error(`platform fee is ${fee} bps, expected 500`);
         if (commission === ethers.constants.AddressZero) throw new Error("commissionAccount is the zero address");
-        if (commission.toLowerCase() === owner.toLowerCase()) {
-            notes.push(
-                `commerce: commissionAccount == owner (${owner}), which the backend's AGENTS.md forbids. ` +
-                    "Only an owner-only setCommissionAccount call can change it."
-            );
-        }
+        // The rule names the deployer, not the owner: ownership moving to a
+        // multisig must neither silence it nor make a rotation look wrong.
+        const custody = commissionAccountNote(commission, loadPins()._deployer);
+        if (custody) notes.push(custody);
         const count = await marketplace.listingCount(config.contractAddresses.v1.text, 1);
         if (count.isZero()) {
             notes.push("commerce: text token 1 currently has no listings");
