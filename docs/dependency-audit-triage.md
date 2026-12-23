@@ -491,14 +491,16 @@ one). `sharp` (9 high), `@graphql-tools/utils` (5 high), `file-type` (3),
 
 Re-resolved inside the declared ranges: `postcss-selector-parser` 7.1.8
 (alert 57, resolution floor raised), `axios` 1.21.1 (through Gatsby's `^1.6.4`)
-and `http-cache-semantics` 4.3.0 (closes the advisory deferred as item 35).
+and `http-cache-semantics` 4.3.0 (advisory GHSA-f27v).
 
-`domutils` (alert 56 and four advisories published 2026-12-22; 6 high, 9
-moderate by path): the fix is 4.1.0, and the parents need `^2` (`css-select` 4,
-`htmlparser2` 6) or `^3` (`htmlparser2` 9 in `add_csp.js`). The sinks are
-`removeSubsets`, `getText`, `findOne`, `uniqueSort` and `getFeed` on untrusted
-documents. Every route here is build tooling that parses our own HTML, and
-`add_csp.js` uses only the `htmlparser2` tokenizer. Deferred.
+`domutils`, counted by the gate: five advisories (GHSA-42h4, 67qx, 5pwf, f3vc,
+pvqx; 6 high, 9 moderate by path) on 2.8.0. The fix is 4.1.0 and `css-select` 4
+needs `^2.8.0`. Every route is build tooling parsing our own HTML. Deferred.
+
+Alert 56 (GHSA-qx47, `find`/`findAll`) is not in the gate count: it is on
+`domutils` 3.x under our devDependency `htmlparser2` 9, and the gate reads only
+`dependencies`. It is fixable by moving to `htmlparser2` 12, a major that needs
+Node 20.19+. `add_csp.js` uses only the tokenizer, so it is deferred.
 
 The baseline is the observed count: low 9, moderate 23, high 22, critical 0.
 Moderate is 19 + 9 (`domutils`) - 5 (`glob`, which the audit no longer reports,
