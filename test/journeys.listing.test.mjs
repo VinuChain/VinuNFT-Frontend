@@ -151,9 +151,11 @@ const isApprovalRead = (data) =>
     data?.startsWith(nftIface.getSighash("isApprovedForAll"));
 
 /**
- * Let React draw 50 ms late, so the wallet always answers before the next
- * drawing. The page then clears and refills the owned amount in one go, and the
- * List dialog stays mounted instead of starting over. Otherwise it is a race.
+ * Let React draw only once the wallet has gone 20 timer turns without a call, so
+ * it has always answered before the next drawing. The page then clears and
+ * refills the owned amount in one go, and the List dialog stays mounted instead
+ * of starting over. Turns and not milliseconds, because ethers waits a turn
+ * between calls, and on a busy machine that has taken longer than any fixed wait.
  */
 const drawLate = (page) =>
     page.addInitScript(() => {
@@ -161,8 +163,18 @@ const drawLate = (page) =>
         window.MessageChannel = function () {
             const channel = new Channel();
             const post = channel.port2.postMessage.bind(channel.port2);
-            channel.port2.postMessage = (message) =>
-                setTimeout(() => post(message), 50);
+            channel.port2.postMessage = (message) => {
+                let calls = -1;
+                let quiet = 0;
+                const turn = () => {
+                    const now = window.__walletCalls?.length ?? 0;
+                    quiet = now === calls ? quiet + 1 : 0;
+                    calls = now;
+                    if (quiet >= 20) post(message);
+                    else setTimeout(turn, 0);
+                };
+                turn();
+            };
             return channel;
         };
     });

@@ -692,9 +692,11 @@ test(
     async () => {
         const answers = { ...buyFixture(), ...paymentBalance("0") };
         let mined = false;
+        let held = Promise.resolve();
         const { page, context } = await openNft(answers, nativeBalance("10"), () => ({
-            eth_getTransactionReceipt: (body) =>
-                mined
+            eth_getTransactionReceipt: async (body) => {
+                await held;
+                return mined
                     ? {
                           ...chainReceipt({
                               blockNumber: RECEIPT_BLOCK,
@@ -702,7 +704,8 @@ test(
                           }),
                           transactionHash: body.params[0],
                       }
-                    : null,
+                    : null;
+            },
         }));
         try {
             await openBuyModal(page);
@@ -715,11 +718,17 @@ test(
             await waitForTextMatch(alerts(page), /couldn't read its\s+result/);
             await assertExplorerLink(page);
 
+            // Held, so the next click can't come before this check has ended:
+            // it would land on the step that the check brings up.
+            let answer;
+            held = new Promise((resolve) => (answer = resolve));
             await footerButton(page).click();
+            await footerReads(page, /^Waiting for VinuChain/);
+            answer();
             await footerReads(page, /^Check again$/);
 
-            mined = true;
             await setChainAnswers(page, paymentBalance(PRICE_RAW.toString()));
+            mined = true;
             await clickFooter(page, /^Check again$/);
             await footerReads(page, approveLabel);
             assert.deepEqual(await stepStates(page), [
@@ -1575,6 +1584,48 @@ test(
             await page.evaluate(() => window.__release());
             await page.waitForFunction(() => window.__answered);
             assert.equal(await owned(5).count(), 1);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a late balance from before a purchase does not replace the newer one",
+    { skip: !hasBuild },
+    async () => {
+        const holding = (amount) =>
+            buyFixture({
+                allowance: PLENTY,
+                balances: { [SELLER]: 10, [TEST_ACCOUNT]: amount },
+            });
+        const { page, context } = await openNft({
+            ...holding(1),
+            ...paymentBalance(PLENTY),
+        });
+        const owned = (amount) =>
+            page.getByText(`Owned: ${amount}`, { exact: true });
+        const buy = async (sent) => {
+            await openBuyModal(page);
+            await clickBuyFooter(page);
+            await waitForWalletCalls(page, "eth_sendTransaction", sent);
+        };
+        try {
+            await owned(1).waitFor();
+            await holdFirstRead(
+                page,
+                `0x00fdd58e${TEST_ACCOUNT.slice(2).toLowerCase().padStart(64, "0")}`
+            );
+            // Unlike a Retry, a purchase reads again without clearing the page.
+            await buy(1);
+            await page.waitForFunction(() => window.__held);
+
+            await setChainAnswers(page, holding(3));
+            await buy(2);
+            await owned(3).waitFor();
+            await page.evaluate(() => window.__release());
+            await page.waitForFunction(() => window.__answered);
+            assert.equal(await owned(3).count(), 1);
         } finally {
             await context.close();
         }

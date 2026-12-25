@@ -220,9 +220,10 @@ export default function BuyModal({
     }, [isOpen, walletProvider, paymentToken]);
 
     // Whichever dialog started the step, the open one reads again when it ends.
+    // A closed one has no funds, so nothing there is out of date.
     useEffect(() => {
-        if (isOpen && refreshing) loadFunds();
-    }, [isOpen, refreshing, ended]);
+        if (refreshing) loadFunds();
+    }, [refreshing, ended]);
 
     useEffect(() => {
         if (!isOpen || !wrapAmount || funds.native.lt(wrapAmount)) {
