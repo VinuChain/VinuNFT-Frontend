@@ -2,8 +2,8 @@
  * Swap which wallet the page is listening to.
  *
  * Detaches through the public listener API. Clearing a provider's private
- * `_events` map misses providers without one, such as SafePal, and a wallet the
- * user switched away from could then still replace or disconnect the current one.
+ * `_events` map would miss any provider without one, and a wallet the user
+ * switched away from could then still replace or disconnect the current one.
  */
 
 let current = null;

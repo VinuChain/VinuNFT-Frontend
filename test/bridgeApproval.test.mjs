@@ -12,7 +12,6 @@ import {
     waitUntil,
     waitForWalletCalls,
     appConfig,
-    TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
 
 /**
@@ -131,11 +130,8 @@ async function runBridge(browser, origin, createBody, options = {}) {
     // First input is the amount; the destination is prefilled with the connected
     // account because the target chain is EVM.
     await page.locator("input").first().fill("5");
-    // No wait here on purpose: measured, not assumed. The fees on this route are
-    // flat, so nothing rendered is computed from the amount, and the submit
-    // button below is auto-waited for by its own label. Setting the sleep that
-    // used to sit here to zero left the file green at load average ~45, so it
-    // was buying nothing.
+    // No wait needed: the fees on this route are flat, so nothing rendered is
+    // computed from the amount.
     await page
         .locator("button", { hasText: /Bridge with WanBridge/i })
         .first()
@@ -170,7 +166,6 @@ test(
                 { chain: { receipt: null } }
             );
 
-            // Held pending, so this is the prompt still being on screen.
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
             const sends = (await walletCalls(page)).filter(
                 (call) => call.method === "eth_sendTransaction"

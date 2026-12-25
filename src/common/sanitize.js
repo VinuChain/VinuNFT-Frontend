@@ -12,8 +12,9 @@ import schemas from "./schemas";
  * `sanitizeMarkdown` and `sanitizeHtml` render published content and the editor
  * preview uses `markdownRehypePlugins`; `test/sanitize.test.mjs` attacks all
  * three. The preview must never allow more than the final render, but the two do
- * not look the same yet: the editor adds GitHub tables, strikethrough and task
- * lists, which the final render shows as plain text.
+ * not look the same yet: the editor also renders GitHub Flavored Markdown
+ * (tables, strikethrough, task lists, bare links, footnotes), and the final
+ * render does not.
  *
  * Sanitisation is the first of two layers. Both viewers additionally render the
  * result into `<iframe sandbox="allow-same-origin">`, so even a bypass here
@@ -27,9 +28,8 @@ import schemas from "./schemas";
  * The rehype plugin list for the Markdown editor's live preview.
  *
  * `@uiw/react-md-editor` renders its own preview, so it cannot call
- * `sanitizeMarkdown` directly. Exporting the plugin list keeps the preview and
- * the published render on one schema by construction rather than by two places
- * happening to name the same one.
+ * `sanitizeMarkdown` directly. The schema here must stay the one
+ * `sanitizeMarkdown` uses.
  */
 export function markdownRehypePlugins() {
     return [() => rehypeSanitize(schemas.validMarkdown)];

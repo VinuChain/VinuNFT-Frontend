@@ -90,8 +90,8 @@ test("the fixture is the complete deployed history, not a sample", () => {
 test("listing text:1:1 folds to amount 3, matching the live listings() read", () => {
     const state = fullIndex();
     // The flagship assertion. A last-writer-wins fold over TokenListed alone
-    // reports 4 — the last TokenListed for this listing says 4 — but two
-    // purchases decremented it with no TokenListed following. The chain says 3.
+    // reports 4 — the last TokenListed for this listing says 4 — but a purchase
+    // decremented it with no TokenListed following. The chain says 3.
     assert.equal(
         state.listings[TEXT_1_1].amount,
         fixture.liveReads["listings(text,1,1)"].amount
@@ -423,11 +423,12 @@ test("creator is read once per token, never once per event", async () => {
         fixture.liveReads["authorOf(text,1)"],
         resolved.tokens["text:1"].creator
     );
-    // text:1 carries eight indexed records; a per-event read would call eight
-    // times for that token alone.
-    assert.ok(
+    // text:1 carries 13 indexed records; a per-event read would call 13 times
+    // for that token alone.
+    assert.equal(
         queryEvents(state, { filter: { tokenId: "1", nftType: "text" }, limit: 100 })
-            .rows.length >= 8
+            .rows.length,
+        13
     );
     assert.equal(calls.filter((c) => c === `${TEXT}:1`).length, 1);
     assert.equal(calls.length, Object.keys(state.tokens).length);
@@ -513,8 +514,8 @@ test("both real sales index a fee split that matches their receipt legs", () => 
         assert.equal(legs.length, 3, "each sale pays three ERC-20 legs");
 
         state = annotateSale(state, id, {
-            // Read at the sale's own block: this RPC serves archive state, so
-            // there is no reason to substitute the current fee.
+            // Read at the fixture's block, not the sale's. The fee was 500 at
+            // both sales too.
             platformFeeBps: fixture.liveReads.platformFeePercentage,
             royaltyAmount: royaltyOf(
                 expected.total,
@@ -679,8 +680,8 @@ test("the version constant is actually read, and garbage deserialises empty", ()
 // can never redden the gate. Run with VINUNFT_LIVE_RECONCILE=1.
 //
 // The fold stops at the fixture's block but the reads are current, because the
-// public node keeps no state that old. A trade after that block makes this fail
-// until the fixture is captured again.
+// public node has no state for that block. Any transfer, burn, sale or listing
+// change after it can make this fail until the fixture is captured again.
 // ---------------------------------------------------------------------------
 
 test(
@@ -718,9 +719,8 @@ test(
 );
 
 test("paging holds when the last page is exactly the limit", () => {
-    // The 3/5/2 split of the real fixture never exercises an exact-multiple
-    // final page, where an off-by-one in the terminal cursor would silently
-    // drop or repeat the tail.
+    // An off-by-one in the terminal cursor shows only when the last page is
+    // full, where it would drop or repeat the tail.
     const state = fullIndex();
     const total = queryEvents(state, { limit: 1000 }).rows.length;
 

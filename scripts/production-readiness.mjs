@@ -13,9 +13,11 @@
  * key, which turns out to be exercisable, is drift too: it means someone put a
  * key in the environment and the honest write-up of this release is now wrong.
  *
- * Every status here is derived from a chain read or a source read. Nothing is
- * printed from a literal. Third-party hosts (WanBridge, IPFS gateways) get the
- * one exemption: a definite wrong answer fails, a transport error is a note,
+ * Every reads status comes from a chain read or a source read, and every writes
+ * status from the environment and a balance read, unless EXPECTED says the
+ * journey has none. The closing message is fixed text, printed only when they
+ * all match EXPECTED. Third-party hosts (WanBridge, IPFS gateways) get the one
+ * exemption: a definite wrong answer fails, a transport error is a note,
  * because otherwise this gate goes red on somebody else's outage.
  *
  * Run: yarn verify:readiness   (needs network; ~1 minute, mostly the full
@@ -76,7 +78,8 @@ const at = (name) =>
 /**
  * Whether a transaction could actually be sent, derived rather than assumed:
  * a key in the environment with a non-zero balance on chain 207. With none,
- * every write path is blocked and this run may not claim otherwise.
+ * every write path is blocked and this run may not claim otherwise. A malformed
+ * key or a failed balance read counts as blocked too.
  */
 async function writeCapability() {
     const key = process.env.VINUNFT_READINESS_KEY || process.env.DEPLOYER_PRIVATE_KEY;
@@ -164,7 +167,8 @@ const probes = {
     async ownership() {
         const [author, supply, uri] = await Promise.all([
             text.authorOf(1),
-            // Ambiguous, so ethers throws, if the ABI ever gains totalSupply().
+            // Fails if the ABI ever gains totalSupply(): ethers drops the bare
+            // name of an overloaded function.
             text.totalSupply(1),
             text.uri(1),
         ]);

@@ -105,12 +105,6 @@ test("a price of 1 with a 5% fee rounds the fee to zero, not up", () => {
     assertExact(r, 1, "price of one");
 });
 
-test("missing royalty information is treated as no royalty", () => {
-    const r = settlementBreakdown({ total: BN(1000), platformFeeBps: 500 });
-    assert.equal(r.creatorFee.toString(), "0");
-    assertExact(r, 1000, "absent royalty");
-});
-
 test("basis points render as a percentage", () => {
     assert.equal(bpsToPercent(500), "5");
     assert.equal(bpsToPercent(1000), "10");

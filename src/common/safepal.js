@@ -29,7 +29,7 @@ export function findSafePalProvider(win) {
     if (Array.isArray(ethereum.providers)) {
         const hit = ethereum.providers.find((p) => p && p.isSafePal === true);
         if (isProvider(hit)) return hit;
-        // No SafePal in the array: a flagged, usable root is still SafePal.
+        // No usable SafePal in the array: a flagged, usable root is still SafePal.
     }
     return ethereum.isSafePal === true && isProvider(ethereum)
         ? ethereum
