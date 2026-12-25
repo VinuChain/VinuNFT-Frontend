@@ -149,15 +149,34 @@ const activeCard = (page) => page.locator(".modal.is-active .modal-card");
 
 /** True while the focused element is inside the open dialog. */
 const focusIsInDialog = (page) =>
-    page.evaluate(async () => {
-        // The dialog checks where Tab went in a timer of its own.
-        await new Promise((resolve) => setTimeout(resolve));
+    page.evaluate(() => {
         const card = document.querySelector(".modal.is-active .modal-card");
         return Boolean(
             card &&
                 document.activeElement &&
                 card.contains(document.activeElement)
         );
+    });
+
+/**
+ * Take buttons, links and checkboxes out of the dialog's tab order. Safari
+ * skips them by default.
+ */
+const skipControls = (page) =>
+    activeCard(page).evaluate((card) => {
+        for (const node of card.querySelectorAll(
+            'a, button, [type="checkbox"]'
+        ))
+            node.tabIndex = -1;
+    });
+
+/** The focused element, if it is on the page behind the dialog. */
+const focusBehind = (page) =>
+    page.evaluate(() => {
+        const node = document.activeElement;
+        return node === document.body || node.closest(".modal.is-active")
+            ? null
+            : node.outerHTML.slice(0, 120);
     });
 
 /** Where focus is among the open dialog's enabled controls, or "card". */
@@ -267,53 +286,39 @@ for (const modal of MODALS) {
 
                 // Clicking plain text focuses the card itself, which is not one
                 // of its own controls.
-                await page.evaluate(() => {
-                    window.focusedBehind = 0;
-                    document.addEventListener("focusin", ({ target }) => {
-                        if (!target.closest('[role="dialog"]'))
-                            window.focusedBehind++;
-                    });
-                });
                 const title = activeCard(page).locator(".modal-card-title");
-                await title.click();
-                assert.equal(await focusedControl(page), "card");
-                await page.keyboard.press("Shift+Tab");
-                assert.equal(
-                    await focusedControl(page),
-                    "last",
-                    "Shift+Tab from the card must go to the last control"
-                );
+                const loseFocus = () =>
+                    page.evaluate(() => document.activeElement.blur());
+                for (const [key, control] of [
+                    ["Shift+Tab", "last"],
+                    ["Tab", "first"],
+                ]) {
+                    await title.click();
+                    assert.equal(await focusedControl(page), "card");
+                    await page.keyboard.press(key);
+                    assert.equal(
+                        await focusedControl(page),
+                        control,
+                        `${key} from the card must go to the ${control} control`
+                    );
 
-                await title.click();
-                await page.keyboard.press("Tab");
-                assert.equal(await focusedControl(page), "first");
+                    await loseFocus();
+                    await page.keyboard.press(key);
+                    assert.equal(
+                        await focusedControl(page),
+                        control,
+                        `${key} with nothing focused must go into the dialog`
+                    );
+                }
 
-                await trigger.evaluate((node) => node.focus());
-                await page.keyboard.press("Shift+Tab");
-                assert.equal(
-                    await focusedControl(page),
-                    "last",
-                    "Shift+Tab from behind the dialog must go into it"
-                );
-                assert.equal(
-                    await page.evaluate(() => window.focusedBehind),
-                    1,
-                    "only this test may focus the page behind, not Tab"
-                );
-
-                // Safari skips buttons, links and checkboxes on Tab by default.
-                await activeCard(page).evaluate((card) => {
-                    for (const node of card.querySelectorAll(
-                        'a, button, [type="checkbox"]'
-                    ))
-                        node.tabIndex = -1;
-                });
+                await skipControls(page);
                 for (const key of ["Tab", "Shift+Tab"]) {
                     for (let i = 0; i < 6; i++) {
                         await page.keyboard.press(key);
-                        assert.ok(
-                            await focusIsInDialog(page),
-                            `focus escaped the dialog on ${key} with buttons skipped`
+                        assert.equal(
+                            await focusBehind(page),
+                            null,
+                            `${key} reached the page behind the dialog`
                         );
                     }
                 }
@@ -426,105 +431,64 @@ for (const modal of MODALS) {
 }
 
 test(
-    "a second dialog opened from behind the first one can be used",
+    "nothing behind a dialog can take focus until it closes",
     { skip: !hasBuild },
     async () => {
         const { page, context } = await openRoute({
             route: "/nft/?type=text&id=1",
-            answers: ownerAnswers,
+            answers: () =>
+                nftPageAnswers({
+                    balances: { [TEST_ACCOUNT]: 5 },
+                    // Shown in a frame, which can take focus of its own.
+                    uri: "data:text/html,<p>In a frame</p>",
+                }),
         });
         try {
-            const gift = page.locator("button", { hasText: /^Gift$/ }).first();
-            await openModal(page, /^List$/);
-            // The backdrop stops a mouse here, but not a screen reader's click.
-            await gift.evaluate((node) => node.click());
+            await page.locator("iframe").waitFor();
+            // Try to focus everything outside the dialog and the toasts, and
+            // say what accepts it.
+            const focusable = () =>
+                page.evaluate(() =>
+                    [
+                        ...document.querySelectorAll(
+                            "a[href], button, input, iframe, [tabindex]"
+                        ),
+                    ]
+                        .filter((node) => !node.closest(".modal, .Toastify"))
+                        .filter((node) => {
+                            node.focus();
+                            return document.activeElement === node;
+                        })
+                        .map((node) => node.tagName)
+                );
+            assert.ok((await focusable()).includes("IFRAME"));
 
-            const recipient = page.locator('input[name="to"]');
-            await recipient.focus();
-            const focusedName = () =>
-                page.evaluate(() => document.activeElement.name);
-            await page.keyboard.press("Shift+Tab");
-            assert.equal(await focusedName(), "amount");
+            await openModal(page, /^Gift$/);
+            assert.deepEqual(await focusable(), []);
+
+            // The page can still add to itself while the dialog is open.
+            await page.evaluate(() => {
+                const late = document.createElement("input");
+                document.querySelector(".modal").after(late);
+            });
+            await skipControls(page);
+            await page.locator('.modal input[name="amount"]').focus();
             await page.keyboard.press("Tab");
-            assert.equal(
-                await focusedName(),
-                "to",
-                "the first dialog must not move focus in the second"
-            );
-
-            await gift.focus();
             await page.keyboard.press("Tab");
-            assert.ok(
-                await page
-                    .locator('[role="dialog"]', { has: recipient })
-                    .evaluate((card) => card.contains(document.activeElement)),
-                "Tab from behind both must go into the second dialog"
-            );
-        } finally {
-            await context.close();
-        }
-    }
-);
+            assert.equal(await focusBehind(page), null);
+            assert.deepEqual(await focusable(), []);
 
-test(
-    "a dialog takes focus back only while Tab is held down",
-    { skip: !hasBuild },
-    async () => {
-        const { page, context } = await openRoute({
-            route: "/nft/?type=text&id=1",
-            answers: ownerAnswers,
-        });
-        try {
-            // Press Tab, do something else before it is released, and say where
-            // focus is then.
-            const whileTabIsDown = async (action) => {
-                await page
-                    .locator('.modal input[type="number"]')
-                    .first()
-                    .focus();
-                return page.evaluate(async (name) => {
-                    const send = (type, key) =>
-                        document.activeElement.dispatchEvent(
-                            new KeyboardEvent(type, { key, bubbles: true })
-                        );
-                    const pageButton = (label) =>
-                        [...document.querySelectorAll("button")].find(
-                            (node) =>
-                                node.textContent === label &&
-                                !node.closest('[role="dialog"]')
-                        );
-                    send("keydown", "Tab");
-                    // Firefox can move focus well after the keydown event.
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                    if (name === "focus moves behind")
-                        pageButton("Gift").focus();
-                    if (name === "release Tab, then focus moves behind") {
-                        send("keyup", "Tab");
-                        pageButton("Gift").focus();
-                    }
-                    if (name === "close") send("keydown", "Escape");
-                    if (name === "open Gift") pageButton("Gift").click();
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                    const active = document.activeElement;
-                    const dialog = active.closest('[role="dialog"]');
-                    return dialog
-                        ? dialog.querySelector(".modal-card-title").textContent
-                        : `behind: ${active.textContent}`;
-                }, action);
-            };
+            assert.equal(
+                await page.locator(".Toastify").evaluate((node) => node.inert),
+                false,
+                "toasts must stay usable"
+            );
 
-            await openModal(page, /^List$/);
-            assert.equal(
-                await whileTabIsDown("focus moves behind"),
-                "List NFT"
-            );
-            assert.equal(
-                await whileTabIsDown("release Tab, then focus moves behind"),
-                "behind: Gift"
-            );
-            assert.equal(await whileTabIsDown("close"), "behind: List");
-            await openModal(page, /^List$/);
-            assert.equal(await whileTabIsDown("open Gift"), "Gift NFT");
+            await page.keyboard.press("Escape");
+            await page
+                .locator(".modal.is-active")
+                .waitFor({ state: "detached" });
+            assert.equal(await page.locator("[inert]").count(), 0);
         } finally {
             await context.close();
         }
