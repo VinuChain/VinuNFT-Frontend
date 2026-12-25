@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const mod = await import("../src/common/socialPreview.js");
-const { parseNftRoute, socialPreview } = mod.default || mod;
+const { parseNftRoute, socialPreview } = await import(
+    "../src/common/socialPreview.js"
+);
 
 const GENERIC = {
     title: "VinuNFT",

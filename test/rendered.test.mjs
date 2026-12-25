@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     waitForHydration,
     waitForTextMatch,
@@ -32,21 +34,7 @@ const ROUTES = [
     ["/nft/?type=image&id=1", "NFT image detail"],
 ];
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 /** Open a route with chain traffic stubbed, collecting console and page errors. */
 async function open(path, { viewport, reducedMotion } = {}) {
@@ -116,28 +104,6 @@ for (const [path, label] of ROUTES) {
         }
     );
 }
-
-test(
-    "the served document carries the built Content-Security-Policy",
-    { skip: !hasBuild },
-    async () => {
-        // Read the response body, not the hydrated DOM. react-helmet re-renders the
-        // meta tag on hydration and restores the bare `script-src 'self'`
-        // placeholder that add_csp.js uses as its injection anchor. That does not
-        // relax anything — a browser applies a meta CSP while parsing and ignores
-        // later mutations of it — but it does mean the live DOM is the wrong place
-        // to assert the policy.
-        const response = await fetch(`${origin}/`);
-        const html = await response.text();
-        const match = html.match(
-            /<meta[^>]+http-equiv="Content-Security-Policy"[^>]*content="([^"]+)"/i
-        );
-        assert.ok(match, "no CSP meta tag was served");
-        assert.match(match[1], /blob:/);
-        assert.match(match[1], /object-src 'none'/);
-        assert.match(match[1], /'sha256-/);
-    }
-);
 
 // --- mobile -----------------------------------------------------------------
 
@@ -313,24 +279,18 @@ test(
     async () => {
         const { page, context } = await open("/");
         try {
-            const reached = [];
-            for (let i = 0; i < 12; i++) {
+            let reached = false;
+            for (let i = 0; i < 12 && !reached; i++) {
                 await page.keyboard.press("Tab");
-                reached.push(
-                    await page.evaluate(() => {
-                        const el = document.activeElement;
-                        if (!el || el === document.body) return null;
-                        return (
-                            (el.textContent ?? "").trim().slice(0, 40) ||
-                            el.tagName
-                        );
-                    })
+                reached = await page.evaluate(() =>
+                    Boolean(
+                        document.activeElement?.closest(
+                            ".vinunft-header__nav a"
+                        )
+                    )
                 );
             }
-            assert.ok(
-                reached.some((entry) => entry && entry !== "BODY"),
-                "tabbing reached no focusable element"
-            );
+            assert.ok(reached, "tabbing reached no primary navigation link");
         } finally {
             await context.close();
         }
@@ -408,7 +368,7 @@ for (const [path, label] of ROUTES) {
         { skip: !hasBuild },
         async () => {
             const { page, context } = await open(path, {
-                viewport: { width: 375, height: 667 },
+                viewport: PHONE,
             });
             try {
                 // WCAG 2.5.8 AA: 24x24 CSS px minimum for pointer targets.
@@ -524,7 +484,7 @@ test(
     { skip: !hasBuild },
     async () => {
         // routeOffline answers eth_getLogs with [], which is the genuine
-        // zero-event outcome — indistinguishable from "still loading" today.
+        // zero-event outcome — once indistinguishable from "still loading".
         const { page, context } = await openWithRoutes(
             "/activity/",
             async () => {}

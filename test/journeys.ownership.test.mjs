@@ -1,16 +1,23 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { ethers } from "ethers";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     installMockWallet,
     connectWallet,
-    walletCalls,
     waitUntil,
     waitForTextMatch,
     waitForWalletCalls,
+    sends,
+    bodyText,
+    footerButton,
+    openModal,
+    BLOCK,
+    RECEIPT_BLOCK,
     chainMisses,
     chainReceipt,
     answerCall,
@@ -18,10 +25,6 @@ import {
     appConfig as config,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
-
-// See journeys.buy.test.mjs.
-const BLOCK = "0x222e00";
-const RECEIPT_BLOCK = "0x222dff";
 
 const NFT = config.contractAddresses.v1.text;
 const nftIface = new ethers.utils.Interface([
@@ -49,21 +52,7 @@ const ownerFixture = () =>
         approvals: { [TEST_ACCOUNT]: true },
     });
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 async function openNft() {
     const answers = ownerFixture();
@@ -92,18 +81,7 @@ async function openNft() {
     return { page, context, errors };
 }
 
-const sends = async (page) =>
-    (await walletCalls(page)).filter((c) => c.method === "eth_sendTransaction");
-
-const footerButton = (page) => page.locator(".modal-card-foot button").first();
 const modalBody = (page) => page.locator(".modal-card-body");
-
-async function openModal(page, label) {
-    await page.locator("button", { hasText: label }).first().click();
-    // The footer is the control every caller acts on, and it is the last part
-    // of the card to mount.
-    await footerButton(page).waitFor({ state: "visible" });
-}
 
 test(
     "the owner block separates what is owned from what is free to move",
@@ -113,14 +91,11 @@ test(
         try {
             // The two figures are read from the chain after the wallet
             // connects, so the later of them is what says the block is done.
-            const bodyText = async () =>
-                (await page.textContent("body")).replace(/\s+/g, " ");
-            await waitUntil(async () => /Not listed: 2/.test(await bodyText()), {
-                label: "the owner block",
-            });
-            const text = await bodyText();
-            assert.match(text, /Owned: 5/);
-            assert.match(text, /Not listed: 2/);
+            await waitUntil(
+                async () => /Not listed: 2/.test(await bodyText(page)),
+                { label: "the owner block" }
+            );
+            assert.match(await bodyText(page), /Owned: 5/);
             assert.deepEqual(await chainMisses(page), []);
             assert.deepEqual(errors, []);
         } finally {
@@ -188,10 +163,6 @@ test(
                 danger,
                 /Cannot gift more tokens than you own \(5\)/
             );
-            assert.match(
-                await danger.textContent(),
-                /Cannot gift more tokens than you own \(5\)/
-            );
             assert.equal(await footerButton(page).isDisabled(), true);
             assert.deepEqual(await sends(page), []);
         } finally {
@@ -223,7 +194,6 @@ test(
             assert.equal(decoded[4], "0x");
             const toast = page.locator(".Toastify__toast").first();
             await waitForTextMatch(toast, /mined/i);
-            assert.match(await toast.textContent(), /mined/i);
         } finally {
             await context.close();
         }
@@ -266,10 +236,6 @@ test(
             await to.fill("0x123");
             const help = page.locator("p.help.is-danger");
             await waitForTextMatch(help, /valid Ethereum name or address/);
-            assert.match(
-                await help.textContent(),
-                /valid Ethereum name or address/
-            );
             assert.equal(await footerButton(page).isDisabled(), true);
 
             // A blank recipient is the same mistake, and used to be accepted
@@ -315,11 +281,6 @@ test(
             await footerButton(page).click();
             const error = page.locator(".standard-error-body");
             await waitForTextMatch(error, /Could not resolve ENS name/);
-
-            assert.match(
-                await error.textContent(),
-                /Could not resolve ENS name/
-            );
             assert.deepEqual(await sends(page), []);
         } finally {
             await context.close();

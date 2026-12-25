@@ -3,8 +3,7 @@ import test from "node:test";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-const cfg = await import("../src/config.js");
-const config = cfg.default || cfg;
+const { default: config } = await import("../src/config.js");
 
 /**
  * VinuChain identifiers are ecosystem-wide: chain id, RPC, explorer, native
@@ -103,7 +102,7 @@ test("the deployed-truth gate covers every contract in the registry", () => {
     }
 });
 
-test("the CSP allows the RPC and explorer the registry names", () => {
+test("the CSP allows the RPC the registry names", () => {
     const csp = readFileSync("add_csp.js", "utf8");
     assert.ok(csp.includes(new URL(config.rpc).origin), "connect-src must allow the RPC");
 });

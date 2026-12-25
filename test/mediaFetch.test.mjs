@@ -6,11 +6,10 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-const ipfs = await import("../src/common/ipfs.js");
-const { maybeFetchIpfs, isAllowedHttpsUrl, UnsupportedMediaSource, MediaTooLarge } =
-    ipfs.default || ipfs;
-const cfg = await import("../src/config.js");
-const config = cfg.default || cfg;
+const { maybeFetchIpfs, isAllowedHttpsUrl, UnsupportedMediaSource, MediaTooLarge } = await import(
+    "../src/common/ipfs.js"
+);
+const { default: config } = await import("../src/config.js");
 const { checkGateway, checkGateways, findProblems, readConfig, CONTENT, PROBE_TIMEOUT_MS } =
     await import("../scripts/check-gateways.mjs");
 
@@ -63,8 +62,10 @@ test("data: URLs are served inline, which is how on-chain text metadata loads", 
     // URL is governed by CSP connect-src, which does not list data:, so every
     // text NFT body was refused and the page held a permanent skeleton.
     const calls = stubFetch(() => okResponse("unused"));
-    const res = await maybeFetchIpfs("data:application/json;base64,e30=");
-    assert.deepEqual(await res.json(), {});
+    const metadata = { name: "Token", description: "on chain" };
+    const uri = `data:application/json;base64,${Buffer.from(JSON.stringify(metadata)).toString("base64")}`;
+    const res = await maybeFetchIpfs(uri);
+    assert.deepEqual(await res.json(), metadata);
     assert.deepEqual(calls, []);
 });
 
@@ -275,36 +276,18 @@ test("a request carries an abort signal so a hanging gateway cannot stall foreve
 // ---------------------------------------------------------------------------
 
 test("maybeFetchIpfs decodes a base64 data: URI without any network call", async () => {
-    const originalFetch = globalThis.fetch;
-    let fetched = 0;
-    globalThis.fetch = async () => {
-        fetched++;
-        throw new Error("network must not be reached for a data: URI");
-    };
-    try {
-        const body = "VinuChain in a Nutshell";
-        const uri = `data:text/plain;base64,${Buffer.from(body).toString("base64")}`;
-        const response = await maybeFetchIpfs(uri);
-        assert.equal(await response.text(), body);
-        assert.equal(response.headers.get("content-type"), "text/plain");
-        // fetch() on a data: URL is governed by CSP connect-src, which does not
-        // list data: — going near the network is the defect, not a detail.
-        assert.equal(fetched, 0);
-    } finally {
-        globalThis.fetch = originalFetch;
-    }
+    const calls = stubFetch(() => okResponse("unused"));
+    const body = "VinuChain in a Nutshell";
+    const uri = `data:text/plain;base64,${Buffer.from(body).toString("base64")}`;
+    const response = await maybeFetchIpfs(uri);
+    assert.equal(await response.text(), body);
+    assert.equal(response.headers.get("content-type"), "text/plain");
+    assert.deepEqual(calls, []);
 });
 
 test("maybeFetchIpfs decodes a percent-encoded data: URI and preserves Unicode", async () => {
     const response = await maybeFetchIpfs("data:text/plain,caf%C3%A9%20%E2%9C%93");
     assert.equal(await response.text(), "café ✓");
-});
-
-test("maybeFetchIpfs decodes the on-chain JSON metadata shape", async () => {
-    const metadata = { name: "Token", description: "on chain" };
-    const uri = `data:application/json;base64,${Buffer.from(JSON.stringify(metadata)).toString("base64")}`;
-    const response = await maybeFetchIpfs(uri);
-    assert.deepEqual(await response.json(), metadata);
 });
 
 test("maybeFetchIpfs refuses a malformed data: URI instead of returning junk", async () => {

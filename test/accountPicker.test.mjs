@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const mod = await import("../src/common/accountPicker.js");
-const { requestAccountPicker, isSameWallet, pickerResultApplies } = mod.default || mod;
+const { requestAccountPicker, isSameWallet, pickerResultApplies } = await import(
+    "../src/common/accountPicker.js"
+);
 
 test("the same provider object is the same wallet", () => {
     const injected = { request() {} };

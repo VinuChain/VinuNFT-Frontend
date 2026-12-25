@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const mod = await import("../src/common/apiRoute.js");
-const { apiRoute, withTrailingSlash } = mod.default || mod;
-const cfg = await import("../src/config.js");
-const config = cfg.default || cfg;
+const { apiRoute, withTrailingSlash } = await import(
+    "../src/common/apiRoute.js"
+);
+const { default: config } = await import("../src/config.js");
 
 // The deployment 308s `/api/x` to `/api/x/`. The redirect is harmless - 308
 // keeps the method and body - but it is a wasted round trip on every upload

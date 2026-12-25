@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const nftInfo = await import("../src/common/nftInfo.js");
-const { fetchTokenMetadata, getTokenContent } = nftInfo.default || nftInfo;
+const { fetchTokenMetadata, getTokenContent } = await import(
+    "../src/common/nftInfo.js"
+);
 
 const realFetch = globalThis.fetch;
 test.afterEach(() => {
@@ -142,8 +143,7 @@ test("a gateway serving an error page with a 200 does not end the metadata fetch
     // The fallback loop stopped at the first HTTP success, and the parse
     // happened outside it: one gateway's rate-limit interstitial made the token
     // unreadable even though the next configured gateway had the document.
-    const cfg = await import("../src/config.js");
-    const config = cfg.default || cfg;
+    const { default: config } = await import("../src/config.js");
     const seen = [];
     globalThis.fetch = async (url) => {
         seen.push(String(url));

@@ -3,8 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { ethers } from "ethers";
 
-const mod = await import("../src/common/settlement.js");
-const { settlementBreakdown } = mod.default || mod;
+const { settlementBreakdown } = await import("../src/common/settlement.js");
 
 /**
  * Cross-repository parity.

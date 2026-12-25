@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test, { beforeEach } from "node:test";
 
-const mod = await import("../src/common/walletSubscription.js");
-const { replaceWalletSubscription, resetWalletSubscription } = mod.default || mod;
+const { replaceWalletSubscription, resetWalletSubscription } = await import(
+    "../src/common/walletSubscription.js"
+);
 
 /** A provider with the public listener API and NO private _events map. */
 function publicApiProvider() {

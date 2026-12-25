@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const mod = await import("../src/common/utils.js");
-const { exceedsTokenDecimals, coverageSentence } = mod.default || mod;
+const { exceedsTokenDecimals, coverageSentence, estimateFee } = await import(
+    "../src/common/utils.js"
+);
 
 test("a 7-decimal price does not fit a 6-decimal token", () => {
     assert.equal(exceedsTokenDecimals("0.0000001", "usdt"), true);
@@ -25,7 +26,6 @@ test("an unknown token is not this check's business", () => {
     assert.equal(exceedsTokenDecimals("0.0000001", "nope"), false);
 });
 
-const { estimateFee } = mod.default || mod;
 const { ethers } = await import("ethers");
 
 const gasPriceOf = (wei) => ({

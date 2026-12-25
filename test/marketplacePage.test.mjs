@@ -1,37 +1,29 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { ethers } from "ethers";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     waitUntil,
+    answerLogs,
+    failLogScans,
+    rawLog,
+    ifaces,
     appConfig as config,
+    DEFAULT_BLOCK,
+    ZERO_WORD,
 } from "./helpers/browserHarness.mjs";
 
-// tsx CJS-interop, as in browserHarness.mjs.
-const unwrap = (mod) => mod.default?.default ?? mod.default ?? mod;
-const { v1 } = unwrap(await import("../src/common/abi.js"));
-const { settlementBreakdown } = unwrap(
-    await import("../src/common/settlement.js")
-);
-const { rowMatchesFilters, LISTINGS_PAGE_SIZE } = unwrap(
-    await import("../src/common/marketplaceDiscovery.js")
-);
+const { settlementBreakdown } = await import("../src/common/settlement.js");
+const {
+    rowMatchesFilters,
+    LISTINGS_PAGE_SIZE: PAGE_SIZE,
+} = await import("../src/common/marketplaceDiscovery.js");
 
-const PAGE_SIZE = LISTINGS_PAGE_SIZE ?? 12;
-
-const ifaces = {
-    text: new ethers.utils.Interface(v1.text),
-    image: new ethers.utils.Interface(v1.image),
-    marketplace: new ethers.utils.Interface(v1.marketplace),
-    erc20: new ethers.utils.Interface([
-        "event Transfer(address indexed from, address indexed to, uint256 value)",
-    ]),
-};
-
-const HEAD_HEX = "0xe09b34";
-const HEAD = parseInt(HEAD_HEX, 16);
+const HEAD = parseInt(DEFAULT_BLOCK, 16);
 const TEXT = config.contractAddresses.v1.text;
 const MARKETPLACE = config.contractAddresses.v1.marketplace;
 const WVC = config.tokens.wvc.address;
@@ -48,25 +40,6 @@ const usdt = (n) => ethers.utils.parseUnits(String(n), 6);
 
 const PLATFORM_FEE_BPS = 500;
 const ROYALTY_BPS = 1000;
-
-function rawLog(which, address, name, values, blockNumber, logIndex = 0) {
-    const iface = ifaces[which];
-    const { data, topics } = iface.encodeEventLog(iface.getEvent(name), values);
-    return {
-        address: address.toLowerCase(),
-        topics,
-        data,
-        blockNumber: ethers.utils.hexValue(blockNumber),
-        transactionHash: `0x${String(blockNumber * 10 + logIndex).padStart(
-            64,
-            "0"
-        )}`,
-        transactionIndex: "0x0",
-        logIndex: ethers.utils.hexValue(logIndex),
-        blockHash: `0x${"ab".repeat(32)}`,
-        removed: false,
-    };
-}
 
 const mint = (tokenId, to, units, block) =>
     rawLog("text", TEXT, "TransferSingle", [to, ZERO, to, tokenId, units], block);
@@ -248,7 +221,7 @@ function callAnswer(body, misses) {
     }
 
     misses.push(`${to}:${data.slice(0, 10)}`);
-    return `0x${"0".repeat(64)}`;
+    return ZERO_WORD;
 }
 
 function tryDecode(iface, data) {
@@ -260,21 +233,7 @@ function tryDecode(iface, data) {
     }
 }
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 async function openMarketplace({ logs = MIXED_LOGS, failLogs = false } = {}) {
     const context = await browser.newContext();
@@ -291,40 +250,14 @@ async function openMarketplace({ logs = MIXED_LOGS, failLogs = false } = {}) {
                 RECEIPTS[body.params[0]] ?? null,
             eth_getLogs: (body) => {
                 counts.eth_getLogs += 1;
-                const { address, fromBlock, toBlock } = body.params[0];
-                const from = parseInt(fromBlock, 16);
-                const to = parseInt(toBlock, 16);
-                return logs.filter((log) => {
-                    const block = parseInt(log.blockNumber, 16);
-                    return (
-                        log.address === String(address).toLowerCase() &&
-                        block >= from &&
-                        block <= to
-                    );
-                });
+                return answerLogs(logs, body);
             },
         },
     });
 
-    if (failLogs) {
-        await page.route("**://**", async (route) => {
-            const url = route.request().url();
-            if (!url.includes("rpc.vinuchain.org")) return route.fallback();
-            const body = JSON.parse(route.request().postData() || "{}");
-            if (body.method === "eth_getLogs") return route.abort();
-            return route.fallback();
-        });
-    }
+    if (failLogs) await failLogScans(page);
 
     await page.goto(`${origin}/marketplace/`, { waitUntil: "domcontentloaded" });
-    await page
-        .waitForFunction(
-            // Matches the shared coverage sentence's loading form, which
-            // every scanned surface now renders.
-            () => !/Indexing every /.test(document.body.textContent ?? ""),
-            { timeout: 60000 }
-        )
-        .catch(() => {});
     // The scan ends in exactly one of two renders: the row count that heads
     // the grid, or the notice that says the scan failed. Either one means the
     // "Loading listings..." state is over and the rows below are the whole of
@@ -370,7 +303,6 @@ test(
             await waitUntil(async () => (await cards.count()) === PAGE_SIZE * 2, {
                 label: "the second page of rows",
             });
-            assert.equal(await cards.count(), PAGE_SIZE * 2);
 
             while ((await more.count()) > 0) {
                 const shown = await cards.count();
@@ -509,7 +441,6 @@ test(
                 await page.locator("article.marketplace-listing").count(),
                 1
             );
-            assert.equal(await cardFor(page, FULFILLABLE_ID).count(), 1);
 
             // A different row, so this is a real change of what is on screen
             // rather than the previous single result standing still.
@@ -518,7 +449,6 @@ test(
                 async () => (await cardFor(page, UNPRICED_ID).count()) === 1,
                 { label: "the seller's own listing" }
             );
-            assert.equal(await cardFor(page, UNPRICED_ID).count(), 1);
             assert.equal(
                 await page.locator("article.marketplace-listing").count(),
                 1,

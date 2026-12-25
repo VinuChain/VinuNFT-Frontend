@@ -2,15 +2,17 @@ import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
+import { before, after } from "node:test";
 import { ethers } from "ethers";
 
-// tsx wraps these CJS-interop modules once more, so the real export sits one
-// `.default` deeper than a plain ESM import would put it.
-const unwrap = (mod) => mod.default?.default ?? mod.default ?? mod;
-const config = unwrap(await import("../../src/config.js"));
-const { v1 } = unwrap(await import("../../src/common/abi.js"));
+// Not static imports: tsx loads those as CommonJS, which nests a default export
+// one `.default` deeper.
+const { default: config } = await import("../../src/config.js");
+const { v1 } = await import("../../src/common/abi.js");
+const { createUploadMessage, uploadPayloadDigest } = await import(
+    "../../src/common/uploadIntent.js"
+);
 
-/** The app config, unwrapped once here so no test has to repeat the interop. */
 export { config as appConfig };
 
 const PUBLIC_DIR = "public";
@@ -56,19 +58,47 @@ export async function startStaticServer() {
     return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
 
+/** One browser and one server for a whole file, set by useBrowser()'s hooks. */
+export let browser;
+export let origin;
+
+export function useBrowser() {
+    let server;
+
+    before(async () => {
+        if (!hasBuild) return;
+        const { chromium } = await import("playwright");
+        ({ server, origin } = await startStaticServer());
+        browser = await chromium.launch();
+    });
+
+    after(async () => {
+        await browser?.close();
+        server?.close();
+    });
+}
+
 export const ZERO_WORD = `0x${"0".repeat(64)}`;
 export const DEFAULT_BLOCK = "0xe09b34";
 
-// Only the four members the app actually calls on a payment token; it builds
-// its ERC-20 contracts from inline fragments rather than a stored ABI.
+// Just above the latest contract creation block, so every historical log scan
+// is one range instead of ~125. The wallet, the HTTP provider and the receipt
+// must all agree, or tx.wait(1) never reaches one confirmation.
+export const BLOCK = "0x222e00";
+export const RECEIPT_BLOCK = "0x222dff";
+
+// Only the members the app actually calls on a payment token, plus the event
+// its receipts carry; it builds its ERC-20 contracts from inline fragments
+// rather than a stored ABI.
 const ERC20_ABI = [
     "function balanceOf(address) view returns (uint256)",
     "function allowance(address,address) view returns (uint256)",
     "function decimals() view returns (uint8)",
     "function symbol() view returns (string)",
+    "event Transfer(address indexed from, address indexed to, uint256 value)",
 ];
 
-const ifaces = {
+export const ifaces = {
     text: new ethers.utils.Interface(v1.text),
     image: new ethers.utils.Interface(v1.image),
     marketplace: new ethers.utils.Interface(v1.marketplace),
@@ -298,12 +328,12 @@ export function routeOffline(page, origin, { rpc = {} } = {}) {
         const defaults = {
             eth_chainId: "0xcf",
             net_version: "207",
-            eth_blockNumber: "0xe09b34",
+            eth_blockNumber: DEFAULT_BLOCK,
             eth_getLogs: [],
-            eth_call: `0x${"0".repeat(64)}`,
+            eth_call: ZERO_WORD,
             eth_getBalance: "0x0",
         };
-        const result = rpc[body.method] ?? defaults[body.method] ?? `0x${"0".repeat(64)}`;
+        const result = rpc[body.method] ?? defaults[body.method] ?? ZERO_WORD;
         return route.fulfill({
             status: 200,
             contentType: "application/json",
@@ -317,6 +347,54 @@ export function routeOffline(page, origin, { rpc = {} } = {}) {
         });
     });
 }
+
+/** An event as eth_getLogs returns it, in a transaction of its own. */
+export function rawLog(which, address, name, values, blockNumber, logIndex = 0) {
+    const iface = ifaces[which];
+    const { data, topics } = iface.encodeEventLog(iface.getEvent(name), values);
+    return {
+        address: address.toLowerCase(),
+        topics,
+        data,
+        blockNumber: ethers.utils.hexValue(blockNumber),
+        transactionHash: `0x${String(blockNumber * 10 + logIndex).padStart(
+            64,
+            "0"
+        )}`,
+        transactionIndex: "0x0",
+        logIndex: ethers.utils.hexValue(logIndex),
+        blockHash: `0x${"ab".repeat(32)}`,
+        removed: false,
+    };
+}
+
+/** Answer an eth_getLogs body from `logs`, by contract and block range. */
+export function answerLogs(logs, body) {
+    const { address, fromBlock, toBlock } = body.params[0];
+    const from = parseInt(fromBlock, 16);
+    const to = parseInt(toBlock, 16);
+    return logs.filter((log) => {
+        const block = parseInt(log.blockNumber, 16);
+        return (
+            log.address === String(address).toLowerCase() &&
+            block >= from &&
+            block <= to
+        );
+    });
+}
+
+/**
+ * Fail the log scan while every other read still succeeds. Call it after
+ * routeOffline: Playwright matches the most recently added route first.
+ */
+export const failLogScans = (page) =>
+    page.route("**://**", async (route) => {
+        const url = route.request().url();
+        if (!url.includes("rpc.vinuchain.org")) return route.fallback();
+        const body = JSON.parse(route.request().postData() || "{}");
+        if (body.method === "eth_getLogs") return route.abort();
+        return route.fallback();
+    });
 
 export const TEST_ACCOUNT = "0x12BD0b15D5010De455DCe7944265Fe1D35a84023";
 
@@ -636,6 +714,19 @@ export const waitForHydration = (page) =>
         { timeout: CONDITION_TIMEOUT }
     );
 
+/**
+ * Pick the injected wallet in Web3Modal. On a narrow viewport it connects the
+ * single injected wallet directly instead of showing its picker, so the picker
+ * is optional.
+ */
+export async function pickInjectedWallet(page) {
+    const picker = page.locator("text=Connect to your MetaMask Wallet").first();
+    await picker
+        .waitFor({ state: "visible", timeout: 2000 })
+        .then(() => picker.click())
+        .catch(() => {});
+}
+
 /** Drive the Web3Modal picker through to the injected wallet. */
 export async function connectWallet(page) {
     // The button is in the server HTML, so it is visible before it works.
@@ -654,13 +745,7 @@ export async function connectWallet(page) {
         await page.waitForTimeout(250);
     }
     await connect.click();
-    // On a narrow viewport Web3Modal connects the single injected wallet
-    // directly instead of showing its picker, so the picker is optional.
-    const picker = page.locator("text=Connect to your MetaMask Wallet").first();
-    await picker
-        .waitFor({ state: "visible", timeout: 2000 })
-        .then(() => picker.click())
-        .catch(() => {});
+    await pickInjectedWallet(page);
     // The status dot is driven by the provider the app stores on connection,
     // so it is the app's own account of being connected rather than a guess at
     // how long that takes. The chain id lands one render later, and a caller
@@ -672,3 +757,94 @@ export async function connectWallet(page) {
 }
 
 export const walletCalls = (page) => page.evaluate(() => window.__walletCalls ?? []);
+
+export const sends = async (page) =>
+    (await walletCalls(page)).filter((c) => c.method === "eth_sendTransaction");
+
+/** The hash the mock wallet handed back for the last broadcast transaction. */
+export const sentHash = (page) =>
+    page.evaluate(() => Object.keys(window.__chainState.sent).pop());
+
+/** Decline the first eth_sendTransaction as a user would, then pass through. */
+export const declineFirstSend = (page) =>
+    page.evaluate(() => {
+        const original = window.ethereum.request.bind(window.ethereum);
+        let declined = false;
+        window.ethereum.request = async (args) => {
+            if (args.method === "eth_sendTransaction" && !declined) {
+                declined = true;
+                const error = new Error("User rejected the request.");
+                error.code = 4001;
+                throw error;
+            }
+            return original(args);
+        };
+    });
+
+export const bodyText = async (page) =>
+    (await page.textContent("body")).replace(/\s+/g, " ");
+
+export const footerButton = (page) =>
+    page.locator(".modal-card-foot button").first();
+
+export async function openModal(page, label) {
+    await page.locator("button", { hasText: label }).first().click();
+    // The footer is the control every caller acts on, and it is the last part
+    // of the card to mount.
+    await footerButton(page).waitFor({ state: "visible" });
+}
+
+const UPLOAD_ACTION = { file: "mint-image", json: "mint-metadata" };
+
+/**
+ * Sign an upload intent bound to `payload`, digested without its `auth` just
+ * as the server does. Signing anything else is what the server must reject.
+ */
+export async function signUpload(wallet, { auth, ...payload }, overrides = {}) {
+    const issuedAt = new Date().toISOString();
+    return {
+        address: wallet.address,
+        issuedAt,
+        signature: await wallet.signMessage(
+            createUploadMessage({
+                address: ethers.utils.getAddress(wallet.address),
+                issuedAt,
+                chainId: 207,
+                action: UPLOAD_ACTION[payload.type],
+                digest: uploadPayloadDigest(payload),
+                ...overrides,
+            })
+        ),
+    };
+}
+
+/** The response half of a serverless handler call, recording what was sent. */
+export function response() {
+    return {
+        statusCode: null,
+        headers: {},
+        body: null,
+        status(code) {
+            this.statusCode = code;
+            return this;
+        },
+        setHeader(name, value) {
+            this.headers[name.toLowerCase()] = value;
+        },
+        send(body) {
+            this.body = body;
+            return this;
+        },
+    };
+}
+
+/** The smallest header sniffImage accepts as a PNG of the given size. */
+export function png(width = 8, height = 8) {
+    const b = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+    b.writeUInt32BE(13, 8);
+    b.write("IHDR", 12, "ascii");
+    b.writeUInt32BE(width, 16);
+    b.writeUInt32BE(height, 20);
+    return b;
+}

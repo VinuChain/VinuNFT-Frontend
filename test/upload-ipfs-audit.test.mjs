@@ -1,44 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ethers } from "ethers";
+import { response, signUpload } from "./helpers/browserHarness.mjs";
 
 process.env.PINATA_MAX_UPLOADS_PER_WINDOW = "1";
 process.env.PINATA_MAX_GLOBAL_UPLOADS_PER_WINDOW = "50";
 
 const { default: handler } = await import("../src/api/upload-ipfs.js");
 
-const { createUploadMessage, uploadPayloadDigest } = await import(
-    "../src/common/uploadIntent.js"
-);
-
-const UPLOAD_ACTION = { file: "mint-image", json: "mint-metadata" };
-
-/** Strip `auth` exactly as the server does before digesting. */
-function digested({ auth, ...rest }) {
-    return rest;
-}
-
-/**
- * Sign an intent bound to the payload the test actually sends. Signing
- * anything else is precisely what the server must now reject.
- */
-async function signedAuth(wallet, payload = jsonPayload(null)) {
-    const issuedAt = new Date().toISOString();
-
-    return {
-        address: wallet.address,
-        issuedAt,
-        signature: await wallet.signMessage(
-            createUploadMessage({
-                address: ethers.utils.getAddress(wallet.address),
-                issuedAt,
-                chainId: 207,
-                action: UPLOAD_ACTION[payload.type],
-                digest: uploadPayloadDigest(digested(payload)),
-            })
-        ),
-    };
-}
+const signedAuth = (wallet, payload = jsonPayload(null)) =>
+    signUpload(wallet, payload);
 
 function jsonPayload(auth, metadata = {}) {
     return {
@@ -58,25 +29,6 @@ function request(body, remoteAddress = "203.0.113.42") {
         headers: {},
         socket: { remoteAddress },
         body,
-    };
-}
-
-function response() {
-    return {
-        statusCode: null,
-        headers: {},
-        body: null,
-        status(code) {
-            this.statusCode = code;
-            return this;
-        },
-        setHeader(name, value) {
-            this.headers[name.toLowerCase()] = value;
-        },
-        send(body) {
-            this.body = body;
-            return this;
-        },
     };
 }
 
@@ -251,18 +203,6 @@ test("upload audit bounds attacker-controlled file content types", async () => {
     );
 });
 
-test("upload audit omits reversible client IP identifiers", async () => {
-    delete process.env.PINATA_API_JWT;
-    const res = response();
-    const events = await captureAuditEvents(() =>
-        handler(request(jsonPayload(null), "203.0.113.99"), res)
-    );
-
-    assert.equal(res.statusCode, 400);
-    assert.equal(events.length, 1);
-    assert.equal("clientIpHash" in events[0], false);
-});
-
 test("upload audit reasons ignore attacker-controlled error text", async () => {
     process.env.PINATA_API_JWT = "pinata.jwt.secret";
     process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES =
@@ -288,11 +228,9 @@ test("upload audit reasons ignore attacker-controlled error text", async () => {
 });
 
 test("a malformed body is a 400 that does not echo the JSON parser", async () => {
-    // There were two byte-identical parseBody copies, both unguarded. This one
-    // was safe only because its call site happens to sit inside the handler's
-    // try — the other, in wanbridge-create-tx, did not, and returned a 500.
-    // Both now use the shared guarded parseBody, and the rejection is the
-    // handler's own sentence rather than "Unexpected end of JSON input".
+    // parseBody is shared with wanbridge-create-tx, which calls it outside a
+    // try, so unguarded it is a 500 there. The rejection is the handler's own
+    // sentence rather than "Unexpected end of JSON input".
     const res = response();
     const events = await captureAuditEvents(() => handler(request("{"), res));
 

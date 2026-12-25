@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     installMockWallet,
     connectWallet,
+    pickInjectedWallet,
+    bodyText,
     walletCalls,
     waitUntil,
     waitForHydration,
@@ -13,21 +17,7 @@ import {
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 async function openPage(path = "/", walletOptions = {}, rpc = {}) {
     const context = await browser.newContext();
@@ -41,8 +31,6 @@ async function openPage(path = "/", walletOptions = {}, rpc = {}) {
     return { page, context, errors };
 }
 
-const bodyText = async (page) => (await page.textContent("body")).replace(/\s+/g, " ");
-
 /**
  * `connectWallet` returns when the provider reports itself connected; the
  * header that reads off that provider lands a render later, and every
@@ -51,6 +39,11 @@ const bodyText = async (page) => (await page.textContent("body")).replace(/\s+/g
 const waitForConnectedHeader = (page) =>
     waitUntil(async () => (await bodyText(page)).includes("Change Wallet"), {
         label: "the header to show the connected state",
+    });
+
+const waitForUnconnectedHeader = (page) =>
+    waitUntil(async () => (await bodyText(page)).includes("Connect Wallet"), {
+        label: "the header to return to its unconnected state",
     });
 
 test("before connecting, the app offers to connect and hides wallet-only navigation", { skip: !hasBuild }, async () => {
@@ -73,18 +66,14 @@ test("connecting reflects the connected state in the UI", { skip: !hasBuild }, a
         await waitForConnectedHeader(page);
 
         const text = await bodyText(page);
-        assert.ok(text.includes("Change Wallet"), "the connect control must reflect the new state");
         assert.ok(text.includes("Vault"), "wallet-only navigation must appear once connected");
 
         // Waited for, not snapshotted: the chain read is issued by the provider
         // hook, not by the header, so it is not ordered against the render this
         // test waited on. Reading the list at that moment failed roughly one run
-        // in three — the assertion is unchanged, only its timing is now defined.
+        // in three.
         await waitForWalletCalls(page, "eth_requestAccounts", 1);
         await waitForWalletCalls(page, "eth_chainId", 1);
-        const methods = (await walletCalls(page)).map((c) => c.method);
-        assert.ok(methods.includes("eth_requestAccounts"), "must request accounts");
-        assert.ok(methods.includes("eth_chainId"), "must establish the chain");
         assert.deepEqual(errors, [], "connecting raised uncaught errors");
     } finally {
         await context.close();
@@ -104,7 +93,6 @@ test("a wallet on the wrong chain is reported rather than silently used", { skip
         // The alert is rendered off the chain id the provider reports, which
         // lands a render after the wallet itself connects.
         await alert.waitFor();
-        assert.equal(await alert.count(), 1, "the wrong-network alert must appear");
         assert.match(await alert.textContent(), /please switch to/i);
         assert.deepEqual(errors, [], "wrong network must not crash the page");
     } finally {
@@ -124,16 +112,9 @@ test("the wrong-network alert offers a working switch, not just an instruction",
         // Same render as the alert above: it is driven by the chain id, which
         // arrives after the wallet reports itself connected.
         await button.waitFor();
-        assert.equal(await button.count(), 1, "the alert must offer a switch control");
 
         await button.click();
         await waitForWalletCalls(page, "wallet_switchEthereumChain", 1);
-
-        const methods = (await walletCalls(page)).map((c) => c.method);
-        assert.ok(
-            methods.includes("wallet_switchEthereumChain"),
-            `the wallet must be asked to switch, saw ${methods.join(", ")}`
-        );
         assert.deepEqual(errors, []);
     } finally {
         await context.close();
@@ -178,6 +159,22 @@ async function refreshAfterConnect(page) {
     await refresh.click();
 }
 
+/** Press Refresh once the marketplace is idle: the wallet must not be read. */
+async function assertRefreshSkipsWallet(page, message) {
+    const refresh = page.locator("button", { hasText: /^Refresh$/ }).first();
+    await waitUntil(() => refresh.isEnabled(), {
+        label: "the marketplace to finish its load",
+    });
+    const blockReads = async () =>
+        (await walletCalls(page)).filter((c) => c.method === "eth_blockNumber").length;
+    const before = await blockReads();
+    await refresh.click();
+    // Bounded: the correct behaviour is a call that never arrives.
+    await page.waitForTimeout(1500);
+
+    assert.equal(await blockReads(), before, message);
+}
+
 test("a wallet on the wrong chain is never used as the read provider", { skip: !hasBuild }, async () => {
     // The read path is a whole-history fold cached per contract address and
     // block height. Pointed at another chain it continues a VinuChain fold up
@@ -213,8 +210,6 @@ test("a wallet on VinuChain does become the read provider", { skip: !hasBuild },
     try {
         await refreshAfterConnect(page);
         await waitForWalletCalls(page, "eth_blockNumber", 1);
-        const methods = (await walletCalls(page)).map((c) => c.method);
-        assert.ok(methods.includes("eth_blockNumber"), methods.join(", "));
     } finally {
         await context.close();
     }
@@ -243,10 +238,12 @@ test("declining the connection leaves the app usable and still offering to conne
 test("the mint page requires a wallet before it will submit", { skip: !hasBuild }, async () => {
     const { page, context } = await openPage("/mint/");
     try {
-        const text = await bodyText(page);
-        assert.ok(
-            /connect/i.test(text),
-            "an unconnected visitor must be told a wallet is needed"
+        // The form's own notice: the header says "Connect Wallet" on every page.
+        await page.getByText("Connect a wallet to mint").waitFor();
+        assert.equal(
+            await page.locator("button", { hasText: /^Mint$/ }).count(),
+            0,
+            "an unconnected visitor must not be offered a submit"
         );
     } finally {
         await context.close();
@@ -290,16 +287,14 @@ test("a disconnect from the wallet returns the app to its unconnected state", { 
     try {
         await connectWallet(page);
         await waitForConnectedHeader(page);
-        assert.ok((await bodyText(page)).includes("Change Wallet"));
 
         await emit(page, "disconnect");
-        await waitUntil(async () => (await bodyText(page)).includes("Connect Wallet"), {
-            label: "the header to return to its unconnected state",
-        });
+        await waitForUnconnectedHeader(page);
 
-        const text = await bodyText(page);
-        assert.ok(text.includes("Connect Wallet"), "must offer to reconnect");
-        assert.ok(!text.includes("Vault"), "wallet-only navigation must disappear");
+        assert.ok(
+            !(await bodyText(page)).includes("Vault"),
+            "wallet-only navigation must disappear"
+        );
         assert.deepEqual(errors, []);
     } finally {
         await context.close();
@@ -313,11 +308,8 @@ test("clearing the selected account is treated as a disconnection", { skip: !has
     try {
         await connectWallet(page);
         await emit(page, "accountsChanged", []);
-        await waitUntil(async () => (await bodyText(page)).includes("Connect Wallet"), {
-            label: "the header to return to its unconnected state",
-        });
+        await waitForUnconnectedHeader(page);
 
-        assert.ok((await bodyText(page)).includes("Connect Wallet"));
         assert.deepEqual(errors, []);
     } finally {
         await context.close();
@@ -376,11 +368,7 @@ test("a chain change from the wallet keeps the session connected", { skip: !hasB
 /** Press Change Wallet and pick the injected wallet again, if a picker shows. */
 async function changeToSameWallet(page) {
     await page.locator("button", { hasText: /change wallet/i }).first().click();
-    const picker = page.locator("text=Connect to your MetaMask Wallet").first();
-    await picker
-        .waitFor({ state: "visible", timeout: 2000 })
-        .then(() => picker.click())
-        .catch(() => {});
+    await pickInjectedWallet(page);
 }
 
 const permissionRequests = async (page) =>
@@ -444,9 +432,7 @@ test("removing the site's access from the account picker disconnects", { skip: !
         await waitForConnectedHeader(page);
         await changeToSameWallet(page);
         await waitForWalletCalls(page, "wallet_requestPermissions", 1);
-        await waitUntil(async () => (await bodyText(page)).includes("Connect Wallet"), {
-            label: "the header to return to its unconnected state",
-        });
+        await waitForUnconnectedHeader(page);
         // Bounded: an overwrite after the picker would flip it straight back.
         await page.waitForTimeout(600);
 
@@ -521,9 +507,7 @@ test("a chain lookup that lands after a disconnect leaves no wrong-network alert
         await delayWallet(page, "eth_chainId", 600);
         await connectWallet(page);
         await emit(page, "disconnect");
-        await waitUntil(async () => (await bodyText(page)).includes("Connect Wallet"), {
-            label: "the header to return to its unconnected state",
-        });
+        await waitForUnconnectedHeader(page);
         // Bounded: past the held-back answers, which are what would restore
         // it. ethers' getNetwork asks for the chain twice, so the last one
         // lands about two delays after the lookup starts.
@@ -549,26 +533,13 @@ test("a chain change still resolving at a disconnect does not take reads back", 
         await delayWallet(page, "eth_chainId", 600);
         await emit(page, "chainChanged", "0xcf");
         await emit(page, "disconnect");
-        await waitUntil(async () => (await bodyText(page)).includes("Connect Wallet"), {
-            label: "the header to return to its unconnected state",
-        });
+        await waitForUnconnectedHeader(page);
         // Bounded: past the held-back answers, which are what would restore
         // it. ethers' getNetwork asks for the chain twice, so the last one
         // lands about two delays after the lookup starts.
         await page.waitForTimeout(3000);
 
-        const refresh = page.locator("button", { hasText: /^Refresh$/ }).first();
-        await waitUntil(() => refresh.isEnabled(), {
-            label: "the marketplace to finish its load",
-        });
-        const blockReads = async () =>
-            (await walletCalls(page)).filter((c) => c.method === "eth_blockNumber").length;
-        const before = await blockReads();
-        await refresh.click();
-        // Bounded: the correct behaviour is a call that never arrives.
-        await page.waitForTimeout(1500);
-
-        assert.equal(await blockReads(), before, "a disconnected wallet must not be read from");
+        await assertRefreshSkipsWallet(page, "a disconnected wallet must not be read from");
         assert.deepEqual(errors, []);
     } finally {
         await context.close();
@@ -586,9 +557,7 @@ test("an account read still pending at a disconnect does not reconnect", { skip:
         await delayWallet(page, "eth_accounts", 600);
         await emit(page, "accountsChanged");
         await emit(page, "disconnect");
-        await waitUntil(async () => (await bodyText(page)).includes("Connect Wallet"), {
-            label: "the header to return to its unconnected state",
-        });
+        await waitForUnconnectedHeader(page);
         // Bounded: past the held-back answer, which is what would reconnect.
         await page.waitForTimeout(2000);
 
@@ -617,18 +586,7 @@ test("a chain change whose network lookup fails stops reading through the wallet
         // Bounded: the failed lookup settles within a few ticks.
         await page.waitForTimeout(1500);
 
-        const refresh = page.locator("button", { hasText: /^Refresh$/ }).first();
-        await waitUntil(() => refresh.isEnabled(), {
-            label: "the marketplace to finish its load",
-        });
-        const blockReads = async () =>
-            (await walletCalls(page)).filter((c) => c.method === "eth_blockNumber").length;
-        const before = await blockReads();
-        await refresh.click();
-        // Bounded: the correct behaviour is a call that never arrives.
-        await page.waitForTimeout(1500);
-
-        assert.equal(await blockReads(), before, "a wallet of unknown chain must not be read from");
+        await assertRefreshSkipsWallet(page, "a wallet of unknown chain must not be read from");
         assert.deepEqual(errors, []);
     } finally {
         await context.close();
@@ -644,9 +602,7 @@ test("a chain change after the wallet drops its accounts does not reconnect", { 
         await connectWallet(page);
         await waitForConnectedHeader(page);
         await emit(page, "accountsChanged", []);
-        await waitUntil(async () => (await bodyText(page)).includes("Connect Wallet"), {
-            label: "the header to return to its unconnected state",
-        });
+        await waitForUnconnectedHeader(page);
         await emit(page, "chainChanged", "0xcf");
         // Bounded: staying disconnected is the absence of a change.
         await page.waitForTimeout(600);

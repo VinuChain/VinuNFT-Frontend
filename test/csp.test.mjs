@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
 
-const cfg = await import("../src/config.js");
-const config = cfg.default || cfg;
+const { default: config } = await import("../src/config.js");
 
 const BUILT_PAGE = "public/index.html";
 const hasBuild = existsSync(BUILT_PAGE);
 
+// Read the built HTML, not the hydrated DOM. react-helmet re-renders the meta
+// tag on hydration and restores the bare `script-src 'self'` placeholder that
+// add_csp.js uses as its injection anchor. That does not relax anything — a
+// browser applies a meta CSP while parsing and ignores later mutations of it —
+// but it does mean the live DOM is the wrong place to assert the policy.
 function builtCsp() {
     const html = readFileSync(BUILT_PAGE, "utf8");
     // The policy value itself contains single quotes ('self', 'none', hashes),
@@ -94,7 +99,6 @@ test("the built HTML references a stylesheet that exists in the build", { skip: 
     // from an earlier run. Every rendered assertion then measures stale CSS and
     // silently reports the previous build's behaviour — which is exactly what
     // happened while chasing accessibility fixes that had in fact applied.
-    const { readdirSync } = await import("node:fs");
     const built = new Set(
         readdirSync("public").filter((f) => /^styles\..*\.css$/.test(f))
     );
@@ -151,8 +155,6 @@ test("every built page hash-allows its own inline scripts", { skip: !hasBuild },
     // replace silently did nothing, and the shipped policy still pinned the
     // previous build's ___chunkMapping and ___webpackCompilationHash — every
     // page shipped unable to run its own bootstrap.
-    const { readdirSync } = await import("node:fs");
-    const { createHash } = await import("node:crypto");
     const walk = (dir) =>
         readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
             entry.isDirectory()
