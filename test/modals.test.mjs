@@ -9,6 +9,9 @@ import {
     routeOffline,
     installMockWallet,
     connectWallet,
+    openModal,
+    footerButton,
+    waitForTextMatch,
     chainReceipt,
     answerCall,
     nftPageAnswers,
@@ -400,3 +403,47 @@ for (const modal of MODALS) {
         }
     );
 }
+
+test(
+    "a toast can be used with the mouse while a dialog is open",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openRoute({
+            route: "/nft/?type=text&id=1",
+            // Not approved yet, so List asks for the approval first.
+            answers: () => nftPageAnswers({ balances: { [TEST_ACCOUNT]: 5 } }),
+        });
+        try {
+            await page.evaluate(() => {
+                window.__chainState.receipt.status = "0x0";
+            });
+            await openModal(page, /^List$/);
+            await waitForTextMatch(footerButton(page), /Approve Marketplace/);
+            await footerButton(page).click();
+
+            const toast = page.locator(".Toastify__toast");
+            await waitForTextMatch(toast, /Transaction failed/);
+            const link = toast.locator("a");
+            const href = await link.getAttribute("href");
+            await context.route(href, (route) => route.fulfill({ body: "" }));
+
+            // Focus goes back to the dialog as the mouse goes down. The click
+            // has to survive that.
+            const [opened] = await Promise.all([
+                context.waitForEvent("page"),
+                link.click(),
+            ]);
+            await opened.waitForURL(href);
+            await opened.close();
+
+            await toast.getByLabel("Dismiss notification").click();
+            await toast.waitFor({ state: "detached" });
+            assert.ok(
+                await activeCard(page).isVisible(),
+                "using the toast must leave the dialog open"
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
