@@ -12,9 +12,11 @@ import {
     chainAnswers,
     answerCall,
     nftPageAnswers,
+    BLOCK,
     TEST_ACCOUNT,
     installMockWallet,
     connectWallet,
+    waitForTextMatch,
     waitUntil,
     signUpload,
     response,
@@ -163,6 +165,20 @@ async function countRpc(path, { wallet = false, answers = null } = {}) {
         lastAt = Date.now();
     });
 
+    // Playwright answers preflights itself here, so they cannot be counted. What
+    // decides whether the browser reuses one is the call's cache mode.
+    await page.addInitScript(() => {
+        window.__rpcCacheModes = [];
+        const send = window.fetch;
+        window.fetch = (input, init) => {
+            const request = new Request(input, init);
+            if (request.url.includes("rpc.vinuchain.org")) {
+                window.__rpcCacheModes.push(request.cache);
+            }
+            return send(input, init);
+        };
+    });
+
     const table = { ...lastTokenIdAnswers(), ...(answers ?? {}) };
     await routeOffline(page, origin, {
         rpc: { eth_call: (body) => answerCall(table, body) },
@@ -173,17 +189,18 @@ async function countRpc(path, { wallet = false, answers = null } = {}) {
 
     // Quiet-period wait: a fixed sleep either truncates the scan or pads every
     // run, and both make the count meaningless.
-    const deadline = Date.now() + 40000;
+    const deadline = Date.now() + 90000;
     do {
         await page.waitForTimeout(500);
     } while (Date.now() - lastAt < 2000 && Date.now() < deadline);
 
     const heap = await page.evaluate(() => performance.memory?.usedJSHeapSize ?? null);
+    const cacheModes = await page.evaluate(() => [...new Set(window.__rpcCacheModes)]);
     const walletCalls = wallet
         ? await page.evaluate(() => window.__walletCalls?.length ?? 0)
         : 0;
     await context.close();
-    return { total, byMethod, heap, walletCalls };
+    return { total, byMethod, heap, walletCalls, cacheModes };
 }
 
 // Ceilings measured on this build, offline, with the stubs above. They gate the
@@ -194,42 +211,32 @@ async function countRpc(path, { wallet = false, answers = null } = {}) {
 // /media/ is absent on purpose: it is the brand media kit and reads no chain
 // state (1 call), so a budget on it would assert nothing. The spec's
 // "metadata and media" is the token page, which is what /nft/ measures here.
-// Measured 2026-09-01 against the build in public/: / 18, /marketplace/ 12,
-// /activity/ 432 (375 eth_getLogs, matching the 376 seen live), /address/ 23,
-// /nft/ 300. Budgets are those plus room for ordinary churn.
+// Measured 2026-12-26: / 14, /marketplace/ and /address/ 126 (125 eth_getLogs,
+// one per range for all three contracts together), /activity/ 127 and /nft/ 134
+// (the same 125, plus their other reads). Budgets are those plus room for
+// ordinary churn, and less than one more pass of 125: scanning per contract, per
+// token or per filter goes over them.
 //
-// /marketplace/ and /address/ were re-measured after VN-INDEX-001 pointed both
-// at the index: each now pays the same one-pass-per-contract scan /activity/
-// pays (375 eth_getLogs over three contracts), instead of a 12-token window
-// that could not see most of the marketplace. The budget still gates the SHAPE
-// of the scan — 375 is three passes, and the defect class this catches is a
-// fresh pass per token or per filter, which would be an order of magnitude
-// more. Both routes share one scan within a session; these are cold loads.
-//
-// Re-measured after VN-MARKET-001/002: /marketplace/ 421, /address/ 424. The
-// settlement and format reads those tickets added are O(sales) and O(listed
-// tokens), NOT O(blocks), so they contribute ZERO here — routeOffline answers
-// eth_getLogs with [], leaving the stub marketplace with no sales and no
-// listings. That is why this budget cannot police them; test/indexLoader.test.mjs
-// pins their exact counts (8 eth_call, 2 receipts) against the live fixture.
+// The settlement and format reads on /marketplace/ and /address/ are O(sales)
+// and O(listed tokens), not O(blocks), and count zero here: routeOffline answers
+// eth_getLogs with [], so the stub marketplace has no sales and no listings.
+// test/indexLoader.test.mjs pins their exact counts (8 eth_call, 2 receipts)
+// against the live fixture.
 const RPC_CASES = [
-    { path: "/", budget: 30 },
-    { path: "/marketplace/", budget: 450 },
-    { path: "/activity/", budget: 450 },
-    { path: `/address/?address=${TEST_ACCOUNT}`, budget: 450 },
+    { path: "/", budget: 20 },
+    { path: "/marketplace/", budget: 150 },
+    { path: "/activity/", budget: 150 },
+    { path: `/address/?address=${TEST_ACCOUNT}`, budget: 150 },
     {
         path: "/nft/?type=image&id=1",
-        // 300 calls measured, of which 250 are the one chunked history pass
-        // over ~2.5M blocks (the ledger's 1500 -> 250 improvement). A per-filter
-        // regression multiplies that pass, which is what this catches.
-        budget: 330,
+        budget: 160,
         answers: nftPageAnswers({ nftType: "image", uri: "ipfs://bafyexample" }),
     },
 ];
 
 for (const { path, budget, answers } of RPC_CASES) {
     test(`requests: ${path} stays within its RPC budget`, { skip: !hasBuild }, async () => {
-        const { total, byMethod, heap } = await countRpc(path, { answers });
+        const { total, byMethod, heap, cacheModes } = await countRpc(path, { answers });
         console.log(
             `rpc ${path}: ${total} calls (budget ${budget}) ${JSON.stringify(byMethod)}` +
                 (heap ? `, heap ${heap} bytes` : "")
@@ -237,6 +244,11 @@ for (const { path, budget, answers } of RPC_CASES) {
         assert.ok(
             total <= budget,
             `${path} issued ${total} RPC calls, budget ${budget}: ${JSON.stringify(byMethod)}`
+        );
+        assert.deepEqual(
+            cacheModes,
+            ["default"],
+            "any other cache mode sends a CORS preflight with every call"
         );
     });
 }
@@ -255,6 +267,49 @@ test("requests: connecting a wallet costs a bounded number of calls", { skip: !h
         `connecting issued ${walletCalls} provider calls, budget 40`
     );
 });
+
+// The two pages that offer to load again after a failed scan.
+for (const { path, failure, button, loaded } of [
+    {
+        path: "/marketplace/",
+        failure: ".notification.is-danger",
+        button: "Refresh",
+        loaded: ".marketplace-metrics",
+    },
+    {
+        path: "/activity/",
+        failure: ".nft-scan-error",
+        button: "Retry",
+        loaded: ".nft-history-empty",
+    },
+]) {
+    test(`${path} says in plain words that the RPC is busy, and ${button} loads it again`, { skip: !hasBuild }, async () => {
+        const context = await browser.newContext();
+        try {
+            const page = await context.newPage();
+            await routeOffline(page, origin, { rpc: { eth_blockNumber: BLOCK } });
+            let busy = true;
+            await page.route("**://**", (route) =>
+                busy && /eth_getLogs/.test(route.request().postData() ?? "")
+                    ? route.abort()
+                    : route.fallback()
+            );
+            await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
+            const text = await waitForTextMatch(
+                page.locator(failure),
+                /public RPC is busy/
+            );
+            assert.doesNotMatch(text, /[{}]|requestBody|eth_|https?:/);
+
+            busy = false;
+            await page.getByRole("button", { name: button }).click();
+            await page.locator(loaded).first().waitFor();
+            assert.equal(await page.locator(failure).count(), 0);
+        } finally {
+            await context.close();
+        }
+    });
+}
 
 // --- upload: IPFS pinning ---------------------------------------------------
 
@@ -335,7 +390,7 @@ test("upload validation inspects headers rather than decoding", async () => {
     const { sniffImage } = await import("../src/common/imageSniff.js");
     const { uploadPayloadDigest } = await import("../src/common/uploadIntent.js");
 
-    // A 10 MB PNG, the configured maxIpfsUploadBytes ceiling.
+    // A 10 MB PNG, the endpoint's own default ceiling.
     const bytes = Buffer.alloc(10 * 1024 * 1024);
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes);
     bytes.write("IHDR", 12);

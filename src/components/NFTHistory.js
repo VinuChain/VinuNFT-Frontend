@@ -24,13 +24,18 @@ export default function NFTHistory({ history, hideId }) {
         }
 
         for (const event of history) {
-            if (!(event.blockNumber in blockToDate)) {
-                getBlockTime(readProvider, event.blockNumber).then((date) => {
-                    setBlockToDate((prev) => ({
-                        ...prev,
-                        [event.blockNumber]: date,
-                    }));
-                });
+            // null: the time could not be read, so it is asked for again when
+            // the history is next loaded.
+            if (!blockToDate[event.blockNumber]) {
+                getBlockTime(readProvider, event.blockNumber)
+                    .catch(() => null)
+                    .then((date) => {
+                        setBlockToDate((prev) => ({
+                            ...prev,
+                            [event.blockNumber]:
+                                date ?? prev[event.blockNumber] ?? null,
+                        }));
+                    });
             }
         }
     }, [history]);
@@ -79,6 +84,10 @@ export default function NFTHistory({ history, hideId }) {
                                     {timeAgo
                                         .format(blockToDate[event.blockNumber])
                                         .toUpperCase()}
+                                </tt>
+                            ) : blockToDate[event.blockNumber] === null ? (
+                                <tt className="is-size-7 mr-2 mt-1">
+                                    BLOCK {event.blockNumber}
                                 </tt>
                             ) : (
                                 <Skeleton width={100} />

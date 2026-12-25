@@ -99,13 +99,13 @@ reason about.
 Measured in `test/indexLoader.test.mjs` against the complete chain-207 log
 fixture at head 14724734:
 
-- Cold load: **375** `eth_getLogs` (125 ranges of 100000 blocks per contract,
-  three contracts), 1 `eth_blockNumber`, **8** `eth_call` and **2**
+- Cold load: **125** `eth_getLogs` (one per range of 100,001 blocks, each asking
+  for all three contracts), 1 `eth_blockNumber`, **8** `eth_call` and **2**
   `eth_getTransactionReceipt`. The calls are 3 `authorOf` (one per token ever
   sighted), 2 `platformFeePercentage` and 2 `royaltyInfo` (one pair per sale, at
   that sale's block), and 1 `textURI` (one per listed text token).
-- Warm load in the same session: **3** `eth_getLogs` — one reorg-rescan range
-  per contract — and **0** `eth_call` and **0** receipts, because `eventScan`
+- Warm load in the same session: **1** `eth_getLogs` — the reorg-rescan range —
+  and **0** `eth_call` and **0** receipts, because `eventScan`
   caches each contract's decoded pass while creators, settlements and formats
   are resolved once and kept.
 
@@ -196,10 +196,16 @@ complete event history of the deployed marketplace, from its first block
 `{OwnershipTransferred, Paused, TokenDelisted, TokenListed, TokenPurchased,
 Unpaused}` — there is no fee-change event, while `decreasePlatformFeePercentage`
 can move the rate at any time. Multiplying volume by today's rate would silently
-misreport every sale executed under a different one. The public RPC serves
-archive state, so each sale's rate and royalty are read at that sale's own block
-and fed to the existing `settlementBreakdown`, which is parity-tested against
-128 executed purchases.
+misreport every sale executed under a different one. So each sale's rate and
+royalty are read at that sale's own block and fed to the existing
+`settlementBreakdown`, which is parity-tested against 128 executed purchases.
+
+The public RPC keeps state up to block 14,700,096 and for about the last 15
+blocks; blocks sampled between answered `missing trie node` (read 2026-12-26). A
+sale outside that window shows no fee split for now, because the split is still
+read from state at the sale's block.
+[#55](https://github.com/VinuChain/VinuNFT-Frontend/issues/55) will take it from
+the sale's receipt instead, which the RPC answers at any block.
 
 Recipient-keyed or positional decoding of the receipt was rejected: in both real
 sales all three legs go to the SAME address (`0x12BD…4023` is simultaneously the

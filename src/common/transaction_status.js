@@ -65,6 +65,9 @@ const transactionListenersState = atom({
     url [optional]: string,
     hash: string,
     errorMessage [only if status == 'error']: string
+    unread [only if status == 'approved']: true once its result could not be read
+    stale [only if status == 'success']: true if the page still shows what was
+        there before the transaction
 }
 */
 // Pending = not approved yet
@@ -139,6 +142,7 @@ const nextStoredTransactions = (stored, transactionId, status, now) => {
         status: status.status,
         hash: status.hash,
         errorMessage: status.errorMessage,
+        unread: status.unread,
         // Age is measured from the last real change, not from the last
         // write. Restoring rewrites every entry, so a `now` here
         // would keep a transaction that never mines alive forever.
@@ -190,8 +194,29 @@ const writeStoredTransaction = (transactionId, status) => {
  * only unresolved transactions are stored.
  */
 const RESTORE_WATCH_MS = 10 * 60 * 1000;
+const RESTORE_RETRY_MS = 15 * 1000;
 
-const restoreUnresolved = (entries, provider, update) =>
+/** The receipt, asked for again when the RPC does not answer, or null. */
+const watchReceipt = async (hash, provider, retryMs) => {
+    const deadline = Date.now() + RESTORE_WATCH_MS;
+    // ethers takes a wait of 0 or less as "for ever", so none is ever passed.
+    for (let left; (left = deadline - Date.now()) > 0; ) {
+        try {
+            return await provider.waitForTransaction(hash, 1, left);
+        } catch (e) {
+            console.log(e);
+            await new Promise((resolve) => setTimeout(resolve, retryMs));
+        }
+    }
+    return null;
+};
+
+const restoreUnresolved = (
+    entries,
+    provider,
+    update,
+    retryMs = RESTORE_RETRY_MS
+) =>
     Promise.all(
         entries
             .filter(
@@ -199,23 +224,12 @@ const restoreUnresolved = (entries, provider, update) =>
                     entry.status === "pending" || entry.status === "approved"
             )
             .map(async (entry) => {
-                try {
-                    const resolved = statusFromReceipt(
-                        entry,
-                        await provider.waitForTransaction(
-                            entry.hash,
-                            1,
-                            RESTORE_WATCH_MS
-                        )
-                    );
-                    if (resolved) {
-                        update(entry.id, resolved);
-                    }
-                } catch (e) {
-                    // An unreachable RPC or an expired watch leaves the entry
-                    // pending, which is the honest answer: we do not know the
-                    // outcome.
-                    console.log(e);
+                const resolved = statusFromReceipt(
+                    entry,
+                    await watchReceipt(entry.hash, provider, retryMs)
+                );
+                if (resolved) {
+                    update(entry.id, resolved);
                 }
             })
     );
@@ -321,6 +335,13 @@ const classifyTransactionError = (e, transaction) => {
         };
     }
 
+    // It was sent, and nothing says how it ended: the RPC did not answer. A
+    // transaction that was mined and reverted carries its receipt.
+    const hash = transaction?.hash ?? e?.transactionHash;
+    if (hash && !e?.receipt) {
+        return { status: "approved", unread: true, hash, transaction };
+    }
+
     return { status: "error", transaction, errorMessage: formatError(e) };
 };
 
@@ -400,6 +421,34 @@ const useTransactionHelper = () => {
             }
 
             console.log(e);
+            if (status === "approved") {
+                // As ethers does when its own lookup fails after sending, so
+                // that formatError never tells a caller to send it again.
+                if (Object.isExtensible(e)) {
+                    e.transactionHash = hash;
+                }
+                const entry = {
+                    id: transactionId,
+                    name: transactionName,
+                    status,
+                    unread: true,
+                    hash,
+                };
+                updateTransactionStatus(transactionId, entry);
+                restoreUnresolved(
+                    [entry],
+                    defaultReadProvider,
+                    // Nothing on this page refreshes itself for it. A mint, the
+                    // one caller with a contentFunction, shows nothing to refresh.
+                    (id, resolved) =>
+                        updateTransactionStatus(id, {
+                            ...resolved,
+                            stale: !contentFunction,
+                        })
+                );
+                return { error: e, success: false };
+            }
+
             updateTransactionStatus(transactionId, {
                 status: "error",
                 name: transactionName,

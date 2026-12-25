@@ -81,8 +81,8 @@ const toasts = (page) => page.locator(".Toastify__toast");
 
 async function clickBuy(page) {
     await openModal(page, /^Buy$/);
-    // The footer reads Approve until the allowance has been re-read, so
-    // clicking on sight can sign the wrong transaction.
+    // The footer doesn't offer Buy until the allowance has been read, so
+    // clicking on sight can hit the wrong button.
     await waitForTextMatch(footerButton(page), /^Buy$/);
     await footerButton(page).click();
 }
@@ -99,7 +99,7 @@ test(
 
             const toast = toasts(page).first();
             await waitForTextMatch(toast, /failed/i);
-            assert.match(await toast.textContent(), /User rejected/i);
+            assert.match(await toast.textContent(), /You rejected the request/);
             assert.equal(
                 await toast.locator("a").count(),
                 0,
@@ -232,7 +232,8 @@ test(
 
             // The outcome must be re-resolved from the chain, not guessed.
             const resolved = toasts(page).first();
-            await waitForTextMatch(resolved, /mined/i);
+            const text = await waitForTextMatch(resolved, /mined/i);
+            assert.doesNotMatch(text, /Reload the page/);
             assert.equal(
                 await resolved.locator("a").getAttribute("href"),
                 explorerLink
@@ -309,6 +310,65 @@ test(
             await dismiss.press("Enter");
             await toasts(page).first().waitFor({ state: "detached" });
             assert.equal(await toasts(page).count(), 0);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a sent transaction whose result the wallet's RPC cannot read is watched, not called failed",
+    { skip: !hasBuild },
+    async () => {
+        let answer;
+        const answered = new Promise((resolve) => (answer = resolve));
+        const { page, context } = await openNft({
+            rpc: {
+                eth_getTransactionReceipt: async (body) => {
+                    await answered;
+                    return {
+                        ...chainReceipt({ blockNumber: RECEIPT_BLOCK }),
+                        transactionHash: body.params[0],
+                    };
+                },
+            },
+        });
+        try {
+            await page.evaluate(() => {
+                window.__walletErrors = { eth_getTransactionReceipt: true };
+            });
+            await clickBuy(page);
+
+            const toast = toasts(page).first();
+            await waitForTextMatch(toast, /sent, result not known yet/i);
+            assert.doesNotMatch(await toast.textContent(), /failed/i);
+            assert.equal(
+                await toast.locator("a").first().getAttribute("href"),
+                `${config.blockExplorer.url}/tx/${await sentHash(page)}`
+            );
+
+            answer();
+            await waitForTextMatch(toast, /mined.*Reload the page/is);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a toast shows the whole reason, however long",
+    { skip: !hasBuild },
+    async () => {
+        const reason =
+            "The seller no longer holds as many editions as this listing offers";
+        const { page, context } = await openNft({
+            chain: { estimateGasError: `execution reverted: ${reason}` },
+        });
+        try {
+            await clickBuy(page);
+            const toast = toasts(page).first();
+            await waitForTextMatch(toast, /failed/i);
+            assert.ok((await toast.textContent()).includes(reason));
         } finally {
             await context.close();
         }

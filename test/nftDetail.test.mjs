@@ -8,10 +8,13 @@ import {
     routeOffline,
     installMockWallet,
     waitUntil,
+    waitForTextMatch,
     waitForHydration,
     CONDITION_TIMEOUT,
     nftPageAnswers,
     answerCall,
+    answerLogs,
+    chainReceipt,
     BLOCK,
     ZERO_WORD,
     appConfig as config,
@@ -827,6 +830,290 @@ test(
                         "the stale creator error to clear once the other read succeeded",
                 }
             );
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "a history that cannot be read says so, and Retry loads it",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        const AUTHOR_OF = ethers.utils.id("authorOf(uint256)").slice(0, 10);
+        try {
+            const answers = nftPageAnswers({ id: 1 });
+            const page = await browser.newPage();
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: BLOCK,
+                    // The creator is never read here, and the history must
+                    // load without it.
+                    eth_call: (body) =>
+                        body.params[0].data.startsWith(AUTHOR_OF)
+                            ? "0x"
+                            : answerCall(answers, body),
+                },
+            });
+            let busy = true;
+            await page.route("**://**", (route) =>
+                busy && /eth_getLogs/.test(route.request().postData() ?? "")
+                    ? route.abort()
+                    : route.fallback()
+            );
+            await page.goto(`${origin}/nft/?type=text&id=1`, {
+                waitUntil: "domcontentloaded",
+            });
+
+            const failure = page.locator(".nft-history-error");
+            await waitForTextMatch(failure, /public RPC is busy/);
+            assert.match(
+                await page.evaluate(() => document.body.innerText),
+                /Minted in\s+Unavailable/
+            );
+            await page.getByRole("tab", { name: "History" }).click();
+            assert.equal(await failure.count(), 1);
+            assert.equal(await page.locator(".nft-history-empty").count(), 0);
+
+            busy = false;
+            await failure.getByRole("button", { name: "Retry" }).click();
+            await page.locator(".nft-history-empty").waitFor();
+            assert.equal(await failure.count(), 0);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+/**
+ * The item page with its first history read scanning and a second one started
+ * by the media Retry. The test decides when each one gets its answer.
+ */
+async function openTwoReads(browser, origin, { onHead, onLogs }) {
+    const answers = nftPageAnswers({
+        nftType: "image",
+        id: 1,
+        uri: onChain({
+            name: "Pic",
+            description: "d",
+            image: "ipfs://QmGone",
+        }),
+    });
+    const page = await browser.newPage();
+    await routeOffline(page, origin, {
+        rpc: {
+            eth_blockNumber: BLOCK,
+            eth_call: (body) => answerCall(answers, body),
+        },
+    });
+    let heads = 0;
+    await page.route("**://**", async (route) => {
+        const sent = route.request().postData() ?? "";
+        const answered = /eth_getLogs/.test(sent)
+            ? await onLogs()
+            : /eth_blockNumber/.test(sent)
+            ? await onHead(++heads)
+            : true;
+        return answered ? route.fallback() : route.abort();
+    });
+    await page.goto(`${origin}/nft/?type=image&id=1`, {
+        waitUntil: "domcontentloaded",
+    });
+    await page.locator("button.nft-media-retry").click();
+    await page.getByRole("tab", { name: "History" }).click();
+    return page;
+}
+
+const gate = () => {
+    let open;
+    const opened = new Promise((resolve) => (open = resolve));
+    return { open, opened };
+};
+
+test(
+    "an earlier read that fails late does not hide the history of a later one",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const firstLogs = gate();
+            const secondHead = gate();
+            let refused = 0;
+            const page = await openTwoReads(browser, origin, {
+                onHead: async (n) => {
+                    if (n > 1) await secondHead.opened;
+                    return true;
+                },
+                // One range, sent three times, and then the first read fails.
+                onLogs: async () => {
+                    await firstLogs.opened;
+                    return ++refused > 3;
+                },
+            });
+            firstLogs.open();
+            await waitUntil(() => refused === 3, {
+                label: "the first read to fail",
+            });
+            await page.waitForTimeout(300);
+            secondHead.open();
+
+            await page.locator(".nft-history-empty").waitFor();
+            assert.equal(await page.locator(".nft-history-error").count(), 0);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "an earlier read that succeeds late does not hide the failure of a later one",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const firstLogs = gate();
+            let answered = 0;
+            const page = await openTwoReads(browser, origin, {
+                onHead: (n) => n === 1,
+                onLogs: async () => {
+                    await firstLogs.opened;
+                    answered += 1;
+                    return true;
+                },
+            });
+            const failure = page.locator(".nft-history-error");
+            await failure.waitFor();
+            firstLogs.open();
+            await waitUntil(() => answered > 0, {
+                label: "the first read to be answered",
+            });
+            // Nothing marks the first read's end on screen, which is the point.
+            await page.waitForTimeout(500);
+
+            assert.equal(await failure.count(), 1);
+            assert.equal(await page.locator(".nft-history-empty").count(), 0);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "a scanned activity feed survives the reads after it failing",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const block = Number(BLOCK);
+            const { logs } = chainReceipt({
+                blockNumber: BLOCK,
+                transferSingle: { nft: "image" },
+            });
+            const mint = {
+                ...logs[0],
+                address: logs[0].address.toLowerCase(),
+                transactionHash: `0x${"ef".repeat(32)}`,
+            };
+            const page = await browser.newPage();
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: BLOCK,
+                    eth_getLogs: (body) => answerLogs([mint], body),
+                },
+            });
+            let heads = 0;
+            await page.route("**://**", (route) => {
+                const sent = route.request().postData() ?? "";
+                const refused =
+                    /eth_getBlockByNumber/.test(sent) ||
+                    (/eth_blockNumber/.test(sent) && ++heads > 1);
+                return refused ? route.abort() : route.fallback();
+            });
+            await page.goto(`${origin}/activity/`, {
+                waitUntil: "domcontentloaded",
+            });
+
+            await waitForReady(page, new RegExp(`BLOCK ${block}\\b`));
+            await waitForReady(page, /an unknown number of blocks behind/);
+            const text = await page.evaluate(() => document.body.innerText);
+            assert.match(text, /MINT/);
+            assert.equal(await page.locator(".nft-scan-error").count(), 0);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "a failed block read does not replace a time that was read",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            // Two mints in one block, so its time is read once for each.
+            const mints = [1, 2].map((id) => {
+                const { logs } = chainReceipt({
+                    blockNumber: BLOCK,
+                    transferSingle: { nft: "image", id },
+                });
+                return {
+                    ...logs[0],
+                    address: logs[0].address.toLowerCase(),
+                    logIndex: `0x${id}`,
+                    transactionHash: `0x${String(id).repeat(64)}`,
+                };
+            });
+            const page = await browser.newPage();
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: BLOCK,
+                    eth_getLogs: (body) => answerLogs(mints, body),
+                    eth_getBlockByNumber: {
+                        hash: `0x${"cd".repeat(32)}`,
+                        parentHash: `0x${"ce".repeat(32)}`,
+                        number: BLOCK,
+                        timestamp: "0x65000000",
+                        nonce: "0x0000000000000000",
+                        difficulty: "0x0",
+                        gasLimit: "0x1c9c380",
+                        gasUsed: "0x0",
+                        miner: ethers.constants.AddressZero,
+                        extraData: "0x",
+                        transactions: [],
+                    },
+                },
+            });
+            let blockReads = 0;
+            await page.route("**://**", (route) =>
+                /eth_getBlockByNumber/.test(route.request().postData() ?? "") &&
+                ++blockReads > 1
+                    ? route.abort()
+                    : route.fallback()
+            );
+            await page.goto(`${origin}/activity/`, {
+                waitUntil: "domcontentloaded",
+            });
+
+            await waitForReady(page, /\bAGO\b/);
+            // One answered, and the other refused all three times.
+            await waitUntil(() => blockReads === 4, {
+                label: "the second read to fail",
+            });
+            await page.waitForTimeout(300);
+            const text = await page.evaluate(() => document.body.innerText);
+            assert.equal(text.match(/\bAGO\b/g)?.length, 2);
+            assert.doesNotMatch(text, /BLOCK \d+/);
         } finally {
             await browser.close();
             server.close();

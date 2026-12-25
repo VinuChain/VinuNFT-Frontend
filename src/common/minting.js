@@ -6,6 +6,7 @@ import config from "../config";
 import { v1 } from "./abi";
 import Decimal from "decimal.js";
 import { clearUploadCache, uploadFileToIpfs, uploadJSONToIpfs } from "./ipfs";
+import { formatError } from "./error";
 import { estimateFee } from "./utils";
 
 async function getContentFunction(nftType) {
@@ -228,8 +229,10 @@ async function mintNft(
                     effectiveRoyaltyRecipient
                 );
             } catch (e) {
+                // Not formatError: this reads Ethereum, not VinuChain's RPC.
+                console.error(e);
                 throw new Error(
-                    'Invalid custom recipient address: "' + e.message + '".'
+                    "The ENS name could not be looked up. Check it, or try again."
                 );
             }
 
@@ -246,7 +249,7 @@ async function mintNft(
                 .getAddress();
         } catch (e) {
             throw new Error(
-                'Could not retrieve wallet address: "' + e.message + '".'
+                "Could not retrieve wallet address: " + formatError(e)
             );
         }
     }
