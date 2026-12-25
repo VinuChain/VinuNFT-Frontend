@@ -48,7 +48,12 @@ export default function useModalFocus(onDismiss) {
             const last = nodes[nodes.length - 1];
             // Wrapping only at the ends leaves the browser's own tab order
             // intact in between, so nothing here has to model focus semantics.
-            if (event.shiftKey && document.activeElement === first) {
+            // The card itself has focus after a click on its plain text.
+            if (
+                event.shiftKey &&
+                (document.activeElement === first ||
+                    document.activeElement === card)
+            ) {
                 event.preventDefault();
                 last.focus();
             } else if (!event.shiftKey && document.activeElement === last) {

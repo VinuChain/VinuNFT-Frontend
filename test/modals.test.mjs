@@ -248,6 +248,21 @@ for (const modal of MODALS) {
                     );
                 }
 
+                // Clicking plain text focuses the card itself, which is not one
+                // of its own controls.
+                await activeCard(page).locator(".modal-card-title").click();
+                assert.ok(
+                    await activeCard(page).evaluate(
+                        (card) => card === document.activeElement
+                    ),
+                    "a click on the title must focus the card"
+                );
+                await page.keyboard.press("Shift+Tab");
+                assert.ok(
+                    await focusIsInDialog(page),
+                    "focus escaped the dialog backwards from its own card"
+                );
+
                 await page.keyboard.press("Escape");
                 // Escape must close the dialog. It was open a moment ago, so
                 // this is a transition to wait for rather than an absence to
