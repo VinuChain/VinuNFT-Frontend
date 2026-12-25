@@ -32,8 +32,4 @@ const mediaAssets = [
     },
 ];
 
-function fileNameFromHref(href) {
-    return href.replace(/^.*\//, "");
-}
-
-export { fileNameFromHref, mediaAssets };
+export { mediaAssets };
