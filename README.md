@@ -139,9 +139,10 @@ The legacy PHP social-preview route was removed because it fetched user-controll
 
 - `/marketplace` shows every active listing, folded from the complete marketplace
   event history starting at each contract's verified first block. It is not a
-  bounded recent-token window. There is no shared server-side index: the fold is
-  rebuilt per browser tab, so a cold load costs ~135 `eth_getLogs` and a warm one
-  costs 1. The page states the block it is indexed through and how far behind the head
+  bounded recent-token window. There is no shared server-side index: the first
+  visit scans the chain (one `eth_getLogs` per 100,001 blocks), and the browser
+  keeps the result. A later visit reads only the new blocks, which is 1
+  `eth_getLogs` within about 10 days. Tabs opened together share one scan. The page states the block it is indexed through and how far behind the head
   that is, and reports a failed scan rather than rendering an empty marketplace.
 - `/address?address=0x...` shows owned, created, listed, bought and sold from the
   same index, and an explicit explorer link. Each section renders a bounded page

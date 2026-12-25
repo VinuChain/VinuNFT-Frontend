@@ -104,10 +104,13 @@ fixture at head 14724734:
   `eth_getTransactionReceipt`. The calls are 3 `authorOf` (one per token ever
   sighted), 2 `platformFeePercentage` and 2 `royaltyInfo` (one pair per sale, at
   that sale's block), and 1 `textURI` (one per listed text token).
-- Warm load in the same session: **1** `eth_getLogs` — the reorg-rescan range —
+- Refresh in the same tab: **1** `eth_getLogs` — the reorg-rescan range —
   and **0** `eth_call` and **0** receipts, because `eventScan`
   caches each contract's decoded pass while creators, settlements and formats
   are resolved once and kept.
+- Reload, or a new tab: ceil((L + 128) / 100,001) `eth_getLogs` for L new blocks,
+  which is **1** for up to 99,873 of them (10.5 to 11.5 days at the measured
+  rates), plus 1 `textURI` per listed text token. See *The Stored Index*.
 
 The 100000-block range is bought by the `address` filter. Measured 2026-09-02
 on chain 207 and chain 206 alike, the node caps an `eth_getLogs` carrying
@@ -125,8 +128,46 @@ Concurrent consumers share one pass: the marketplace and profile routes both
 call `loadIndex`, and two simultaneous cold scans would double the cost for
 identical data.
 
-`eventScan`'s cache lives for the lifetime of the tab. There is no shared
-server-side store and no ingestion independent of a page load.
+## The Stored Index
+
+`src/common/indexCache.js` keeps the serialized state in this browser after each
+successful load: in IndexedDB, or in localStorage if that fails, or only in the
+tab's memory. The next load folds the last 128 blocks and everything since on top
+of it. There is still no shared server-side store and no ingestion independent of
+a page load.
+
+**It is deleted, and the chain scanned again, if anything about it is doubtful:**
+another schema version, chain, contract address or first block; text that is
+damaged or does not match its digest; a contract that was not scanned from its
+first block to the last one; or a last block more than 128 past the chain's head.
+Up to 128 past the head, the node that answered is behind the one that was
+scanned: the index is shown as it is, with no scan.
+
+**What is never stored:**
+
+- Anything read through a wallet's own RPC, because those answers are unchecked.
+  Such a tab can start from the stored index. It cannot change or delete it, and
+  going back to our RPC drops what the wallet answered.
+- An empty or zero-address creator, or a fee split whose receipt was missing. A
+  node may have been asked before it had the block, so the next load asks again.
+
+A lower block never replaces a higher one, so two tabs can both write.
+
+**Changing what is stored:** raise `INDEX_SCHEMA_VERSION` with any change to what
+`normaliseEvent` records or to the creator and settlement entries.
+`test/indexCache.test.mjs` pins the shape. Changes to the fold itself need
+nothing, because `deserialize` folds again.
+
+**Tabs take turns.** A scan of more than four ranges runs under a Web Lock. The
+other tabs wait, then read the stored index and the last blocks. The scanning tab
+reports progress on a BroadcastChannel. If a visible tab hears nothing for 10 s,
+it takes the lock, and the other tab stops scanning and waits for its next turn. A
+tab that already had a turn waits 60 s, longer than an unanswered call takes to
+fail, so two tabs cannot take over from each other forever. Without Web Locks,
+BroadcastChannel or storage, each tab scans on its own.
+
+**A reorg deeper than 128 blocks is not detected.** What it orphaned stays in the
+stored index over later visits, until the index is deleted for another reason.
 
 ## Search, Filters, Sort And Paging
 
@@ -247,8 +288,8 @@ chain-207 fixture and the two real purchase receipts:
 
 ## Remaining Gaps
 
-- No shared server-side store and no ingestion off a page load, so the index is
-  session-scoped. `serialize`/`deserialize` exist on the indexer but are unwired.
+- No shared server-side store and no ingestion off a page load, so each browser
+  scans the chain once for itself.
 - `/activity/` and `/nft/` still read `history.js` directly rather than the index.
 - Settlement resolution is three round trips per sale, resolved on demand. Past
   a few hundred sales the legs want indexing from receipts in the scan itself.

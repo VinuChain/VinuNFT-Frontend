@@ -33,9 +33,11 @@ export const SCAN_CONCURRENCY = MAX_IN_FLIGHT;
  * A later call reuses the cached events and resumes after them, so a log from
  * a block the chain later orphaned would be served to history, discovery and
  * profiles for the rest of the session with nothing to displace it. Re-reading
- * the tail lets the canonical chain's logs replace it.
+ * the tail lets the canonical chain's logs replace it. The stored index
+ * (indexCache.js) resumes the same way.
  *
- * ponytail: a reorg deeper than this window is not detected. The cheap
+ * ponytail: a reorg deeper than this window is not detected, and the stored
+ * index carries what it orphaned over to later visits. The cheap
  * alternative — scanning only up to the `finalized`/`safe` block tag — is
  * unavailable because this RPC rejects both tags.
  */
@@ -118,8 +120,9 @@ async function readRange(provider, addresses, [fromBlock, toBlock]) {
 /**
  * Every range's logs, in range order. Rejects if any range fails, and only once
  * nothing is left in flight, so a failed pass sends nothing after it rejects.
+ * `onRange` is called after each answer; throwing from it fails the pass.
  */
-async function readRanges(provider, ranges, read) {
+async function readRanges(provider, ranges, read, onRange) {
     const results = new Array(ranges.length);
     let next = 0;
     let failure = null;
@@ -133,6 +136,7 @@ async function readRanges(provider, ranges, read) {
                     () => read(ranges[i]),
                     () => failure !== null
                 );
+                onRange?.();
             } catch (error) {
                 failure ??= { error };
             }
@@ -166,12 +170,19 @@ export function _resetLogCache() {
 }
 
 /** `targets` is [{ contract, fromBlock }]; resolves to one list per target. */
-function allContractEvents(targets, toBlock, maxSpan, rescanTail) {
+function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     const keys = targets.map(
         ({ contract, fromBlock }) =>
             `${contract.address.toLowerCase()}:${fromBlock}`
     );
-    const pending = keys.map((key) => logCache.get(key));
+    // Only this app's own provider paces itself. What a wallet's RPC answered is
+    // unchecked, and `rescanTail`'s caller stores what it folds, so its scans
+    // through our RPC never build on it.
+    const ownRpc = retriesItself(targets[0].contract.provider);
+    const pending = keys.map((key) => {
+        const entry = logCache.get(key);
+        return rescanTail && ownRpc && entry?.fromWallet ? undefined : entry;
+    });
 
     // The cache holds the in-flight promise, not just the settled result.
     // History fires many filters concurrently; without this every one of them
@@ -186,10 +197,20 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail) {
         return Promise.all(pending.map((entry) => entry.promise));
     }
 
-    const pass = fetchContractEvents(targets, toBlock, maxSpan, pending);
+    const pass = fetchContractEvents(
+        targets,
+        toBlock,
+        maxSpan,
+        pending,
+        onRange
+    );
     return Promise.all(
         keys.map((key, i) => {
-            const entry = { toBlock, previous: pending[i] };
+            const entry = {
+                toBlock,
+                previous: pending[i],
+                fromWallet: !ownRpc || Boolean(pending[i]?.fromWallet),
+            };
             entry.promise = pass
                 .then((events) => {
                     entry.previous = null;
@@ -221,7 +242,13 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail) {
     );
 }
 
-async function fetchContractEvents(targets, toBlock, maxSpan, pending) {
+async function fetchContractEvents(
+    targets,
+    toBlock,
+    maxSpan,
+    pending,
+    onRange
+) {
     const previous = await Promise.all(
         pending.map((entry) => entry?.promise ?? [])
     );
@@ -242,7 +269,8 @@ async function fetchContractEvents(targets, toBlock, maxSpan, pending) {
     const logs = await readRanges(
         provider,
         blockRanges(scanFrom, toBlock, maxSpan),
-        (range) => readRange(provider, addresses, range)
+        (range) => readRange(provider, addresses, range),
+        onRange
     );
 
     return targets.map(({ contract }, i) => {
@@ -335,13 +363,17 @@ export async function queryFilterChunked(
  *
  * Always re-reads the last REORG_RESCAN_DEPTH blocks, because its caller folds
  * the events into state that must follow a reorg.
+ *
+ * `onRange`, if given, is called after each range that is answered. If it throws,
+ * the scan stops and rejects with its error.
  */
-export async function scanContracts(targets, toBlock) {
+export async function scanContracts(targets, toBlock, onRange) {
     const passes = await allContractEvents(
         targets,
         toBlock,
         MAX_LOG_BLOCK_RANGE,
-        true
+        true,
+        onRange
     );
     return passes.map((events) =>
         events.filter((e) => e.blockNumber <= toBlock).sort(byChainOrder)

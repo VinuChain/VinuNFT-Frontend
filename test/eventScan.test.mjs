@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 const {
     blockRanges,
     queryFilterChunked,
+    scanContracts,
     topicsMatch,
     _resetLogCache,
     MAX_LOG_BLOCK_RANGE,
@@ -474,4 +475,29 @@ test("queryFilterChunked: a log flagged removed is skipped (defensive only)", as
     ]);
     const events = await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
     assert.deepEqual(events.map((e) => e.blockNumber), [20]);
+});
+
+test("scanContracts: reports each answered range, and stops when the report throws", async () => {
+    _resetLogCache();
+    const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
+    const targets = [{ contract: c, fromBlock: 0 }];
+    let answered = 0;
+    await scanContracts(targets, HEAD_AT_AUDIT, () => {
+        answered += 1;
+    });
+    assert.equal(answered, c.asked.length);
+    assert.equal(answered, 148);
+
+    _resetLogCache();
+    c.asked.length = 0;
+    answered = 0;
+    const scan = scanContracts(targets, HEAD_AT_AUDIT, () => {
+        answered += 1;
+        if (answered === 10) throw new Error("taken over");
+    });
+    await assert.rejects(scan, { message: "taken over" });
+    assert.ok(
+        c.asked.length <= 10 + SCAN_CONCURRENCY,
+        `asked for ${c.asked.length}`
+    );
 });
