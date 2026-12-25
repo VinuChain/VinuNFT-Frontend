@@ -177,8 +177,8 @@ These are the upgrades not taken.
   `src/common/provider.js` already targets `eth-mainnet.g.alchemy.com`.)
 - **`@uiw/react-md-editor` 3 -> 4.** Now carries 0 advisories at 3.25.6, so this
   is currency, not remediation.
-- **`web3modal` -> `@reown/appkit`.** `web3modal` 1.x is deprecated upstream. Its
-  single advisory is the build-time `@babel/traverse` above.
+- **`web3modal` -> `@reown/appkit`.** `web3modal` 1.x is deprecated upstream. It
+  carries no open advisory.
 - **`prismjs`.** Pinned by `refractor` at `~1.25.0`. It carries no advisory in
   the current audit, and it is editor-only regardless: third-party NFT bodies
   render through `HTMLViewer`/`MarkdownViewer`
@@ -399,8 +399,8 @@ and after: the emitted `public/styles.*.css` is byte-identical.
 Alerts are not dismissed here; that is the repository owner's call. `elliptic`
 is the only entry above that is reachable from the browser: its advisory
 describes the primitive itself, it is low severity, and no version patches it.
-The baseline is set to the observed counts; the next new advisory must be
-triaged, not absorbed.
+The baseline is set to the observed counts (low 9, moderate 7, high 26,
+critical 0); the next new advisory must be triaged, not absorbed.
 
 ## Baseline moved down on 2026-10-24: in-range re-resolution, low 16 -> 9, moderate 11 -> 5, high 22 -> 19
 

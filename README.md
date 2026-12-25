@@ -28,9 +28,9 @@ The app is configured for VinuChain mainnet:
 - Chain ID: `207`
 - Native currency: `VC`
 - RPC: `https://rpc.vinuchain.org`
-- Explorer: `https://vinuexplorer.org`
+- Explorer: `https://mainnet.vinuexplorer.org`
 
-Contract addresses and deployment first blocks live in `src/config.js`. When backend contracts are redeployed, run `scripts/sync-deployment.mjs`. It updates the addresses, first blocks and ABI files under `src/abis` together from a backend deployment record; its header shows the usage. For a new contract generation, first add its `v2` block to `contractAddresses` and `firstBlocks` in `src/config.js` by hand, next to `v1`, then pass `--generation v2`.
+Contract addresses and deployment first blocks live in `src/config.js`. `scripts/sync-deployment.mjs` updates them and the ABI files under `src/abis` together from a backend deployment record; its header shows the usage. By default it replaces the `v1` addresses, and the app then loses the history of every token on the old contracts. Keeping both generations needs code first: `src/` reads only `v1`, and the script overwrites the ABI files `v1` uses.
 
 ## Environment
 
@@ -291,12 +291,13 @@ Not monitored:
    branch to `main`.
 2. Turn on **Automatically expose System Environment Variables**. Without it
    `VERCEL_GIT_COMMIT_SHA` is absent at runtime, `/api/version` answers 503, and
-   the SHA-drift check reports nothing.
-3. Provision Upstash Redis (the Vercel marketplace integration sets both
-   variables) and set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`
-   for production **and** preview. Uploads fail closed until this exists. One
-   store serves both: rate-limit keys are namespaced by `VERCEL_ENV`, so a
-   preview deployment cannot spend production's global window.
+   the daily monitor fails.
+3. Provision Upstash Redis and set `UPSTASH_REDIS_REST_URL` and
+   `UPSTASH_REDIS_REST_TOKEN` for production **and** preview. The Vercel
+   marketplace integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`
+   instead, which this app does not read: copy their values. Uploads fail closed
+   until this exists. One store serves both: rate-limit keys are namespaced by
+   `VERCEL_ENV`, so a preview deployment cannot spend production's global window.
 4. Set the server-only Pinata variables, and a fresh `PINATA_API_JWT` — the
    previous one is rotated.
 5. Set the repository variable `VINUNFT_PRODUCTION_URL` to the production origin

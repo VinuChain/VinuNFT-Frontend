@@ -70,8 +70,8 @@ branch is defensive only.
 
 ## Coverage And Honesty
 
-The page states its coverage in the eyebrow: "Every active listing, indexed from
-all marketplace events through block N (M blocks behind the head)". While the
+The page states its coverage in the eyebrow: "Every active listing, indexed
+through block N (M blocks behind the head)". While the
 scan runs it says it is indexing; if the scan fails it says the scan failed and
 renders no listings at all. A partial index is never presented as complete:
 `loadIndex` rejects unless all three contract scans succeed, because publishing

@@ -11,8 +11,8 @@ import schemas from "./schemas";
  *
  * The editor preview and the final render must agree exactly, or a creator
  * approves something different from what buyers see. `sanitizeMarkdown` and
- * `sanitizeHtml` are the only two entry points, and they are what the
- * adversarial fixtures in `test/sanitize.test.mjs` exercise.
+ * `sanitizeHtml` render published content and the editor preview uses
+ * `markdownRehypePlugins`; `test/sanitize.test.mjs` attacks all three.
  *
  * Sanitisation is the first of two layers. Both viewers additionally render the
  * result into `<iframe sandbox="allow-same-origin">`, so even a bypass here

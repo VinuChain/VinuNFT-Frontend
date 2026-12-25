@@ -2,7 +2,7 @@
 #
 # CI only runs on pull_request and push, so a pause flip, a fee change, an
 # ownership transfer or a gateway going dark is invisible until somebody
-# happens to open a PR. This runs the two read-only gates that can see those
+# happens to open a PR. This runs the read-only checks that can see those
 # things on a clock instead.
 #
 # Deliberately not a schedule trigger on ci.yml: re-running lint, test, build,
