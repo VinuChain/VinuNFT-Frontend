@@ -116,6 +116,12 @@ const config = {
     ipfsGateways: ["https://gateway.pinata.cloud/ipfs", "https://ipfs.io/ipfs"],
     // Caps on fetching token media: an unbounded response can exhaust the tab.
     mediaFetchTimeoutMs: 10000,
+    // How long a gateway may stay silent before the next one is tried. A
+    // gateway that cannot find a file keeps the request open instead of saying
+    // so, and a fresh upload may be known only to the last one. It does not cut
+    // off a download that has started, nor apply to the last gateway: those
+    // have the whole limit above.
+    mediaFallbackAfterMs: 4000,
     maxMediaFetchBytes: 10 * 1024 * 1024,
     // Canonical trailing slash: the deployment 308s `/api/x` to `/api/x/`, and
     // paying that redirect on every upload is a wasted round trip.
