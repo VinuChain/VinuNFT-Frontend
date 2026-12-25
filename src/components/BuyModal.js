@@ -395,6 +395,8 @@ export default function BuyModal({
         // Reading now would overtake the dialog that is open instead.
         if (click.closed) return;
         const fresh = await loadFunds({ minBlock: before.minBlock });
+        // By now `starting` may belong to a newer click.
+        if (click.closed) return;
         if (!fresh || fresh.owner !== run.owner) {
             starting.current = false;
             setSteps(moveStep(run, null));
