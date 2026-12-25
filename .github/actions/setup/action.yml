@@ -1,0 +1,39 @@
+name: Set up Node and dependencies
+description: >-
+  Node 20 and `yarn install --frozen-lockfile`, with node_modules restored from
+  the Actions cache when yarn.lock and package.json are unchanged.
+
+inputs:
+  save-cache:
+    description: >-
+      Save node_modules on a cache miss. Exactly one job per run sets this, so
+      parallel jobs never race to reserve the same key.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      id: node
+      with:
+        node-version: 20
+    # Exact key only, no restore-keys: a partial match would leave yarn to
+    # reconcile a stale tree. The frozen-lockfile install below still runs on a
+    # hit, so the lockfile is enforced either way.
+    - uses: actions/cache/restore@v6
+      id: modules
+      with:
+        path: node_modules
+        key: node-modules-${{ runner.os }}-node${{ steps.node.outputs.node-version }}-${{ hashFiles('yarn.lock', 'package.json') }}
+    - run: yarn install --frozen-lockfile
+      shell: bash
+    # Saved straight after the install, before any build or test step runs, so
+    # the cache can never carry a build cache (node_modules/.cache) into a
+    # later build. CI builds clean on purpose: a warm build once shipped a CSP
+    # that blocked its own scripts.
+    - if: inputs.save-cache == 'true' && steps.modules.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: node_modules
+        key: ${{ steps.modules.outputs.cache-primary-key }}

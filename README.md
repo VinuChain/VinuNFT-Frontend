@@ -164,13 +164,25 @@ yarn audit:triage
 yarn build
 ```
 
-`.github/workflows/ci.yml` additionally runs `yarn verify:deployed` before the
-build and `yarn verify:csp` then `yarn verify:rendered` after it. Those three
-are not folded into `verify:ci`: two need network (a VinuChain RPC, a Chromium
+`.github/workflows/ci.yml` additionally runs `yarn verify:deployed`, which does
+not depend on the build, and after the build `yarn verify:csp` and the
+`verify:rendered` files (through `scripts/rendered-shards.mjs`). Those three are
+not folded into `verify:ci`: two need network (a VinuChain RPC, a Chromium
 download) and `verify:rendered` must run after `yarn build` against the artifact
 it just produced. **`yarn verify:csp` is not optional after a build** — it is
 the only gate that catches a policy that no longer matches the bundle it ships
 with.
+
+In CI these run as parallel jobs rather than one serial job: lint, unit tests,
+audit triage and deployed truth in one job; the build and `verify:csp` in
+another, which uploads `public/`; and `verify:rendered` split into four shards
+that each test that same uploaded build. `scripts/rendered-shards.mjs` reads
+the file list and flags from the `verify:rendered` script and places every file
+in exactly one shard, so the shards run exactly what `yarn verify:rendered`
+runs. A new test file that needs the build goes in the `verify:rendered` script,
+plus a measured weight in the `WEIGHTS` table of `scripts/rendered-shards.mjs`.
+`test/renderedShards.test.mjs` fails if either is missing. The `frontend` job
+passes only when every other job did.
 
 `yarn test` runs focused audit-regression checks for the Pinata boundary, public upload docs, marketplace bounds, address profiles, WanBridge routing/proxy validation, removed PHP route, purchase-history token mapping, provider listener cleanup, buy-modal balance rendering, config normalization, bounded event scans, markdown rich-text enablement, and HTML sanitization settings.
 

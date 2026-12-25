@@ -242,8 +242,12 @@ test(
             );
             assert.match(await restored.textContent(), /approved/i);
 
+            // Mined only once the old page is gone. It is still polling for the
+            // receipt, and if it saw one before the reload it would resolve
+            // the transaction itself and drop it from storage, leaving the
+            // new page nothing to recover.
+            await page.reload({ waitUntil: "commit" });
             mined = true;
-            await page.reload({ waitUntil: "domcontentloaded" });
 
             const resolved = toasts(page).first();
             await waitForTextMatch(resolved, /mined/i);
