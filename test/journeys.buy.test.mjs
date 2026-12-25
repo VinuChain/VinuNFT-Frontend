@@ -1038,17 +1038,20 @@ const buyButton = (page) =>
     page.locator("button", { hasText: /^Buy$/ }).first();
 
 test(
-    "Retry on the item page reads the listings again after clearing them",
+    "Retry on the item page reads the listings and the owned amount again",
     { skip: !hasBuild },
     async () => {
         // The harness serves no media, so the page offers its Retry.
         const { page, context } = await openNft({
-            ...buyFixture(),
+            ...buyFixture({ balances: { [SELLER]: 10, [TEST_ACCOUNT]: 3 } }),
             ...paymentBalance("0"),
         });
+        const owned = page.getByText("Owned: 3", { exact: true });
         try {
             await buyButton(page).waitFor();
+            await owned.waitFor();
             await page.getByRole("button", { name: "Retry" }).first().click();
+            await owned.waitFor();
             await openBuyModal(page);
         } finally {
             await context.close();
