@@ -1181,8 +1181,24 @@ input[type="radio"] {
 
 /* The page-level error (StandardErrorDisplay). It opens at any moment, often
  * when a chain read is refused, so it lies over the bottom of the window
- * instead of pushing the page down: above the header (30), under a dialog (40).
- * `body` makes these outrank Bulma's own rules in any order. */
+ * instead of pushing the page down.
+ *
+ * It takes at most 40% of the window. `svh` measures a phone's window with the
+ * browser's own bars showing, which `vh` leaves out. */
+:root {
+    --page-error-height: 40vh;
+}
+
+@supports (height: 1svh) {
+    :root {
+        --page-error-height: 40svh;
+    }
+}
+
+/* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
+ * error (25), the wallet picker while an error is open (26), the header with
+ * its menu (30), dialogs (40), toasts (9999). `body` makes these outrank
+ * Bulma's own rules in any order. */
 body .message.is-danger {
     bottom: 0.75rem;
     box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.35);
@@ -1190,11 +1206,16 @@ body .message.is-danger {
     flex-direction: column;
     left: 0.75rem;
     margin: 0;
-    max-height: 40vh;
+    max-height: var(--page-error-height);
     max-width: 48rem;
     position: fixed;
     right: 0.75rem;
-    z-index: 35;
+    z-index: 25;
+}
+
+/* By itself the wallet picker sits at 2, under the error. */
+body:has(.standard-error-body) .web3modal-modal-lightbox {
+    z-index: 26;
 }
 
 /* A long message scrolls here, so the close button stays in view. White is
@@ -1215,22 +1236,47 @@ body .message.is-danger .delete {
     width: 24px;
 }
 
-/* Room for the end of the page, and for a control reached by keyboard, to
- * scroll clear of the open error. */
-body:has(.standard-error-body) .vinunft-footer {
-    padding-bottom: calc(40vh + 1.5rem);
+/* Room below the footer for the end of the page to scroll clear of the open
+ * error. The delay keeps it once the error closes: taking it away would move a
+ * page that is scrolled to its end. It hangs from the page's own root, the
+ * header's parent, and not from the footer, which stays when the visitor goes
+ * to another page: this way the room leaves with the page. */
+div:has(> .vinunft-footer) {
+    position: relative;
 }
 
+div:has(> .vinunft-header-shell)::after {
+    background: #070a09;
+    content: "";
+    height: 0;
+    left: 0;
+    position: absolute;
+    right: 0;
+    top: 100%;
+    transition: height 0s 99999s;
+}
+
+div:has(> .message.is-danger)::after {
+    height: calc(var(--page-error-height) + 1.5rem);
+    transition: none;
+}
+
+/* The same room for a control reached by keyboard. */
 html:has(.standard-error-body) {
-    scroll-padding-bottom: calc(40vh + 1.5rem);
+    scroll-padding-bottom: calc(var(--page-error-height) + 1.5rem);
 }
 
 /* Transaction toasts use the bottom right corner. Where the two would meet, the
- * toasts move above the error, but not onto the buttons of an open dialog. */
-@media (max-width: 1120px) {
+ * toasts move above the error, but not onto the buttons of an open dialog. They
+ * fit side by side from 1112px, plus the width of a scrollbar. In a short
+ * window the toasts scroll: 60% of it is left, less a gap at either end. */
+@media (max-width: 1150px) {
     body:has(.standard-error-body):not(:has(.modal.is-active))
         .Toastify__toast-container {
-        bottom: calc(40vh + 1.5rem);
+        bottom: calc(var(--page-error-height) + 1.5rem);
+        max-height: calc(var(--page-error-height) * 1.5 - 2rem);
+        overflow-x: hidden;
+        overflow-y: auto;
     }
 }
 

@@ -1513,34 +1513,40 @@ const ERROR_BANNER = ".message.is-danger";
  * Open a page that has finished loading, except for one chain read that the
  * test fails when it calls `fail`. The message is as long as real ones get.
  */
-async function openWithFailingRead(path, viewport) {
+async function openWithFailingRead(path, viewport, { wallet = false } = {}) {
     const message = `the node refused this read ${"0x8974168eC4c9".repeat(60)}`;
     const nftType = new URL(path, origin).searchParams.get("type") ?? "text";
     const answers = nftPageAnswers({
         nftType,
-        uri: `data:application/json,${encodeURIComponent(
-            JSON.stringify({ name: "A token", description: "Words" })
-        )}`,
+        uri: onChain({ name: "A token", description: "Words" }),
     });
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
+    if (wallet) await installMockWallet(page);
     await routeOffline(page, origin, {
         rpc: { eth_call: (body) => answerCall(answers, body) },
     });
     let fail;
     const held = new Promise((resolve) => (fail = resolve));
-    // Every page with this error reads the newest token id when it opens.
-    const lastTokenId = chainAnswers([
-        { to: "text", fn: "lastTokenId", returns: [1] },
-        { to: "image", fn: "lastTokenId", returns: [1] },
-    ]);
+    // A read whose refusal opens the error and changes nothing else. The
+    // answers are never sent: the table only says which calls to refuse.
+    const refused = chainAnswers(
+        path.startsWith("/nft/")
+            ? [{ to: nftType, fn: "royaltyInfo", returns: [TEST_ACCOUNT, 0] }]
+            : [
+                  { to: "text", fn: "lastTokenId", returns: [1] },
+                  { to: "image", fn: "lastTokenId", returns: [1] },
+              ]
+    );
+    let holding = 0;
     await page.route("https://rpc.vinuchain.org/**", async (route) => {
         const body = JSON.parse(route.request().postData() || "{}");
         const misses = [];
-        if (body.method === "eth_call") answerCall(lastTokenId, body, misses);
+        if (body.method === "eth_call") answerCall(refused, body, misses);
         if (body.method !== "eth_call" || misses.length > 0) {
             return route.fallback();
         }
+        holding++;
         await held;
         await route
             .fulfill({
@@ -1572,8 +1578,42 @@ async function openWithFailingRead(path, viewport) {
         },
         { label: `${path} to finish loading` }
     );
+    assert.ok(holding > 0, `${path} no longer makes the read to refuse`);
     return { page, context, fail, banner: page.locator(ERROR_BANNER) };
 }
+
+/**
+ * What lies on top of a node, or null for itself. It looks at the middle, or
+ * at the given share of the way down.
+ */
+const coveredBy = (locator, down = 0.5) =>
+    locator.evaluate((node, down) => {
+        const { left, top, width, height } = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+            left + width / 2,
+            top + height * down
+        );
+        return node.contains(hit)
+            ? null
+            : hit?.outerHTML.slice(0, 160) ?? "off screen";
+    }, down);
+
+/** How far the page scrolls past its footer. A scroll height is whole pixels. */
+const roomBelow = (page) =>
+    page.evaluate(() => {
+        const { bottom } = document
+            .querySelector("footer")
+            .getBoundingClientRect();
+        return (
+            document.documentElement.scrollHeight - Math.round(bottom + scrollY)
+        );
+    });
+
+const apart = (a, b) =>
+    a.y + a.height <= b.y ||
+    b.y + b.height <= a.y ||
+    a.x + a.width <= b.x ||
+    b.x + b.width <= a.x;
 
 for (const [label, viewport] of [
     ["a phone", PHONE],
@@ -1586,7 +1626,7 @@ for (const [label, viewport] of [
         ["/nft/?type=image&id=1", ".columns"],
     ]) {
         test(
-            `an error on ${path} moves nothing and can be read on ${label}`,
+            `an error on ${path} moves nothing on ${label}`,
             { skip: !hasBuild },
             async () => {
                 const { page, context, fail, banner } =
@@ -1604,12 +1644,52 @@ for (const [label, viewport] of [
                     );
                 try {
                     assert.equal(await banner.count(), 0);
+                    assert.equal(await roomBelow(page), 0);
                     const settled = await places();
 
                     fail();
                     await banner.waitFor({ timeout: CONDITION_TIMEOUT });
                     assert.deepEqual(await places(), settled, "it opened");
 
+                    // The last line of the page can be read above the error.
+                    const end = () =>
+                        page.evaluate(() => ({
+                            scrolled: scrollY,
+                            last: document
+                                .querySelector(".vinunft-footer__inner")
+                                .getBoundingClientRect().bottom,
+                        }));
+                    await page.evaluate(() =>
+                        scrollTo(0, document.documentElement.scrollHeight)
+                    );
+                    const atEnd = await end();
+                    const { y } = await banner.boundingBox();
+                    assert.ok(
+                        atEnd.last <= y,
+                        `the page ends at ${atEnd.last}, the error starts at ${y}`
+                    );
+
+                    // Closed here, where a shorter page would have to scroll.
+                    await banner.locator(".delete").click();
+                    await banner.waitFor({ state: "detached" });
+                    assert.deepEqual(await end(), atEnd, "it closed");
+                    assert.deepEqual(await places(), settled, "it closed");
+                } finally {
+                    fail();
+                    await context.close();
+                }
+            }
+        );
+
+        test(
+            `an error on ${path} can be read on ${label}`,
+            { skip: !hasBuild },
+            async () => {
+                const { page, context, fail, banner } =
+                    await openWithFailingRead(path, viewport);
+                try {
+                    fail();
+                    await banner.waitFor({ timeout: CONDITION_TIMEOUT });
                     const seen = await page.evaluate(`(() => {
                         ${CONTRAST_HELPERS}
                         const banner = document.querySelector("${ERROR_BANNER}");
@@ -1635,13 +1715,15 @@ for (const [label, viewport] of [
                         };
                     })()`);
                     const said = JSON.stringify(seen);
-                    assert.ok(seen.title >= 4.5, said);
-                    assert.ok(seen.message >= 4.5, said);
-                    assert.ok(seen.cross >= 3, said);
+                    assert.ok(seen.title >= 4.5, `title contrast: ${said}`);
+                    assert.ok(seen.message >= 4.5, `message contrast: ${said}`);
+                    assert.ok(seen.cross >= 3, `close icon contrast: ${said}`);
                     assert.ok(
                         seen.banner.height <= viewport.height * 0.4 + 1,
                         said
                     );
+                    assert.ok(seen.banner.top >= 0, said);
+                    assert.ok(seen.banner.bottom <= viewport.height, said);
                     assert.ok(seen.banner.left >= 0, said);
                     assert.ok(seen.banner.right <= viewport.width, said);
                     assert.equal(seen.sideways, false, said);
@@ -1662,23 +1744,7 @@ for (const [label, viewport] of [
                         seen.close.top,
                         "the close button scrolled away"
                     );
-
-                    // The last line of the page can be read above the error.
-                    const last = await page.evaluate(() => {
-                        scrollTo(0, document.documentElement.scrollHeight);
-                        return document
-                            .querySelector(".vinunft-footer__inner")
-                            .getBoundingClientRect().bottom;
-                    });
-                    assert.ok(
-                        last <= seen.banner.top,
-                        `the page ends at ${last}, under ${said}`
-                    );
-                    await page.evaluate(() => scrollTo(0, 0));
-
-                    await close.click();
-                    await banner.waitFor({ state: "detached" });
-                    assert.deepEqual(await places(), settled, "it closed");
+                    assert.equal(await coveredBy(close), null);
                 } finally {
                     fail();
                     await context.close();
@@ -1686,11 +1752,152 @@ for (const [label, viewport] of [
             }
         );
     }
+
+    test(
+        `an open error leaves the menu and the wallet picker usable on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, fail, banner } = await openWithFailingRead(
+                "/",
+                viewport,
+                { wallet: true }
+            );
+            try {
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                const connect = page
+                    .locator("button", { hasText: /connect wallet/i })
+                    .first();
+                const burger = page.locator(".vinunft-header__burger");
+                const inMenu = await burger.isVisible();
+                if (inMenu) await burger.click();
+                await connect.waitFor();
+                assert.equal(await coveredBy(connect), null);
+
+                await connect.click();
+                const wallets = page.locator(".web3modal-provider-wrapper");
+                await wallets.nth(1).waitFor();
+                // The menu stays open over the picker, with or without an
+                // error, so it is closed to see what the error covers. That is
+                // https://github.com/VinuChain/VinuNFT-Frontend/issues/128
+                if (inMenu) await burger.click();
+                for (const wallet of await wallets.all()) {
+                    // Near both edges too: the error could reach part of a row.
+                    for (const down of [0.1, 0.5, 0.9]) {
+                        let cover;
+                        await waitUntil(
+                            async () =>
+                                (cover = await coveredBy(wallet, down)) ===
+                                null,
+                            { timeout: 5000, label: "the picker to fade in" }
+                        ).catch((cause) => {
+                            throw new Error(`a wallet is under ${cover}`, {
+                                cause,
+                            });
+                        });
+                    }
+                }
+                for (const wallet of await wallets.all()) {
+                    await wallet.click({ trial: true });
+                }
+
+                // Closed by a click beside it, over the error. The error is
+                // still there, and can be closed too.
+                await page.mouse.click(20, viewport.height - 20);
+                await wallets.first().waitFor({ state: "hidden" });
+                const close = banner.locator(".delete");
+                assert.equal(await coveredBy(close), null);
+                await close.click();
+                await banner.waitFor({ state: "detached" });
+            } finally {
+                fail();
+                await context.close();
+            }
+        }
+    );
 }
 
-// 1119px is just below the width where a toast fits beside the error.
-for (const viewport of [
+test(
+    "the room for an open error is gone on the next page",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, banner } = await openWithFailingRead("/", {
+            width: 1280,
+            height: 800,
+        });
+        try {
+            fail();
+            await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+            assert.equal(await roomBelow(page), 800 * 0.4 + 24);
+            await banner.locator(".delete").click();
+            await banner.waitFor({ state: "detached" });
+            assert.equal(await roomBelow(page), 800 * 0.4 + 24);
+
+            await page.evaluate(() => (window.__sameDocument = true));
+            await page
+                .locator(".vinunft-header__nav a", { hasText: "Mint" })
+                .click();
+            await page.locator("h1", { hasText: "Mint your NFT" }).waitFor();
+            assert.ok(
+                await page.evaluate(() => window.__sameDocument),
+                "the link loaded a new document, which proves nothing"
+            );
+            assert.equal(await roomBelow(page), 0);
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a link reached by keyboard is never under an open error",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, banner } = await openWithFailingRead(
+            "/",
+            PHONE
+        );
+        try {
+            fail();
+            await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+            const { y } = await banner.boundingBox();
+            const reached = [];
+            for (let i = 0; i < 60; i++) {
+                await page.keyboard.press("Tab");
+                const link = await page.evaluate(() => {
+                    const node = document.activeElement;
+                    return node.closest(".vinunft-footer")
+                        ? {
+                              href: node.href,
+                              bottom: node.getBoundingClientRect().bottom,
+                          }
+                        : null;
+                });
+                if (link) reached.push(link);
+                else if (reached.length > 0) break;
+            }
+            const links = await page.locator(".vinunft-footer a").count();
+            assert.equal(reached.length, links, JSON.stringify(reached));
+            assert.deepEqual(
+                reached.filter(({ bottom }) => bottom > y),
+                [],
+                `the error starts at ${y}`
+            );
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+// On a phone toasts are as wide as the window. At 1000px they would lie on the
+// error if they did not move, at 1119px they just miss it, and at 1280px they
+// stay in their corner. In a phone on its side only one of two toasts fits.
+for (const { toasts = 1, ...viewport } of [
     PHONE,
+    { width: 667, height: 375, toasts: 2 },
+    { width: 1000, height: 800 },
     { width: 1119, height: 800 },
     { width: 1280, height: 800 },
 ]) {
@@ -1700,20 +1907,6 @@ for (const viewport of [
         async () => {
             const context = await browser.newContext();
             const page = await context.newPage();
-            // What lies on top of a node, or null for itself. It looks at the
-            // middle, or at the given share of the way down.
-            const coveredBy = (locator, down = 0.5) =>
-                locator.evaluate((node, down) => {
-                    const { left, top, width, height } =
-                        node.getBoundingClientRect();
-                    const hit = document.elementFromPoint(
-                        left + width / 2,
-                        top + height * down
-                    );
-                    return node.contains(hit)
-                        ? null
-                        : hit?.outerHTML.slice(0, 160) ?? "off screen";
-                }, down);
             try {
                 await installMockWallet(page, {
                     reject: ["eth_sendTransaction"],
@@ -1749,19 +1942,26 @@ for (const viewport of [
                 });
                 const mint = page.locator("button", { hasText: /^Mint$/ });
                 const yes = page.locator(".modal button", { hasText: "Yes" });
+                const error = page.locator(ERROR_BANNER);
+                const allToasts = page.locator(".Toastify__toast");
+                const countToasts = (n) =>
+                    waitUntil(async () => (await allToasts.count()) === n, {
+                        label: `${n} toasts`,
+                    });
 
                 // No description, so minting asks first. The wallet then says
                 // no, which raises the error and a toast together.
-                await mint.click();
-                await yes.click();
-                await page
-                    .locator(ERROR_BANNER)
-                    .waitFor({ timeout: CONDITION_TIMEOUT });
-                await mint.waitFor();
+                for (let n = 1; n <= toasts; n++) {
+                    await mint.click();
+                    await yes.click();
+                    await countToasts(n);
+                    await error.waitFor({ timeout: CONDITION_TIMEOUT });
+                    await mint.waitFor();
+                }
                 assert.deepEqual(await places(), settled, "it opened");
-                const toast = page.locator(".Toastify__toast").first();
+                // The newest is on top.
+                const toast = allToasts.first();
                 await waitForTextMatch(toast, /failed/i);
-                const error = page.locator(ERROR_BANNER);
                 const dismissToast = toast.getByRole("button", {
                     name: "Dismiss notification",
                 });
@@ -1779,9 +1979,7 @@ for (const viewport of [
                                 box.x + box.width <= viewport.width &&
                                 box.y + box.height <= viewport.height
                         );
-                        const apart =
-                            b.y + b.height <= a.y || a.x + a.width <= b.x;
-                        return whole && apart;
+                        return whole && apart(a, b);
                     },
                     {
                         timeout: 10000,
@@ -1799,12 +1997,35 @@ for (const viewport of [
                     assert.equal(await coveredBy(part), null);
                 }
 
+                // This message is short. The end of the page also clears the
+                // tallest error there can be, 40% of the window and its gap.
+                const last = await page.evaluate(() => {
+                    scrollTo(0, document.documentElement.scrollHeight);
+                    return document
+                        .querySelector(".vinunft-footer__inner")
+                        .getBoundingClientRect().bottom;
+                });
+                assert.ok(
+                    last <= viewport.height * 0.6 - 12,
+                    `the page ends at ${last}`
+                );
+
                 await mint.click();
                 await yes.waitFor();
-                assert.match(
-                    // Near its top: the toast may lie on the rest.
-                    await coveredBy(error, 0.05),
-                    /modal-background/,
+                assert.ok(
+                    // Near its top left: the toast may lie on the rest.
+                    await error.evaluate((node) => {
+                        const { left, top, width, height } =
+                            node.getBoundingClientRect();
+                        return Boolean(
+                            document
+                                .elementFromPoint(
+                                    left + width * 0.1,
+                                    top + height * 0.05
+                                )
+                                .closest(".modal")
+                        );
+                    }),
                     "the dialog is not on top of the error"
                 );
                 for (const name of ["Yes", "No"]) {
@@ -1812,9 +2033,20 @@ for (const viewport of [
                         hasText: name,
                     });
                     assert.equal(await coveredBy(button), null, name);
+                    const place = await button.boundingBox();
+                    for (const one of await allToasts.all()) {
+                        const box = await one.boundingBox();
+                        assert.ok(
+                            apart(place, box),
+                            `a toast lies on ${name}: ${JSON.stringify([
+                                place,
+                                box,
+                            ])}`
+                        );
+                    }
                 }
 
-                // Each can be dismissed, and the toast goes back to its place.
+                // Each can be dismissed, and the toasts go back to their place.
                 await page.locator(".modal button", { hasText: "No" }).click();
                 await error.locator(".delete").click();
                 await error.waitFor({ state: "detached" });
@@ -1825,8 +2057,10 @@ for (const viewport of [
                         .evaluate((node) => getComputedStyle(node).bottom),
                     toastPlace
                 );
-                await dismissToast.click();
-                await toast.waitFor({ state: "detached" });
+                for (let left = toasts - 1; left >= 0; left--) {
+                    await dismissToast.click();
+                    await countToasts(left);
+                }
             } finally {
                 await context.close();
             }
