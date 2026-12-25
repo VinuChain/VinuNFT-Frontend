@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { RoutingLink, WalletButton } from ".";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
+import { keepInView } from "../common/keepInView";
 import config from "../config";
 import { switchToVinuChain } from "../common/network";
 
@@ -64,12 +66,30 @@ export default function Header() {
         walletProviderChanged();
     }, [walletProvider]);
 
+    // Only Tab closes the menu: that moves the page, which a press or a tap
+    // would miss. The first frame has the new focus, the second the new layout.
+    const shell = useRef(null);
+    useEffect(() => {
+        const afterTab = () => {
+            const node = document.activeElement;
+            if (node !== document.body && !shell.current?.contains(node)) {
+                flushSync(() => setActive(false));
+            }
+            requestAnimationFrame(() => keepInView(document.activeElement));
+        };
+        const onKeyDown = ({ key }) => {
+            if (key === "Tab") requestAnimationFrame(afterTab);
+        };
+        document.addEventListener("keydown", onKeyDown);
+        return () => document.removeEventListener("keydown", onKeyDown);
+    }, []);
+
     function toggleClass() {
         setActive((current) => !current);
     }
 
     return (
-        <header className="vinunft-header-shell">
+        <header className="vinunft-header-shell" ref={shell}>
             <nav
                 className="navbar vinunft-header"
                 role="navigation"

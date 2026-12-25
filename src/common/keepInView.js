@@ -1,0 +1,36 @@
+/** The focus outline reaches 6px out of a control. */
+const GAP = 8;
+
+const isFixed = (node) => {
+    for (let at = node; at; at = at.offsetParent) {
+        if (getComputedStyle(at).position === "fixed") return true;
+    }
+    return false;
+};
+
+/**
+ * Scroll a control that the keyboard reached out from under the header and the
+ * page-level error, which lie over the page. The top of one that is too tall
+ * for the space between them goes under the header.
+ *
+ * CSS cannot do this: Firefox does not scroll to a control that is partly in
+ * view, and Chromium applies `scroll-padding` to the header's own buttons too,
+ * which would move the page behind them.
+ */
+export function keepInView(node) {
+    const header = document.querySelector(".vinunft-header-shell");
+    if (node === document.body || header?.contains(node) || isFixed(node)) {
+        return;
+    }
+    const error = document.querySelector(".message.is-danger");
+    const { top, bottom } = node.getBoundingClientRect();
+    const under = Math.max(0, header?.getBoundingClientRect().bottom ?? 0);
+    const over = error?.getBoundingClientRect().top ?? window.innerHeight;
+    const down = top - under - GAP;
+    const up = bottom - over + GAP;
+    if (down < 0) {
+        window.scrollBy(0, down);
+    } else if (up > 0) {
+        window.scrollBy(0, Math.min(up, down));
+    }
+}
