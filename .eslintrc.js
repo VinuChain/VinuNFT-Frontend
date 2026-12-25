@@ -18,6 +18,7 @@ module.exports = {
         },
     },
     rules: {
+        "no-undef": "error",
         "react/no-unescaped-entities": "off",
         "react/prop-types": "off",
     },
