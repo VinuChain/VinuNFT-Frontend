@@ -400,6 +400,7 @@ function NFTDetail({ location }) {
             setRoyaltyInfo(null);
             setTotalSupply(null);
             setListings(null);
+            resets.current++;
             setListingSellerBalances({});
 
             // Media is NOT chained onto the metadata here: it waits for the
@@ -433,6 +434,8 @@ function NFTDetail({ location }) {
     const [listingSellerBalances, setListingSellerBalances] = useState({});
     // Reads of each address's balance so far, so only the newest one counts.
     const balanceReads = useRef({});
+    // Resets so far: a balance read before the last one is no longer wanted.
+    const resets = useRef(0);
 
     const activeListings = () => {
         return listings
@@ -587,7 +590,10 @@ function NFTDetail({ location }) {
         );
         const read = (balanceReads.current[sellerAddress] ?? 0) + 1;
         balanceReads.current[sellerAddress] = read;
-        const isStale = () => balanceReads.current[sellerAddress] !== read;
+        const reset = resets.current;
+        const isStale = () =>
+            resets.current !== reset ||
+            balanceReads.current[sellerAddress] !== read;
         try {
             const balance = await nftContract.balanceOf(sellerAddress, id);
             if (isStale()) return;

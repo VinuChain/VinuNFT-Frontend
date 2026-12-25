@@ -15,6 +15,7 @@ import { useTransactionHelper } from "../common/transaction_status";
 import { formatTokenAmount } from "../common/utils";
 import {
     BUSY_PHASES,
+    checkBeforeWrap,
     clearFailure,
     endStep,
     moveStep,
@@ -62,6 +63,11 @@ const STATE_LABELS = {
 // How long a sent step may take before the buyer is told its result is unknown.
 // It is still watched after that. Blocks take seconds.
 const RESULT_WAIT_MS = 90000;
+// How long a wallet may take before the buyer is told what to do if it shows no
+// request. It is still waited for after that.
+const SIGNING_WAIT_MS = 60000;
+// How often an open dialog looks for a result it could not read.
+const RECHECK_MS = 10000;
 
 export default function BuyModal({
     nftType,
@@ -99,6 +105,9 @@ export default function BuyModal({
     // { amount, fees }: the fees are null when the node would not quote them.
     const [feeQuote, setFeeQuote] = useState(null);
     const footerRef = useRef(null);
+    // Set from a click until the step it starts is on record, because a second
+    // click can come before the button is drawn as busy.
+    const starting = useRef(false);
 
     // Settlement terms, read from the same contracts that will perform the
     // split. null until loaded, so a breakdown is never shown as a guess.
@@ -149,8 +158,11 @@ export default function BuyModal({
               })
             : fundsPlan;
 
-    /** Resolves to the funds, or null if the read failed or was overtaken. */
-    async function loadFunds({ opening = false } = {}) {
+    /**
+     * Resolves to the funds, or null if the read failed or was overtaken. They
+     * are never older than `minBlock` or the last step that mined.
+     */
+    async function loadFunds({ opening = false, minBlock = 0 } = {}) {
         // Not the hook's provider: the wallet can have changed since.
         const provider = currentWalletProvider();
         const read = ++latestRead.current;
@@ -171,7 +183,7 @@ export default function BuyModal({
             const next = {
                 ...(await withTimeout(
                     readFunds(defaultReadProvider, account, paymentToken, {
-                        minBlock: seen.minBlock,
+                        minBlock: Math.max(seen.minBlock, minBlock),
                     })
                 )),
                 ended: seen.ended,
@@ -193,11 +205,13 @@ export default function BuyModal({
     // Every listing mounts a closed modal, so nothing is read until it opens.
     useEffect(() => {
         if (!isOpen || !walletProvider) return undefined;
-        setOwner(null);
-        setFunds(null);
         loadFunds({ opening: true });
         return () => {
             latestRead.current++;
+            // Kept, they would look out of date on reopening, and that second
+            // read would overtake the opening one.
+            setOwner(null);
+            setFunds(null);
         };
     }, [isOpen, walletProvider, paymentToken]);
 
@@ -232,6 +246,22 @@ export default function BuyModal({
         if (owner) setSteps(clearFailure(owner));
     }, [watchAmount]);
 
+    useEffect(() => {
+        starting.current = false;
+    }, [activity]);
+
+    // The toast is told the result as soon as it can be read, so look for it
+    // here too instead of waiting for a click.
+    useEffect(() => {
+        if (!isOpen || activity?.phase !== "unknown") return undefined;
+        const { run, hash } = activity;
+        const timer = setInterval(async () => {
+            const receipt = await readReceipt(hash);
+            if (receipt) finishStep(run, hash, receipt);
+        }, RECHECK_MS);
+        return () => clearInterval(timer);
+    }, [isOpen, activity]);
+
     const retryReads = () => {
         // The Retry button goes away, so keep the keyboard in the dialog.
         footerRef.current.focus();
@@ -241,19 +271,30 @@ export default function BuyModal({
     };
 
     async function runStep(run, send, name) {
-        let sentHash = null;
+        const sent = { asked: false, hash: null };
         let slow;
+        const onAsk = () => {
+            sent.asked = true;
+            slow = setTimeout(
+                () => setSteps(moveStep(run, { phase: "signing", slow: true })),
+                SIGNING_WAIT_MS
+            );
+        };
         const onHash = (hash) => {
-            sentHash = hash;
+            sent.hash = hash;
+            clearTimeout(slow);
             setSteps(moveStep(run, { phase: "mining", hash }));
             slow = setTimeout(
                 () => setSteps(moveStep(run, { phase: "unknown", hash })),
                 RESULT_WAIT_MS
             );
         };
-        const result = await handleTransaction(() => send(onHash), name);
+        const result = await handleTransaction(
+            () => send({ onAsk, onHash }),
+            name
+        );
         clearTimeout(slow);
-        const { receipt, ...outcome } = stepOutcome(run.step, result, sentHash);
+        const { receipt, ...outcome } = stepOutcome(run.step, result, sent);
         if (outcome.phase === "done") {
             setSteps(endStep(run, receipt));
         } else if (receipt) {
@@ -263,21 +304,16 @@ export default function BuyModal({
         }
     }
 
-    async function checkAgain() {
-        const { run, hash } = activity;
-        setSteps(moveStep(run, { phase: "mining", hash }));
-        const receipt = await withTimeout(
-            defaultReadProvider.getTransactionReceipt(hash)
-        ).catch(() => null);
-        if (!receipt) {
-            setSteps(moveStep(run, { phase: "unknown", hash }));
-            return;
-        }
-        const { phase, message } = stepOutcome(
-            run.step,
-            { success: true, receipt },
-            hash
+    const readReceipt = (hash) =>
+        withTimeout(defaultReadProvider.getTransactionReceipt(hash)).catch(
+            () => null
         );
+
+    function finishStep(run, hash, receipt) {
+        const { phase, message } = stepOutcome(run.step, {
+            success: true,
+            receipt,
+        });
         setSteps(
             endStep(
                 run,
@@ -287,8 +323,19 @@ export default function BuyModal({
         );
     }
 
+    async function checkAgain() {
+        const { run, hash } = activity;
+        setSteps(moveStep(run, { phase: "mining", hash }));
+        const receipt = await readReceipt(hash);
+        if (receipt) finishStep(run, hash, receipt);
+        else setSteps(moveStep(run, { phase: "unknown", hash }));
+    }
+
     async function wrap() {
+        if (starting.current) return;
+        starting.current = true;
         const amount = plan.missing;
+        const needed = amount.add(quote.fees.wrap).add(quote.fees.later);
         const run = {
             step: "wrap",
             amount,
@@ -297,9 +344,26 @@ export default function BuyModal({
         };
         setSteps(startStep(run, "checking"));
         // Read again right before signing, so the wrap is the shortfall as it
-        // is now and not as it was when the dialog opened.
-        const fresh = await loadFunds();
+        // is now and not as it was when the dialog opened. The wallet is asked
+        // first: a wrap it was still waiting for has to show in that balance.
+        let before;
+        try {
+            before = await withTimeout(
+                checkBeforeWrap(walletProvider, run.owner)
+            );
+        } catch (error) {
+            console.log(error);
+            setSteps(
+                moveStep(
+                    run,
+                    stepOutcome(run.step, { error }, { asked: false })
+                )
+            );
+            return;
+        }
+        const fresh = await loadFunds({ minBlock: before.minBlock });
         if (!fresh || fresh.owner !== run.owner) {
+            starting.current = false;
             setSteps(moveStep(run, null));
             if (fresh) {
                 setSteps(
@@ -311,7 +375,10 @@ export default function BuyModal({
             }
             return;
         }
-        if (!shortfall(total, fresh.balance).eq(amount)) {
+        if (
+            !shortfall(total, fresh.balance).eq(amount) ||
+            fresh.native.lt(needed)
+        ) {
             setSteps(
                 moveStep(run, {
                     phase: "failed",
@@ -324,12 +391,21 @@ export default function BuyModal({
         setSteps(moveStep(run, { phase: "signing" }));
         await runStep(
             run,
-            (onHash) => sendDeposit(walletProvider, run.owner, amount, onHash),
+            (reports) =>
+                sendDeposit(
+                    walletProvider,
+                    run.owner,
+                    amount,
+                    before.sentBefore,
+                    reports
+                ),
             `Wrap ${formatVc(amount)} ${VC}`
         );
     }
 
     async function approve() {
+        if (starting.current) return;
+        starting.current = true;
         const run = {
             step: "approve",
             amount: total,
@@ -339,13 +415,13 @@ export default function BuyModal({
         setSteps(startStep(run, "signing"));
         await runStep(
             run,
-            (onHash) =>
+            (reports) =>
                 sendApproval(
                     walletProvider,
                     run.owner,
                     paymentToken,
                     total,
-                    onHash
+                    reports
                 ),
             stepLabels.approve
         );
@@ -671,13 +747,22 @@ export default function BuyModal({
                     ) : (
                         <></>
                     )}
+                    {activity?.slow ? (
+                        <p className="notification is-warning" role="alert">
+                            Your wallet hasn't answered yet. If it shows no
+                            request, reload this page, and check your wallet's
+                            activity before you try again.
+                        </p>
+                    ) : (
+                        <></>
+                    )}
                     {activity?.phase === "unknown" ? (
                         <p className="notification is-warning" role="alert">
                             Your wallet sent "{activity.run.label}", but we
                             couldn't read its result yet. Check again before you
                             do anything else, so you don't pay twice. If your
-                            wallet says it was cancelled or sped up, reload this
-                            page.
+                            wallet says it was cancelled or sped up, or no
+                            longer shows it, reload this page.
                         </p>
                     ) : (
                         <></>

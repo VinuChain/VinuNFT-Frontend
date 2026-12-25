@@ -4,6 +4,7 @@ import { ethers } from "ethers";
 
 const { default: config } = await import("../src/config.js");
 const {
+    checkBeforeWrap,
     clearFailure,
     depositRequest,
     endStep,
@@ -308,7 +309,11 @@ function wallet({ chainId = "0xcf", account = OWNER, mined = 3, pending = 3, ans
     provider.pollingInterval = 10;
     return { provider, sent };
 }
-const noHash = () => assert.fail("no hash was expected");
+const quiet = { onAsk: () => {}, onHash: () => {} };
+const deposit = (provider, reports = quiet, sentBefore = 3, ms) =>
+    sendDeposit(provider, OWNER, big(5), sentBefore, reports, ms);
+const approval = (provider, reports = quiet, ms) =>
+    sendApproval(provider, OWNER, "wvc", big(5), reports, ms);
 const fails = (code, message) => () => {
     throw Object.assign(new Error(message), { code });
 };
@@ -316,17 +321,21 @@ const fails = (code, message) => () => {
 test("a deposit is sent only while the wallet is on VinuChain", async () => {
     const elsewhere = wallet({ chainId: "0x1" });
     await assert.rejects(
-        sendDeposit(elsewhere.provider, OWNER, big(5), noHash),
+        deposit(elsewhere.provider),
         /another network/
     );
     await assert.rejects(
-        sendApproval(elsewhere.provider, OWNER, "wvc", big(5), noHash),
+        approval(elsewhere.provider),
+        /another network/
+    );
+    await assert.rejects(
+        checkBeforeWrap(elsewhere.provider, OWNER),
         /another network/
     );
     assert.deepEqual(elsewhere.sent, []);
 
     const here = wallet();
-    await sendDeposit(here.provider, OWNER, big(5), () => {});
+    await deposit(here.provider);
     const [{ to, data, value, from, chainId }] = here.sent;
     assert.equal(to.toLowerCase(), config.tokens.wvc.address.toLowerCase());
     assert.deepEqual(
@@ -340,7 +349,7 @@ test("a deposit is sent only while the wallet is on VinuChain", async () => {
 
 test("an approval is for the marketplace and the exact total, with no value", async () => {
     const { provider, sent } = wallet();
-    await sendApproval(provider, OWNER, "wvc", big(9), () => {});
+    await sendApproval(provider, OWNER, "wvc", big(9), quiet);
     const [{ to, data, value }] = sent;
     assert.equal(to.toLowerCase(), config.tokens.wvc.address.toLowerCase());
     assert.equal(value, undefined);
@@ -353,33 +362,132 @@ test("an approval is for the marketplace and the exact total, with no value", as
 test("a deposit waits for the account's pending transactions", async () => {
     const waiting = wallet({ mined: 3, pending: 4 });
     await assert.rejects(
-        sendDeposit(waiting.provider, OWNER, big(5), noHash),
+        checkBeforeWrap(waiting.provider, OWNER),
+        /still waiting on VinuChain/
+    );
+    await assert.rejects(
+        deposit(waiting.provider),
         /still waiting on VinuChain/
     );
     assert.deepEqual(waiting.sent, []);
+});
+
+test("the balance to wrap against is read no older than the transactions counted", async () => {
+    // Another wrap mines while the count is on its way: the block asked for
+    // afterwards has it, and one asked for before would not.
+    let block = 10;
+    const { provider } = wallet({
+        answers: {
+            eth_getTransactionCount: () => {
+                block = 11;
+                return "0x4";
+            },
+            eth_blockNumber: () => ethers.utils.hexValue(block),
+        },
+    });
+    assert.deepEqual(await checkBeforeWrap(provider, OWNER), {
+        sentBefore: 4,
+        minBlock: 11,
+    });
+});
+
+test("a deposit is refused if the account sent anything after the balance was read", async () => {
+    const { provider, sent } = wallet({ mined: 4, pending: 4 });
+    await assert.rejects(deposit(provider, quiet, 3), /sent another transaction/);
+    assert.deepEqual(sent, []);
+    await deposit(provider, quiet, 4);
+    assert.equal(sent.length, 1);
+});
+
+test("a wallet that hangs before it is asked is given up, and never asked later", async () => {
+    for (const method of ["eth_chainId", "eth_getTransactionCount", "eth_estimateGas"]) {
+        let answer;
+        let hangs = true;
+        const held = new Promise((resolve) => (answer = resolve));
+        const values = {
+            eth_chainId: "0xcf",
+            eth_getTransactionCount: "0x3",
+            eth_estimateGas: "0xaf8e",
+        };
+        const { provider, sent } = wallet({
+            answers: {
+                [method]: async () => {
+                    if (hangs) await held;
+                    return values[method];
+                },
+            },
+        });
+        const asked = [];
+        const reports = { onAsk: () => asked.push(method), onHash: () => {} };
+        const error = await deposit(provider, reports, 3, 30).then(
+            () => assert.fail("it should have been given up"),
+            (e) => e
+        );
+        const outcome = stepOutcome("wrap", { error }, { asked: false });
+        assert.equal(outcome.phase, "failed");
+        assert.match(outcome.message, /was not sent\. Your wallet or VinuChain didn't answer/);
+
+        hangs = false;
+        answer();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.deepEqual([asked, sent], [[], []], method);
+    }
+});
+
+test("a buyer may take longer than the checks to sign", async () => {
+    const slow = wallet({
+        answers: {
+            eth_sendTransaction: async (params) => {
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                slow.sent.push(params[0]);
+                return HASH;
+            },
+        },
+    });
+    const reported = [];
+    await deposit(
+        slow.provider,
+        {
+            onAsk: () => reported.push("asked"),
+            onHash: (hash) => reported.push(hash),
+        },
+        3,
+        200
+    );
+    assert.deepEqual(reported, ["asked", HASH]);
 });
 
 test("a node that does not count pending transactions refuses nothing", async () => {
     // The limit of the check above: with equal counts it cannot see a wrap that
     // is still waiting, so it is not a guarantee against a second one.
     const blind = wallet({ mined: 3, pending: 3 });
-    await sendDeposit(blind.provider, OWNER, big(5), () => {});
+    await deposit(blind.provider);
     assert.equal(blind.sent.length, 1);
 });
 
 test("the hash is reported even if the node never finds the transaction", async () => {
-    const lost = wallet({ answers: { eth_getTransactionByHash: () => null } });
+    const lost = wallet({
+        answers: {
+            eth_getTransactionByHash: () => {
+                if (!found) return null;
+                throw new Error("stop looking");
+            },
+        },
+    });
+    let found = false;
     let hash;
     let settled = false;
-    sendDeposit(lost.provider, OWNER, big(5), (h) => (hash = h)).finally(
-        () => (settled = true)
-    );
+    const sending = deposit(lost.provider, {
+        onAsk: () => {},
+        onHash: (h) => (hash = h),
+    }).catch(() => (settled = true));
     for (let i = 0; i < 100 && !hash; i++) {
         await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.equal(hash, HASH);
     assert.equal(settled, false);
-    lost.provider.removeAllListeners();
+    found = true;
+    await sending;
 });
 
 test("a read that never answers ends in an error", async () => {
@@ -390,16 +498,15 @@ test("a read that never answers ends in an error", async () => {
 /** What the buyer reads when `send` fails on this wallet. */
 async function outcomeOf(step, options) {
     const { provider, sent } = wallet(options);
-    const send =
-        step === "wrap"
-            ? sendDeposit(provider, OWNER, big(5), () => {})
-            : sendApproval(provider, OWNER, "wvc", big(5), () => {});
-    const error = await send.then(
+    let asked = false;
+    const reports = { onAsk: () => (asked = true), onHash: () => {} };
+    const send = step === "wrap" ? deposit : approval;
+    const error = await send(provider, reports).then(
         () => assert.fail("it should have failed"),
         (e) => e
     );
     assert.deepEqual(sent, []);
-    const outcome = stepOutcome(step, { success: false, error }, null);
+    const outcome = stepOutcome(step, { success: false, error }, { asked });
     // ethers puts the whole transaction and its version into its messages.
     assert.doesNotMatch(outcome.message, /[{}]|version=|code=|0x/);
     return outcome;
@@ -410,6 +517,7 @@ test("what ethers makes of a refusal is told in plain words", async () => {
         [4001, "MetaMask Tx Signature: User denied transaction signature."],
         [4001, "User rejected the request."],
         [-32000, "User denied transaction"],
+        [-32603, "User cancelled the request"],
     ];
     for (const [step, name] of [["wrap", "wrap"], ["approve", "approval"]]) {
         for (const [code, message] of declines) {
@@ -423,6 +531,18 @@ test("what ethers makes of a refusal is told in plain words", async () => {
                 }
             );
         }
+        const nested = await outcomeOf(step, {
+            answers: {
+                eth_sendTransaction: () => {
+                    throw Object.assign(new Error("Internal error"), {
+                        code: -32603,
+                        data: { originalError: { code: 4001 } },
+                    });
+                },
+            },
+        });
+        assert.match(nested.message, /was not sent\. You rejected the request/);
+
         const moved = await outcomeOf(step, {
             account: "0x000000000000000000000000000000000000bEEF",
         });
@@ -446,6 +566,16 @@ test("what ethers makes of a refusal is told in plain words", async () => {
     }
 });
 
+test("a check that fails before the wallet is asked is known not to have sent", async () => {
+    for (const method of ["eth_getTransactionCount", "eth_estimateGas"]) {
+        const outcome = await outcomeOf("wrap", {
+            answers: { [method]: fails(-32603, "Internal JSON-RPC error.") },
+        });
+        assert.equal(outcome.phase, "failed", method);
+        assert.match(outcome.message, /The wrap was not sent\./);
+    }
+});
+
 test("an error that may have come after sending never says it was not sent", async () => {
     const outcome = await outcomeOf("wrap", {
         answers: { eth_sendTransaction: fails(-32603, "Internal JSON-RPC error.") },
@@ -456,7 +586,8 @@ test("an error that may have come after sending never says it was not sent", asy
 });
 
 test("a sent transaction stays unknown until its outcome is known", () => {
-    const outcome = (result, hash = "0x1") => stepOutcome("wrap", result, hash);
+    const outcome = (result, hash = "0x1") =>
+        stepOutcome("wrap", result, { hash });
     const unknown = { phase: "unknown", hash: "0x1" };
     assert.deepEqual(outcome({ error: new Error("rpc down") }), unknown);
     assert.deepEqual(outcome({ error: { transactionHash: "0x1" } }, null), unknown);
@@ -475,7 +606,7 @@ test("a sent transaction stays unknown until its outcome is known", () => {
 
 test("a sped-up transaction that failed on chain is not a success", () => {
     const outcome = (status) =>
-        stepOutcome("wrap", { success: true, receipt: { status } }, "0x1").phase;
+        stepOutcome("wrap", { success: true, receipt: { status } }).phase;
     assert.equal(outcome(0), "failed");
     assert.equal(outcome(1), "done");
 
@@ -489,7 +620,7 @@ test("a sped-up transaction that failed on chain is not a success", () => {
                 receipt: { status: 0, transactionHash: "0x2" },
             },
         },
-        "0x1"
+        { hash: "0x1" }
     );
     assert.match(spedUp.message, /failed on VinuChain/);
     assert.equal(spedUp.hash, "0x2");

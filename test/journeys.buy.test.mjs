@@ -169,6 +169,33 @@ const mineEverything = (page, receipt) =>
 const toastReads = (page, label) =>
     waitForTextMatch(page.locator(".Toastify__toast").first(), label);
 
+/** Run the page's timers of `from` ms after `to` ms, to not wait for them. */
+const hurry = (page, from, to) =>
+    page.evaluate(
+        ([from, to]) => {
+            for (const name of ["setTimeout", "setInterval"]) {
+                const original = window[name];
+                window[name] = (run, ms, ...args) =>
+                    original(run, ms === from ? to : ms, ...args);
+            }
+        },
+        [from, to]
+    );
+/** Make the wallet never answer `method`. */
+const hangWallet = (page, method) =>
+    page.evaluate((method) => {
+        const wallet = window.ethereum;
+        const original = wallet.request.bind(wallet);
+        wallet.request = (args) =>
+            args.method === method ? new Promise(() => {}) : original(args);
+    }, method);
+/** Click the footer twice before the page can draw it as busy. */
+const doubleClickFooter = (button) =>
+    button.evaluate((element) => {
+        element.click();
+        element.click();
+    });
+
 /** Click the footer once it offers `label`, so no other step can be signed. */
 async function clickFooter(page, label) {
     await footerReads(page, label);
@@ -1053,6 +1080,32 @@ test(
     }
 );
 
+/**
+ * Hold the wallet's first read that starts with `selector` until __release;
+ * __answered is set once the page has had time to act on the answer.
+ */
+const holdFirstRead = (page, selector, { fails = false } = {}) =>
+    page.evaluate(
+        ([selector, fails]) => {
+            const wallet = window.ethereum;
+            const original = wallet.request.bind(wallet);
+            const released = new Promise((r) => (window.__release = r));
+            wallet.request = async (args) => {
+                const answer = await original(args);
+                const data = args.params?.[0]?.data ?? "";
+                if (window.__held || !data.startsWith(selector)) return answer;
+                window.__held = true;
+                await released;
+                setTimeout(() => (window.__answered = true), 500);
+                if (!fails) return answer;
+                throw Object.assign(new Error("Internal JSON-RPC error."), {
+                    code: -32603,
+                });
+            };
+        },
+        [selector, fails]
+    );
+
 const buyButton = (page) =>
     page.locator("button", { hasText: /^Buy$/ }).first();
 
@@ -1487,19 +1540,10 @@ test(
         const retry = page.getByRole("button", { name: "Retry" }).first();
         try {
             await owned(3).waitFor();
-            await page.evaluate((read) => {
-                const wallet = window.ethereum;
-                const original = wallet.request.bind(wallet);
-                const released = new Promise((r) => (window.__release = r));
-                wallet.request = async (args) => {
-                    const answer = await original(args);
-                    const data = args.params?.[0]?.data ?? "";
-                    if (window.__held || !data.startsWith(read)) return answer;
-                    window.__held = true;
-                    await released;
-                    return answer;
-                };
-            }, `0x00fdd58e${TEST_ACCOUNT.slice(2).toLowerCase().padStart(64, "0")}`);
+            await holdFirstRead(
+                page,
+                `0x00fdd58e${TEST_ACCOUNT.slice(2).toLowerCase().padStart(64, "0")}`
+            );
             await retry.click();
             await page.waitForFunction(() => window.__held);
 
@@ -1507,8 +1551,437 @@ test(
             await retry.click();
             await owned(5).waitFor();
             await page.evaluate(() => window.__release());
-            await page.waitForTimeout(500);
+            await page.waitForFunction(() => window.__answered);
             assert.equal(await owned(5).count(), 1);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a wrap from elsewhere that mines during the click is not sent again",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            nativeBalance("10")
+        );
+        try {
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            // It mines while the wallet counts the account's transactions.
+            await page.evaluate((answers) => {
+                const wallet = window.ethereum;
+                const original = wallet.request.bind(wallet);
+                wallet.request = async (args) => {
+                    if (args.method === "eth_getTransactionCount") {
+                        Object.assign(window.__chainState.answers, answers);
+                    }
+                    return original(args);
+                };
+            }, paymentBalance(PRICE_RAW.toString()));
+            await clickFooter(page, wrapLabel);
+            await waitForTextMatch(alerts(page), /Your balance changed/);
+            await footerReads(page, approveLabel);
+            assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a public node behind the wallet's never makes a buyer wrap twice",
+    { skip: !hasBuild },
+    async () => {
+        let behind = true;
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            nativeBalance("10"),
+            (chainRpc) => ({
+                eth_blockNumber: () =>
+                    ethers.utils.hexValue(Number(BLOCK) + (behind ? 0 : 1)),
+                eth_call: async (body) =>
+                    behind && isPaymentCall(body, BALANCE_OF)
+                        ? ethers.constants.HashZero
+                        : chainRpc.eth_call(body),
+            })
+        );
+        try {
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            // A wrap this page knows nothing about has mined at the wallet's node.
+            await setChainAnswers(page, paymentBalance(PRICE_RAW.toString()));
+            await page.evaluate((block) => {
+                window.__chainState.blockNumber = block;
+            }, ethers.utils.hexValue(Number(BLOCK) + 1));
+            await clickFooter(page, wrapLabel);
+            await page.waitForTimeout(1500);
+            assert.equal(
+                await footerButton(page).textContent(),
+                "Checking your balance..."
+            );
+
+            behind = false;
+            await waitForTextMatch(alerts(page), /Your balance changed/);
+            await footerReads(page, approveLabel);
+            assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "VC spent since the dialog opened stops a wrap it no longer leaves fees for",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            nativeBalance("10")
+        );
+        try {
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            await page.evaluate((left) => {
+                window.__chainState.nativeBalance = left;
+            }, nativeBalance("3.1251").nativeBalance);
+            await clickFooter(page, wrapLabel);
+            await waitForTextMatch(modalBody(page), /Your balance changed/);
+            await waitForTextMatch(modalBody(page), /You also need about/);
+            assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a wallet that never answers a check frees the dialog, and is not asked to send",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            nativeBalance("10")
+        );
+        try {
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            await hurry(page, 20000, 1000);
+            await hangWallet(page, "eth_getTransactionCount");
+            await clickFooter(page, wrapLabel);
+            await waitForTextMatch(
+                alerts(page),
+                /The wrap was not sent\. Your wallet or VinuChain didn't answer/
+            );
+            await footerReads(page, wrapLabel);
+            assert.equal(await footerButton(page).isEnabled(), true);
+            assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a wallet that shows no request to sign leaves the buyer a way out",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            nativeBalance("10")
+        );
+        try {
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            await hurry(page, 60000, 1000);
+            await hangWallet(page, "eth_sendTransaction");
+            await clickFooter(page, wrapLabel);
+            await waitForTextMatch(
+                alerts(page),
+                /wallet hasn't answered yet\. If it shows no\s+request, reload this page/
+            );
+            await footerReads(page, /^Confirm in your wallet/);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a result that becomes readable reaches the open dialog without a click",
+    { skip: !hasBuild },
+    async () => {
+        let mined = false;
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            nativeBalance("10"),
+            () => ({
+                eth_getTransactionReceipt: (body) =>
+                    mined
+                        ? {
+                              ...chainReceipt({
+                                  blockNumber: RECEIPT_BLOCK,
+                                  to: WVC.address,
+                              }),
+                              transactionHash: body.params[0],
+                          }
+                        : null,
+            })
+        );
+        try {
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            await hurry(page, 10000, 500);
+            await page.evaluate(() => {
+                window.__walletErrors = { eth_getTransactionByHash: true };
+            });
+            await clickFooter(page, wrapLabel);
+            await footerReads(page, /^Check again$/);
+            await waitForTextMatch(alerts(page), /no\s+longer shows it/);
+
+            await setChainAnswers(page, paymentBalance(PRICE_RAW.toString()));
+            mined = true;
+            await footerReads(page, approveLabel);
+            assert.equal(await alerts(page).count(), 0);
+            assert.equal((await checkedSends(page)).length, 1);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a failure that came while the dialog was closed is gone when it reopens",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            { ...nativeBalance("10"), receipt: null }
+        );
+        try {
+            await openBuyModal(page);
+            await clickFooter(page, wrapLabel);
+            await footerReads(page, /^Waiting for VinuChain/);
+            await closeDialog(page);
+            await mineEverything(
+                page,
+                chainReceipt({ blockNumber: RECEIPT_BLOCK, status: "0x0" })
+            );
+            await toastReads(page, /revert|failed/i);
+
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            await page.waitForTimeout(500);
+            assert.equal(await alerts(page).count(), 0);
+            assert.deepEqual(await stepStates(page), [
+                "wrap:current",
+                "approve:waiting",
+                "buy:waiting",
+            ]);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "two clicks in one go start a step once",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            nativeBalance("10")
+        );
+        try {
+            await openBuyModal(page);
+            for (const [label, next] of [
+                [wrapLabel, approveLabel],
+                [approveLabel, /^Buy$/],
+            ]) {
+                await footerReads(page, label);
+                await waitUntil(() => footerButton(page).isEnabled());
+                await doubleClickFooter(footerButton(page));
+                await footerReads(page, next);
+            }
+            await page.waitForTimeout(500);
+            assert.equal((await checkedSends(page)).length, 2);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a balance read that never answers ends in the same error and Retry",
+    { skip: !hasBuild },
+    async () => {
+        let hanging = true;
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance(PRICE_RAW.toString()) },
+            nativeBalance("10"),
+            (chainRpc) => ({
+                eth_call: (body) =>
+                    hanging && isPaymentCall(body, BALANCE_OF)
+                        ? new Promise(() => {})
+                        : chainRpc.eth_call(body),
+            })
+        );
+        try {
+            await hurry(page, 20000, 1000);
+            await openBuyModal(page);
+            await waitForTextMatch(alerts(page), /couldn't read your balance/);
+            hanging = false;
+            await alerts(page).getByRole("button", { name: "Retry" }).click();
+            await footerReads(page, approveLabel);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "the amount can't change during a step, and changing it clears the last failure",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            { ...nativeBalance("10"), receipt: null }
+        );
+        const amount = page.locator('.modal-card-body input[name="amount"]');
+        try {
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            await declineFirstSend(page, METAMASK_DECLINE);
+            await clickFooter(page, wrapLabel);
+            await waitForTextMatch(alerts(page), /You rejected the request/);
+            assert.equal(await amount.isEditable(), true);
+
+            await amount.fill("2");
+            await footerReads(page, /^Wrap 6\.25 VC into WVC$/);
+            assert.equal(await alerts(page).count(), 0);
+
+            await clickFooter(page, /^Wrap 6\.25 VC into WVC$/);
+            await footerReads(page, /^Waiting for VinuChain/);
+            assert.equal(await amount.isEditable(), false);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+for (const [name, selector] of [
+    [
+        "listings",
+        ethers.utils.id("listingCount(address,uint256)").slice(0, 10),
+    ],
+    [
+        "balance",
+        `0x00fdd58e${TEST_ACCOUNT.slice(2).toLowerCase().padStart(64, "0")}`,
+    ],
+]) {
+    test(
+        `a late failure of an older ${name} read shows no error`,
+        { skip: !hasBuild },
+        async () => {
+            const holding = (amount) =>
+                buyFixture({
+                    balances: { [SELLER]: 10, [TEST_ACCOUNT]: amount },
+                });
+            const { page, context } = await openNft({
+                ...holding(3),
+                ...paymentBalance("0"),
+            });
+            const owned = (amount) =>
+                page.getByText(`Owned: ${amount}`, { exact: true });
+            const retry = page.getByRole("button", { name: "Retry" }).first();
+            try {
+                await owned(3).waitFor();
+                await holdFirstRead(page, selector, { fails: true });
+                await retry.click();
+                await page.waitForFunction(() => window.__held);
+
+                await setChainAnswers(page, holding(5));
+                await retry.click();
+                await owned(5).waitFor();
+                await buyButton(page).waitFor();
+                await page.evaluate(() => window.__release());
+                await page.waitForFunction(() => window.__answered);
+                assert.equal(
+                    await page.locator(".standard-error-body").count(),
+                    0
+                );
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "a balance from before a Retry stays out even when the newer read fails",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft({
+            ...buyFixture({
+                listings: [
+                    {
+                        paymentToken: "wvc",
+                        price: PRICE,
+                        seller: SELLER,
+                        amount: 4,
+                    },
+                ],
+                balances: { [SELLER]: 2, [TEST_ACCOUNT]: 0 },
+            }),
+            ...paymentBalance("0"),
+        });
+        const tag = page.getByText(/^Partially fulfillable/);
+        const retry = page.getByRole("button", { name: "Retry" }).first();
+        const sellerBalance = `0x00fdd58e${SELLER.slice(2)
+            .toLowerCase()
+            .padStart(64, "0")}`;
+        const listingCount = ethers.utils
+            .id("listingCount(address,uint256)")
+            .slice(0, 10);
+        try {
+            await tag.waitFor();
+            // The first read of the seller's balance is held. After the second
+            // Retry the listings are too, so no newer balance read starts.
+            await holdFirstRead(page, sellerBalance);
+            await retry.click();
+            await page.waitForFunction(() => window.__held);
+            await page.evaluate((selector) => {
+                const wallet = window.ethereum;
+                const original = wallet.request.bind(wallet);
+                const released = new Promise((r) => (window.__list = r));
+                wallet.request = async (args) => {
+                    const data = args.params?.[0]?.data ?? "";
+                    if (data.startsWith(selector)) {
+                        window.__listing = true;
+                        await released;
+                    }
+                    if (window.__fail && data.startsWith(window.__fail)) {
+                        throw Object.assign(new Error("Internal error"), {
+                            code: -32603,
+                        });
+                    }
+                    return original(args);
+                };
+            }, listingCount);
+            await retry.click();
+            await page.waitForFunction(() => window.__listing);
+            await page.evaluate(() => window.__release());
+            await page.waitForFunction(() => window.__answered);
+
+            await page.evaluate((selector) => {
+                window.__fail = selector;
+                window.__list();
+            }, sellerBalance);
+            await buyButton(page).waitFor();
+            await page.locator(".standard-error-body").waitFor();
+            assert.equal(await tag.count(), 0);
         } finally {
             await context.close();
         }

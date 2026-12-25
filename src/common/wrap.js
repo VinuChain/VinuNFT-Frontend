@@ -148,6 +148,8 @@ export async function quoteFees(provider, owner, { amount, total, approved }) {
     }
 }
 
+const NO_ANSWER = "Your wallet or VinuChain didn't answer. Try again.";
+
 /** An error raised before the wallet was asked to send anything. */
 const notSent = (message) =>
     Object.assign(new Error(message), { code: "NOT_SENT" });
@@ -167,9 +169,9 @@ export async function requireVinuChain(walletProvider) {
 }
 
 /**
- * Refuse while the account still has a transaction waiting to be mined. It may
- * be a wrap that the balance does not show yet, sent before a reload or from
- * another dialog, and a second one would wrap the same amount twice.
+ * How many transactions the account has sent. Refuses while one of them still
+ * waits to be mined: it may be a wrap that the balance does not show yet, sent
+ * before a reload, and a second one would wrap the same amount twice.
  *
  * Best effort, not a guarantee: a node that does not count pending
  * transactions answers the same number for both, and nothing is refused.
@@ -184,53 +186,117 @@ export async function requireNothingPending(walletProvider, owner) {
             "Your account has a transaction still waiting on VinuChain. Try again once it finishes."
         );
     }
+    return sent;
 }
 
 /**
- * The wallet's signer, reporting each hash as soon as the wallet gives it.
- * ethers only hands over the transaction once the node can find it, which for a
- * dropped one is never.
+ * What the wallet's node knows before a wrap, asked in this order: with nothing
+ * pending, every wrap it has seen is mined by `minBlock`. A balance read at that
+ * block or later therefore shows them all, even if another node is behind.
  */
-export function signerReporting(walletProvider, onHash) {
-    const signer = walletProvider.getSigner();
-    const send = signer.sendUncheckedTransaction.bind(signer);
-    signer.sendUncheckedTransaction = async (request) => {
-        const hash = await send(request);
+export async function checkBeforeWrap(walletProvider, owner) {
+    await requireVinuChain(walletProvider);
+    const sentBefore = await requireNothingPending(walletProvider, owner);
+    const minBlock = Number(await walletProvider.send("eth_blockNumber", []));
+    return { sentBefore, minBlock };
+}
+
+/**
+ * Run `send` with a provider of its own on the buyer's wallet, to learn what
+ * ethers does not say: `onAsk` when the wallet is asked to send, and `onHash`
+ * as soon as it answers. ethers only hands over the transaction once the node
+ * can find it, which for a dropped one is never.
+ *
+ * A wallet that hangs on a check is given up after `ms`, and is then never
+ * asked to send. Once it has been asked, the buyer may still be deciding.
+ */
+export function sendThroughWallet(
+    walletProvider,
+    send,
+    { onAsk, onHash },
+    ms = 20000
+) {
+    const provider = new ethers.providers.Web3Provider(walletProvider.provider);
+    provider.pollingInterval = walletProvider.pollingInterval;
+    const request = provider.send.bind(provider);
+    let gaveUp = false;
+    let timer;
+    provider.send = async (method, params) => {
+        if (method !== "eth_sendTransaction") return request(method, params);
+        if (gaveUp) throw notSent(NO_ANSWER);
+        clearTimeout(timer);
+        onAsk();
+        const hash = await request(method, params);
         onHash(hash);
         return hash;
     };
-    return signer;
-}
-
-/**
- * Wrap exactly `amount` of `owner`'s VC into WVC. Naming the owner makes ethers
- * refuse if the wallet has moved to another account.
- */
-export async function sendDeposit(walletProvider, owner, amount, onHash) {
-    await requireVinuChain(walletProvider);
-    await requireNothingPending(walletProvider, owner);
-    return signerReporting(walletProvider, onHash).sendTransaction({
-        ...depositRequest(amount),
-        from: owner,
-        chainId: config.networks.main.chainId,
+    return new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+            gaveUp = true;
+            reject(notSent(NO_ANSWER));
+        }, ms);
+        send(provider)
+            .finally(() => clearTimeout(timer))
+            .then(resolve, reject);
     });
 }
 
+/**
+ * Wrap exactly `amount` of `owner`'s VC into WVC, unless the account has sent
+ * anything since `sentBefore` was counted. Naming the owner makes ethers refuse
+ * if the wallet has moved to another account.
+ */
+export const sendDeposit = (
+    walletProvider,
+    owner,
+    amount,
+    sentBefore,
+    reports,
+    ms
+) =>
+    sendThroughWallet(
+        walletProvider,
+        async (provider) => {
+            await requireVinuChain(provider);
+            if ((await requireNothingPending(provider, owner)) !== sentBefore) {
+                throw notSent(
+                    "Your account sent another transaction in the meantime. Try again."
+                );
+            }
+            return provider.getSigner().sendTransaction({
+                ...depositRequest(amount),
+                from: owner,
+                chainId: config.networks.main.chainId,
+            });
+        },
+        reports,
+        ms
+    );
+
 /** Let the marketplace spend exactly `total` of `owner`'s payment token. */
-export async function sendApproval(
+export const sendApproval = (
     walletProvider,
     owner,
     tokenId,
     total,
-    onHash
-) {
-    await requireVinuChain(walletProvider);
-    return new ethers.Contract(
-        config.tokens[tokenId].address,
-        approveInterface,
-        signerReporting(walletProvider, onHash)
-    ).approve(config.contractAddresses.v1.marketplace, total, { from: owner });
-}
+    reports,
+    ms
+) =>
+    sendThroughWallet(
+        walletProvider,
+        async (provider) => {
+            await requireVinuChain(provider);
+            return new ethers.Contract(
+                config.tokens[tokenId].address,
+                approveInterface,
+                provider.getSigner()
+            ).approve(config.contractAddresses.v1.marketplace, total, {
+                from: owner,
+            });
+        },
+        reports,
+        ms
+    );
 
 /**
  * The wraps and approvals of each account, by lowercase address.
@@ -241,7 +307,7 @@ export async function sendApproval(
  * could ask for the same wrap again.
  *
  * - `activity`: the step under way, or how the last one ended, as
- *   { run: { step, amount, owner, label }, phase, message?, hash? }.
+ *   { run: { step, amount, owner, label }, phase, message?, hash?, slow? }.
  * - `lastWrap`: the run of the last wrap that mined.
  * - `minBlock`: the block of the last step that mined; no read may be older.
  * - `ended`: how many steps have ended, so a dialog knows its read is old.
@@ -350,14 +416,27 @@ export function planPurchase({ tokenId, total, funds, fees, wrapped }) {
 
 const STEP_NAMES = { wrap: "wrap", approve: "approval" };
 
+/** The error and those inside it: wallets and ethers wrap the one that counts. */
+const causesOf = (e, depth = 0) =>
+    !e || typeof e !== "object" || depth > 5
+        ? []
+        : [
+              e,
+              ...[e.error, e.data, e.originalError, e.cause].flatMap((cause) =>
+                  causesOf(cause, depth + 1)
+              ),
+          ];
+
 /** Why the wallet or the node refused to send, or null if that isn't sure. */
 function refusal(error) {
-    const text = `${error?.message} ${error?.error?.message}`;
     if (error?.code === "NOT_SENT") return error.message;
+    const causes = causesOf(error);
+    const text = causes.map(({ message }) => message).join(" ");
     if (
-        error?.code === 4001 ||
-        error?.code === "ACTION_REJECTED" ||
-        /user (rejected|denied)/i.test(text)
+        causes.some(
+            ({ code }) => code === 4001 || code === "ACTION_REJECTED"
+        ) ||
+        /user (rejected|denied|cancell?ed)/i.test(text)
     ) {
         return "You rejected the request in your wallet.";
     }
@@ -380,14 +459,18 @@ function refusal(error) {
 }
 
 /**
- * How a step ended, from what `handleTransaction` returned and the hash the
- * wallet gave, for the buyer:
+ * How a step ended, from what `handleTransaction` returned, whether the wallet
+ * was asked to send and the hash it gave, for the buyer:
  * { phase: "done" | "failed" | "unsure" | "unknown", message?, hash?, receipt? }.
  *
  * "unknown" was sent, and its result could not be read. "unsure" may not even
  * have been sent: a wallet can report an error after broadcasting.
  */
-export function stepOutcome(step, { success, receipt, error }, sentHash) {
+export function stepOutcome(
+    step,
+    { success, receipt, error },
+    { asked = true, hash: sentHash = null } = {}
+) {
     const name = STEP_NAMES[step];
     const mined = receipt ?? error?.receipt;
     if (success && mined?.status !== 0) return { phase: "done", receipt };
@@ -415,7 +498,7 @@ export function stepOutcome(step, { success, receipt, error }, sentHash) {
     }
     const hash = sentHash ?? error?.transactionHash;
     if (hash) return { phase: "unknown", hash };
-    const reason = refusal(error);
+    const reason = refusal(error) ?? (asked ? null : NO_ANSWER);
     return reason
         ? { phase: "failed", message: `The ${name} was not sent. ${reason}` }
         : {
