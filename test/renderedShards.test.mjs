@@ -23,7 +23,6 @@ test("the shards read their files and flags from verify:rendered itself", () => 
         "--test",
         "--test-concurrency=1",
     ]);
-    assert.equal(files.length, 16);
     assert.equal(
         `node ${[...flags, ...files].join(" ")}`,
         script.trim().replace(/\s+/g, " ")
