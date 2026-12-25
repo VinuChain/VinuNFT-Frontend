@@ -1826,6 +1826,13 @@ for (const [label, viewport] of [
                 assert.equal(await coveredBy(close), null);
                 await close.click();
                 await banner.waitFor({ state: "detached" });
+                // The picker goes back to the library's own layer.
+                assert.equal(
+                    await page
+                        .locator(".web3modal-modal-lightbox")
+                        .evaluate((node) => getComputedStyle(node).zIndex),
+                    "2"
+                );
             } finally {
                 fail();
                 await context.close();
@@ -1938,30 +1945,22 @@ test(
             await banner.waitFor({ timeout: CONDITION_TIMEOUT });
             const { y } = await banner.boundingBox();
             const reached = [];
-            const focused = (moving) =>
-                page.evaluate((moving) => {
+            for (let i = 0; i < 60; i++) {
+                await page.keyboard.press("Tab");
+                const link = await page.evaluate(() => {
                     const node = document.activeElement;
                     // Past the last link some browsers leave the focus there.
-                    if (moving && node === window.__reached) return null;
+                    const moved = node !== window.__reached;
                     window.__reached = node;
-                    return node.closest(".vinunft-footer")
+                    return moved && node.closest(".vinunft-footer")
                         ? {
                               href: node.href,
                               bottom: node.getBoundingClientRect().bottom,
                           }
                         : null;
-                }, moving);
-            for (let i = 0; i < 60; i++) {
-                await page.keyboard.press("Tab");
-                let link = await focused(true);
-                if (link) {
-                    // Firefox scrolls to it a moment later.
-                    await waitUntil(
-                        async () => (link = await focused(false)).bottom <= y,
-                        { timeout: 1000, label: "the page to scroll" }
-                    ).catch(() => {});
-                    reached.push(link);
-                } else if (reached.length > 0) break;
+                });
+                if (link) reached.push(link);
+                else if (reached.length > 0) break;
             }
             const links = await page.locator(".vinunft-footer a").count();
             assert.equal(reached.length, links, JSON.stringify(reached));
@@ -2079,6 +2078,14 @@ for (const { toasts = 1, ...viewport } of [
                 ).catch((cause) => {
                     throw new Error(`not whole and apart: ${boxes}`, { cause });
                 });
+                const header = await page
+                    .locator(".vinunft-header-shell")
+                    .boundingBox();
+                const { y } = await toast.boundingBox();
+                assert.ok(
+                    y >= header.y + header.height,
+                    `the toasts reach the header: ${y}`
+                );
                 for (const part of [
                     error.locator(".delete"),
                     error.locator(".message-body"),
