@@ -352,26 +352,30 @@ test("the endpoint refuses an upload the store reports as over limit", async (t)
     await withEnv(configuredStore(store), async () => {
         useFetch(storeAndPinata(store));
 
-        const first = response();
-        const second = response();
-        await silently(async () => {
-            await handler(
-                request(jsonPayload(await signedAuth(wallet)), "198.51.100.7"),
-                first
+        // Signed anew each time, or an hour later it is refused for its age.
+        const upload = async () => {
+            const res = response();
+            const body = jsonPayload(await signedAuth(wallet));
+            await silently(() => handler(request(body, "198.51.100.7"), res));
+            return res;
+        };
+        const assertOverLimit = (res) => {
+            // An unawaited async limiter would let this through with a 200.
+            assert.equal(res.statusCode, 400);
+            assert.equal(
+                JSON.parse(res.body).error,
+                "Upload rate limit exceeded."
             );
-            await handler(
-                request(jsonPayload(await signedAuth(wallet)), "198.51.100.7"),
-                second
-            );
-        });
+        };
 
-        assert.equal(first.statusCode, 200);
-        // An unawaited async limiter would let this through with a 200.
-        assert.equal(second.statusCode, 400);
-        assert.equal(
-            JSON.parse(second.body).error,
-            "Upload rate limit exceeded."
-        );
+        assert.equal((await upload()).statusCode, 200);
+        assertOverLimit(await upload());
+
+        // The limit is per hour.
+        t.mock.timers.tick(60 * 60 * 1000 - 1);
+        assertOverLimit(await upload());
+        t.mock.timers.tick(1);
+        assert.equal((await upload()).statusCode, 200);
     });
 });
 
