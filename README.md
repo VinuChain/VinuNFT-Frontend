@@ -179,9 +179,10 @@ another, which uploads `public/`; and `verify:rendered` split into four shards
 that each test that same uploaded build. `scripts/rendered-shards.mjs` reads
 the file list and flags from the `verify:rendered` script and places every file
 in exactly one shard, so the shards run exactly what `yarn verify:rendered`
-runs. A new rendered test file goes in that script as before, plus a measured
-weight in the `WEIGHTS` table there (a unit test enforces this so the shards
-stay balanced). The `frontend` job passes only when every other job did.
+runs. A new test file that needs the build goes in the `verify:rendered` script,
+plus a measured weight in the `WEIGHTS` table of `scripts/rendered-shards.mjs`.
+`test/renderedShards.test.mjs` fails if either is missing. The `frontend` job
+passes only when every other job did.
 
 `yarn test` runs focused audit-regression checks for the Pinata boundary, public upload docs, marketplace bounds, address profiles, WanBridge routing/proxy validation, removed PHP route, purchase-history token mapping, provider listener cleanup, buy-modal balance rendering, config normalization, bounded event scans, markdown rich-text enablement, and HTML sanitization settings.
 

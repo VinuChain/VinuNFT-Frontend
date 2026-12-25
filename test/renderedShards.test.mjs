@@ -1,9 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import {
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    rmSync,
+    symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import {
     WEIGHTS,
     parseRenderedScript,
@@ -69,6 +75,22 @@ test("every rendered file has a measured weight, so the shards stay balanced", (
         Object.keys(WEIGHTS).filter((f) => !files.includes(f)),
         []
     );
+});
+
+// A test that needs the build skips itself without one, so `yarn test` stays
+// green when such a file is missing from both scripts and never runs anywhere.
+test("every test file that needs the build is in verify:rendered or verify:csp", () => {
+    const needsBuild = /\bhasBuild\b|public\/index\.html/;
+    const gated = readdirSync("test", { recursive: true })
+        .map((f) => `test/${f.replaceAll("\\", "/")}`)
+        .filter((f) => /\.test\.m?js$/.test(f))
+        // This file names the markers without needing a build.
+        .filter((f) => basename(f) !== basename(import.meta.url))
+        .filter((f) => needsBuild.test(readFileSync(f, "utf8")));
+    const listed = [script, pkg.scripts["verify:csp"]].flatMap(
+        (s) => parseRenderedScript(s).files
+    );
+    assert.deepEqual(gated.sort(), listed.sort());
 });
 
 test("a script of any other shape is refused rather than partly run", () => {
