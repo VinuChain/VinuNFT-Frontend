@@ -71,19 +71,42 @@ export default function Header() {
     // A control can keep Tab, as an editor does to indent: then nothing happens.
     const shell = useRef(null);
     useEffect(() => {
-        const afterTab = (from) => {
+        let last = document.activeElement;
+        const afterTab = () => {
             const node = document.activeElement;
-            if (node === from) return;
+            if (node === last) return;
+            last = node;
             if (node !== document.body && !shell.current?.contains(node)) {
                 flushSync(() => setActive(false));
             }
             requestAnimationFrame(() => keepInView(document.activeElement));
         };
-        const onKeyDown = ({ key, target }) => {
-            if (key === "Tab") requestAnimationFrame(() => afterTab(target));
+        const onKey = ({ type, key, target }) => {
+            if (key !== "Tab") return;
+            if (type === "keydown") last = target;
+            requestAnimationFrame(afterTab);
         };
-        document.addEventListener("keydown", onKeyDown);
-        return () => document.removeEventListener("keydown", onKeyDown);
+        // A Tab that comes from the browser's own bar, or in Safari out of a
+        // text NFT's frame, only ends in the page. So does one that switches
+        // back to this browser tab: the focus is then where it was.
+        const onBlur = () => {
+            last = document.activeElement;
+            // The keys pressed in a frame go to the frame.
+            requestAnimationFrame(() =>
+                document.activeElement?.contentDocument?.addEventListener(
+                    "keydown",
+                    onKey
+                )
+            );
+        };
+        document.addEventListener("keydown", onKey);
+        document.addEventListener("keyup", onKey);
+        window.addEventListener("blur", onBlur);
+        return () => {
+            document.removeEventListener("keydown", onKey);
+            document.removeEventListener("keyup", onKey);
+            window.removeEventListener("blur", onBlur);
+        };
     }, []);
 
     function toggleClass() {

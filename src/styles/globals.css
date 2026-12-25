@@ -1360,14 +1360,19 @@ div:has(> .message.is-danger)::after {
     }
 }
 
-/* On paper a fixed box is repeated over every page. */
+/* On paper a fixed box is repeated over every page. Browsers leave out the
+ * background there, so the text is dark. */
 @media print {
     body .message.is-danger {
+        background: none;
+        color: #000;
         position: static;
     }
 
-    body .message.is-danger .message-body {
+    body .message.is-danger .message-body,
+    body .message.is-danger.is-open .message-body {
         max-height: none;
+        overflow: visible;
     }
 
     .page-error__buttons,

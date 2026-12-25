@@ -19,6 +19,7 @@ function PageError({ message, onClose }) {
     // the message has more.
     useLayoutEffect(() => {
         if (isOpen) return;
+        body.current.scrollTop = 0;
         const measure = () => {
             const more = text.current.offsetHeight > body.current.clientHeight;
             if (!more && toggle.current === document.activeElement) {

@@ -1521,10 +1521,18 @@ const LONG_REASON = `the contract refused this ${"0x8974168eC4c9".repeat(60)}`;
 async function openWithFailingRead(
     path,
     viewport,
-    { wallet = false, message = `execution reverted: ${LONG_REASON}` } = {}
+    {
+        wallet = false,
+        message = `execution reverted: ${LONG_REASON}`,
+        text,
+    } = {}
 ) {
     const nftType = new URL(path, origin).searchParams.get("type") ?? "text";
-    const uri = onChain({ name: "A token", description: "Words" });
+    const uri = onChain({
+        name: "A token",
+        description: "Words",
+        ...(text ? { text_uri: text } : {}),
+    });
     const answers = {
         ...nftPageAnswers({ nftType, id: 1, uri }),
         ...nftPageAnswers({ nftType, id: 2, uri }),
@@ -1773,7 +1781,7 @@ for (const [label, viewport] of [
                             return { top, bottom, left, right, width, height };
                         };
                         const contrast = (n) => ratio(parse(getComputedStyle(n).color), backdrop(n));
-                        // The close button is a see-through disc on the header.
+                        // The close button is a see-through disc on the strip.
                         const [r, g, b, a = 1] = parse(getComputedStyle(close).backgroundColor);
                         const under = backdrop(close.parentElement);
                         const disc = [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
@@ -1823,6 +1831,13 @@ for (const [label, viewport] of [
                     assert.equal(await coveredBy(close), null);
                     await toggle.click();
                     assert.ok((await banner.boundingBox()).height <= 104);
+                    // Closed, it is back at its start.
+                    assert.equal(
+                        await banner
+                            .locator(".message-body")
+                            .evaluate((n) => n.scrollTop),
+                        0
+                    );
                 } finally {
                     fail();
                     await context.close();
@@ -1986,18 +2001,26 @@ test("an open error prints once, in full", { skip: !hasBuild }, async () => {
     try {
         fail();
         await banner.waitFor({ timeout: CONDITION_TIMEOUT });
-        await page.emulateMedia({ media: "print" });
-        assert.deepEqual(
-            await banner.evaluate((node) => {
-                const body = node.querySelector(".message-body");
-                return {
-                    position: getComputedStyle(node).position,
-                    cut: body.scrollHeight - body.clientHeight,
-                };
-            }),
-            { position: "static", cut: 0 }
-        );
-        assert.equal(await roomBelow(page), 0);
+        for (const isOpen of [false, true]) {
+            if (isOpen) await banner.locator("[aria-expanded]").click();
+            await page.emulateMedia({ media: "print" });
+            assert.deepEqual(
+                await banner.evaluate((node) => {
+                    const body = node.querySelector(".message-body");
+                    const text = node.querySelector(".standard-error-body");
+                    return {
+                        position: getComputedStyle(node).position,
+                        cut: body.scrollHeight - body.clientHeight,
+                        // Browsers do not print the red under it.
+                        color: getComputedStyle(text).color,
+                    };
+                }),
+                { position: "static", cut: 0, color: "rgb(0, 0, 0)" },
+                isOpen ? "opened" : "closed"
+            );
+            assert.equal(await roomBelow(page), 0);
+            await page.emulateMedia({ media: null });
+        }
     } finally {
         fail();
         await context.close();
@@ -2118,6 +2141,68 @@ async function openMint({ network, reason, fails = true, ...viewport }) {
     return { page, context, mint, error };
 }
 
+/**
+ * Press `key` until the last node for the selector `last` has the focus, and
+ * say where each control on the way was. In a frame, that is the link in it.
+ */
+async function walkTo(page, key, last) {
+    const stops = [];
+    do {
+        await page.keyboard.press(key);
+        stops.push(
+            await page.evaluate(async (last) => {
+                // Once the page is still: WebKit scrolls to a text field a
+                // moment later.
+                for (let still = 0, at = null; still < 5; ) {
+                    await new Promise(requestAnimationFrame);
+                    still = scrollY === at ? still + 1 : 0;
+                    at = scrollY;
+                }
+                const node = document.activeElement;
+                const frame = node.contentDocument;
+                const control = frame?.activeElement ?? node;
+                const box = (n) => n.getBoundingClientRect();
+                const start = frame ? box(node).top + node.clientTop : 0;
+                const inside = (s) => Boolean(node.closest(s));
+                return {
+                    what: control.name || control.id || control.textContent,
+                    top: start + box(control).top,
+                    bottom: start + box(control).bottom,
+                    inHeader: inside(".vinunft-header-shell"),
+                    inError: inside(".message.is-danger"),
+                    // Not when the frame itself has the focus.
+                    inFrame: Boolean(frame) && control !== frame.body,
+                    isFrame: Boolean(frame) && control === frame.body,
+                    isLast: node === [...document.querySelectorAll(last)].pop(),
+                    from: Math.max(
+                        0,
+                        box(document.querySelector(".vinunft-header-shell"))
+                            .bottom
+                    ),
+                    to:
+                        document
+                            .querySelector(".message.is-danger")
+                            ?.getBoundingClientRect().top ?? innerHeight,
+                    scrolled: scrollY,
+                    menu: Boolean(
+                        document.querySelector(
+                            ".vinunft-header__menu.is-active"
+                        )
+                    ),
+                };
+            }, last)
+        );
+    } while (!stops.at(-1).isLast && stops.length < 80);
+    assert.ok(stops.at(-1).isLast, JSON.stringify(stops));
+    return stops;
+}
+
+/** Whether a stop is under the header or the error, or out of the window. */
+const isUnder = ({ top, bottom, from, to }) =>
+    top < from ||
+    // The top of a taller one is what counts.
+    (bottom > to && bottom - top + 16 < to - from);
+
 // The header lies over the top of the window from 540px high. It is 80px, 181px
 // with the alert for a wallet on another network, and more with the menu open.
 for (const { how, menu, ...options } of [
@@ -2167,74 +2252,13 @@ for (const { how, menu, ...options } of [
                 if (menu) await burger.click();
                 await page.locator(".vinunft-header__home").focus();
 
-                /** Press `key` until `last` has the focus. */
                 const walk = async (key, last) => {
-                    const stops = [];
-                    do {
-                        await page.keyboard.press(key);
-                        stops.push(
-                            await page.evaluate(async (last) => {
-                                // Once the page is still: WebKit scrolls to a
-                                // text field a moment later.
-                                for (let still = 0, at = null; still < 5; ) {
-                                    await new Promise(requestAnimationFrame);
-                                    still = scrollY === at ? still + 1 : 0;
-                                    at = scrollY;
-                                }
-                                const node = document.activeElement;
-                                const box = (n) => n.getBoundingClientRect();
-                                const { top, bottom } = box(node);
-                                const inside = (s) => Boolean(node.closest(s));
-                                return {
-                                    what:
-                                        node.name ||
-                                        node.id ||
-                                        node.textContent,
-                                    top,
-                                    bottom,
-                                    inHeader: inside(".vinunft-header-shell"),
-                                    inError: inside(".message.is-danger"),
-                                    isLast:
-                                        node ===
-                                        [
-                                            ...document.querySelectorAll(last),
-                                        ].pop(),
-                                    from: Math.max(
-                                        0,
-                                        box(
-                                            document.querySelector(
-                                                ".vinunft-header-shell"
-                                            )
-                                        ).bottom
-                                    ),
-                                    to:
-                                        document
-                                            .querySelector(".message.is-danger")
-                                            ?.getBoundingClientRect().top ??
-                                        innerHeight,
-                                    scrolled: scrollY,
-                                    menu: Boolean(
-                                        document.querySelector(
-                                            ".vinunft-header__menu.is-active"
-                                        )
-                                    ),
-                                };
-                            }, last)
-                        );
-                    } while (!stops.at(-1).isLast && stops.length < 80);
-                    assert.ok(stops.at(-1).isLast, JSON.stringify(stops));
-
+                    const stops = await walkTo(page, key, last);
                     const inPage = stops.filter(
                         (at) => !at.inHeader && !at.inError
                     );
                     assert.deepEqual(
-                        inPage.filter(
-                            (at) =>
-                                at.top < at.from ||
-                                // The top of a taller one is what counts.
-                                (at.bottom > at.to &&
-                                    at.bottom - at.top + 16 < at.to - at.from)
-                        ),
+                        inPage.filter(isUnder),
                         [],
                         `${key}: under the header or the error`
                     );
@@ -2307,12 +2331,166 @@ for (const { how, menu, ...options } of [
     );
 }
 
+// The frame of a text NFT is as tall as its text, and the page sees only the
+// frame as focused.
+for (const [label, viewport] of [
+    ["a phone", PHONE],
+    ["a desktop", { width: 1280, height: 650 }],
+]) {
+    test(
+        `a link in a text NFT reached by keyboard is clear of the header and an error on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const links = Array.from({ length: 12 }, (_, i) => `link ${i + 1}`);
+            const words = "\n\nSome words.".repeat(5);
+            const markdown = links
+                .map((name) => `[${name}](https://example.org/)`)
+                .join(`${words}\n\n`);
+            const { page, context, fail, banner } = await openWithFailingRead(
+                "/nft/?type=text&id=1",
+                viewport,
+                {
+                    text: `data:text/markdown;base64,${Buffer.from(
+                        markdown
+                    ).toString("base64")}`,
+                }
+            );
+            try {
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                const { height } = await page.locator("iframe").boundingBox();
+                assert.ok(height > 1.5 * viewport.height, `only ${height}px`);
+
+                await page.locator(".vinunft-header__home").focus();
+                for (const [key, last, names] of [
+                    ["Tab", ".vinunft-footer a", links],
+                    [
+                        "Shift+Tab",
+                        ".vinunft-header__home",
+                        [...links].reverse(),
+                    ],
+                ]) {
+                    const stops = (await walkTo(page, key, last)).filter(
+                        (at) => !at.inHeader && !at.inError && !at.isFrame
+                    );
+                    assert.deepEqual(
+                        stops.filter((at) => at.inFrame).map((at) => at.what),
+                        names
+                    );
+                    assert.deepEqual(stops.filter(isUnder), [], key);
+                }
+            } finally {
+                fail();
+                await context.close();
+            }
+        }
+    );
+}
+
 /** How far the page is scrolled, once a key has had time to move it. */
 const scrolledTo = (page) =>
     page.evaluate(async () => {
-        for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+        const start = performance.now();
+        while (performance.now() - start < 250) {
+            await new Promise(requestAnimationFrame);
+        }
         return scrollY;
     });
+
+test(
+    "Tab from the browser's own bar brings a control into view, and switching browser tabs moves nothing",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint({
+            width: 1280,
+            height: 650,
+            fails: false,
+        });
+        /** Focus a field and put its top under the header, 80px high. */
+        const hide = async (name) => {
+            await page.locator(`input[name="${name}"]`).evaluate((node) => {
+                node.focus({ preventScroll: true });
+                scrollBy(0, node.getBoundingClientRect().top - 40);
+            });
+            return scrolledTo(page);
+        };
+        try {
+            // The page gets only the end of the key.
+            const before = await hide("title");
+            await page.keyboard.up("Tab");
+            assert.notEqual(await scrolledTo(page), before);
+            const { y } = await page
+                .locator('input[name="title"]')
+                .boundingBox();
+            assert.ok(y >= 80, `the field is at ${y}`);
+
+            // Ctrl+Tab away and back: the window loses the focus in between.
+            const away = await hide("description");
+            await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+            await page.keyboard.up("Tab");
+            assert.equal(await scrolledTo(page), away);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "closing an open error by keyboard brings the control it came from into view",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            width: 375,
+            height: 540,
+        });
+        const field = page.locator('input[name="title"]');
+        try {
+            await field.evaluate((node) => {
+                node.focus({ preventScroll: true });
+                scrollBy(0, node.getBoundingClientRect().top - 40);
+            });
+            await error
+                .locator(".delete")
+                .evaluate((node) => node.focus({ preventScroll: true }));
+            const { y: hidden } = await field.boundingBox();
+            assert.ok(hidden < 80, `the field is at ${hidden}`);
+            await page.keyboard.press("Enter");
+            await error.waitFor({ state: "detached" });
+            await scrolledTo(page);
+            assert.ok(
+                await field.evaluate((node) => node === document.activeElement)
+            );
+            const { y } = await field.boundingBox();
+            assert.ok(y >= 80, `the field is at ${y}`);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error in a window that grows needs no button to open it, and the focus stays in it",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            ...PHONE,
+            reason: "the contract refused this ".repeat(10),
+        });
+        const toggle = error.locator("[aria-expanded]");
+        try {
+            await toggle.focus();
+            await page.setViewportSize({ width: 1280, height: 800 });
+            await toggle.waitFor({ state: "detached" });
+            assert.ok(
+                await error
+                    .locator(".delete")
+                    .evaluate((node) => node === document.activeElement)
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
 
 for (const [what, type, selector] of [
     ["the Markdown editor", "text/markdown", ".w-md-editor-text-input"],
