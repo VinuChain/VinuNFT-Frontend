@@ -185,8 +185,8 @@ test("HTML sanitization does not allow style or data URL expansion", () => {
     assert.equal(mint.includes("Markdown is sanitized"), true);
     // The editor preview and the published render now share one plugin list
     // (src/common/sanitize.js) rather than each naming the schema separately.
-    // test/sanitize.test.mjs proves they produce byte-identical output and that
-    // both neutralise every adversarial fixture.
+    // test/sanitize.test.mjs proves they produce the same output, apart from a
+    // trailing line break, and that both neutralise every adversarial fixture.
     assert.equal(multiEditor.includes("markdownRehypePlugins()"), true);
     assert.equal(multiEditor.includes("rehypeSanitize"), false);
 

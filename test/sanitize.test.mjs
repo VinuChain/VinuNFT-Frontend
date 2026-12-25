@@ -203,7 +203,7 @@ test("the markdown editor preview plugins neutralise every hostile fixture", asy
 test("the editor preview and the published render agree on the same source", async () => {
     const pipeline = await previewPipeline();
     const source = "# Hi\n\n**bold** [ok](https://vinuchain.org)\n\n<img src=x onerror=alert(1)>\n";
-    // Removing the raw HTML here leaves the line break that followed it.
+    // Removing the raw HTML here leaves the line break that came before it.
     assert.equal(
         String(pipeline.processSync(source)).trimEnd(),
         sanitizeMarkdown(source)
