@@ -1257,3 +1257,8 @@ input[type="radio"] {
     display: inline-flex;
     min-height: 24px;
 }
+
+/* The contract, whose link is that tall: its placeholder has to be as well. */
+.nft-provenance dd:first-of-type {
+    min-height: 24px;
+}
