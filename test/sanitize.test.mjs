@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { sanitizeMarkdown, sanitizeHtml } = await import("../src/common/sanitize.js");
+const { sanitizeMarkdown, sanitizeHtml, markdownRehypePlugins } = await import(
+    "../src/common/sanitize.js"
+);
 
 /**
  * Nothing that could execute may survive either pipeline.
@@ -76,6 +78,10 @@ test("markdown link syntax cannot smuggle a javascript URL", () => {
     assert.ok(out.includes("click me"), "the link text should still render");
 });
 
+test("markdown link syntax cannot smuggle a data URL", () => {
+    assertInert(sanitizeMarkdown("[x](data:text/html,hi)"), "md data link");
+});
+
 test("markdown image syntax cannot smuggle a javascript URL", () => {
     assertInert(sanitizeMarkdown("![alt](javascript:alert(1))"), "md image");
 });
@@ -148,14 +154,6 @@ test("both pipelines accept empty and nullish input without throwing", () => {
     }
 });
 
-test("the editor preview and the final render produce identical output", () => {
-    // Already-minted text/html tokens still render through HTMLViewer, which
-    // calls sanitizeHtml. This pins that one pipeline against itself.
-    const source = '<p class="x">hi</p><script>alert(1)</script>';
-    assert.equal(sanitizeHtml(source), sanitizeHtml(source));
-    assertInert(sanitizeHtml(source), "editor parity");
-});
-
 test("the inertness guard itself rejects unsanitised hostile input", () => {
     // A guard that passes everything proves nothing. Each raw payload below
     // must trip it, so the tests above are meaningful.
@@ -170,41 +168,44 @@ test("the inertness guard itself rejects unsanitised hostile input", () => {
 
 // --- the markdown editor preview must be no weaker than the published render
 
-test("the markdown editor preview plugins neutralise every hostile fixture", async () => {
+/**
+ * Drive the exact plugin list handed to @uiw/react-md-editor. If the preview
+ * were more permissive than the published render, a creator could approve
+ * content that behaves differently for buyers.
+ */
+async function previewPipeline() {
     const { unified } = await import("unified");
     const { default: remarkParse } = await import("remark-parse");
     const { default: remarkRehype } = await import("remark-rehype");
     const { default: rehypeStringify } = await import("rehype-stringify");
-    const mod = await import("../src/common/sanitize.js");
-    const { markdownRehypePlugins } = mod.default || mod;
 
-    // Drive the exact plugin list handed to @uiw/react-md-editor. If the
-    // preview were more permissive than the published render, a creator could
-    // approve content that behaves differently for buyers.
-    const previewPipeline = unified().use(remarkParse).use(remarkRehype);
-    for (const plugin of markdownRehypePlugins()) {
-        previewPipeline.use(plugin);
-    }
-    previewPipeline.use(rehypeStringify);
+    // The editor's react-markdown passes raw HTML on to its plugins. Without
+    // that here, most payloads would be gone before the plugins ran.
+    const raw = { allowDangerousHtml: true };
+    const pipeline = unified().use(remarkParse).use(remarkRehype, raw);
+    for (const plugin of markdownRehypePlugins()) pipeline.use(plugin);
+    return pipeline.use(rehypeStringify, raw);
+}
 
-    for (const [label, payload] of HOSTILE) {
-        const out = String(previewPipeline.processSync(`text\n\n${payload}\n`));
+test("the markdown editor preview plugins neutralise every hostile fixture", async () => {
+    const pipeline = await previewPipeline();
+    const markdown = [
+        ["javascript link", "[x](javascript:alert(1))"],
+        ["data link", "[x](data:text/html,hi)"],
+        ["javascript image", "![x](javascript:alert(1))"],
+    ];
+    for (const [label, payload] of [...HOSTILE, ...markdown]) {
+        const out = String(pipeline.processSync(`text\n\n${payload}\n`));
         assertInert(out, `preview/${label}`);
     }
 });
 
 test("the editor preview and the published render agree on the same source", async () => {
-    const mod = await import("../src/common/sanitize.js");
-    const { markdownRehypePlugins } = mod.default || mod;
-    const { unified } = await import("unified");
-    const { default: remarkParse } = await import("remark-parse");
-    const { default: remarkRehype } = await import("remark-rehype");
-    const { default: rehypeStringify } = await import("rehype-stringify");
-
-    const pipeline = unified().use(remarkParse).use(remarkRehype);
-    for (const plugin of markdownRehypePlugins()) pipeline.use(plugin);
-    pipeline.use(rehypeStringify);
-
+    const pipeline = await previewPipeline();
     const source = "# Hi\n\n**bold** [ok](https://vinuchain.org)\n\n<img src=x onerror=alert(1)>\n";
-    assert.equal(String(pipeline.processSync(source)), sanitizeMarkdown(source));
+    // Removing the raw HTML here leaves the line break that came before it.
+    assert.equal(
+        String(pipeline.processSync(source)).trimEnd(),
+        sanitizeMarkdown(source)
+    );
 });

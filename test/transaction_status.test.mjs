@@ -3,8 +3,15 @@ import test from "node:test";
 import { ethers } from "ethers";
 import { chainReceipt } from "./helpers/browserHarness.mjs";
 
-const mod = await import("../src/common/transaction_status.js");
-const { classifyTransactionError } = mod.default || mod;
+const {
+    classifyTransactionError,
+    pruneTransactions,
+    statusFromReceipt,
+    TRANSACTION_MAX_AGE_MS,
+    nextStoredTransactions,
+    restoreUnresolved,
+    RESTORE_WATCH_MS,
+} = await import("../src/common/transaction_status.js");
 
 const REPLACEMENT = `0x${"22".repeat(32)}`;
 
@@ -99,9 +106,6 @@ test("anything else keeps the existing formatted error and no hash", () => {
     assert.ok(result.errorMessage.length > 0);
 });
 
-const { pruneTransactions, statusFromReceipt, TRANSACTION_MAX_AGE_MS } =
-    mod.default || mod;
-
 const NOW = 1_700_000_000_000;
 const stored = (updatedAt) => ({
     id: 0,
@@ -151,9 +155,6 @@ test("no receipt means no news, so the transaction stays pending", () => {
 });
 
 // === what survives a reload ===
-
-const { nextStoredTransactions, restoreUnresolved, RESTORE_WATCH_MS } =
-    mod.default || mod;
 
 test("a finished transaction is not kept for the next reload to replay", () => {
     // Every status carrying a hash used to be stored, and restoration replays

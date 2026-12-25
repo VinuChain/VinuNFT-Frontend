@@ -8,8 +8,8 @@ import {
     installMockWallet,
     nftPageAnswers,
     answerCall,
-    appConfig as config,
     waitUntil,
+    BLOCK,
 } from "./helpers/browserHarness.mjs";
 
 /**
@@ -23,10 +23,6 @@ import {
  * the real production build, with its real CSP header, so they fail if that
  * policy or the decode path regresses.
  */
-// Just above the latest contract creation block, so the page's historical log
-// scan is one range instead of ~125 against a routed-offline provider.
-const BLOCK = "0x222e00";
-
 const body = "VinuChain in a Nutshell — ☑ café";
 const textUri = `data:text/plain;base64,${Buffer.from(body).toString("base64")}`;
 const metadataUri = `data:application/json;base64,${Buffer.from(
@@ -74,14 +70,12 @@ test("a text NFT renders its on-chain body against the shipped CSP", { skip: !ha
         // The decode must not go near the network at all.
         assert.deepEqual(cspErrors, [], "no CSP refusal may occur loading a text NFT");
 
-        // connect-src must NOT have been widened to make this work.
-        const csp = await page.evaluate(
-            () => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? ""
-        );
-        if (csp) {
-            const connect = csp.match(/connect-src[^;]*/)?.[0] ?? "";
-            assert.ok(!/\bdata:/.test(connect), "connect-src must not need data:");
-        }
+        // connect-src must NOT have been widened to make this work. Read from
+        // the served HTML: hydration rewrites the meta tag (see csp.test.mjs).
+        const html = await (await fetch(`${origin}/nft/`)).text();
+        const connect = html.match(/connect-src[^;]*/)?.[0];
+        assert.ok(connect, "the served page must carry a connect-src policy");
+        assert.ok(!/\bdata:/.test(connect), "connect-src must not need data:");
     } finally {
         await browser.close();
         server.close();

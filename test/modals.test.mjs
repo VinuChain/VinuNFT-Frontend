@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { ethers } from "ethers";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     installMockWallet,
     connectWallet,
     chainReceipt,
     answerCall,
     nftPageAnswers,
+    BLOCK,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
 
 /**
- * The seven modals, as a keyboard and a screen reader meet them, and at the
+ * The six modals, as a keyboard and a screen reader meet them, and at the
  * width most owners will meet them.
  *
  * A modal is the only place in this product where a signature is authorised, so
@@ -22,24 +25,9 @@ import {
  * decoration. Driven through the real openers rather than by injecting markup:
  * a shell that is never mounted proves nothing.
  */
-const BLOCK = "0x222e00";
 const PHONE = { width: 375, height: 667 };
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 const ownerAnswers = () =>
     nftPageAnswers({
@@ -48,7 +36,7 @@ const ownerAnswers = () =>
     });
 
 // Five owned, three of them on the account's own listing: enough state for
-// List, Buy and Edit to all be offered on the one page.
+// List and Edit to both be offered on the one page.
 const listedAnswers = () =>
     nftPageAnswers({
         listings: [
@@ -261,16 +249,12 @@ for (const modal of MODALS) {
                 }
 
                 await page.keyboard.press("Escape");
-                // The dialog was open a moment ago, so this is a transition to
-                // wait for rather than an absence to poll.
+                // Escape must close the dialog. It was open a moment ago, so
+                // this is a transition to wait for rather than an absence to
+                // poll.
                 await page
                     .locator(".modal.is-active")
                     .waitFor({ state: "detached" });
-                assert.equal(
-                    await page.locator(".modal.is-active").count(),
-                    0,
-                    "Escape must close the dialog"
-                );
 
                 // Returning focus to the opener is what makes a dialog usable
                 // without a pointer: otherwise the next Tab starts from the top.
@@ -307,7 +291,6 @@ for (const modal of MODALS) {
                 await page
                     .locator(".modal.is-active")
                     .waitFor({ state: "detached" });
-                assert.equal(await page.locator(".modal.is-active").count(), 0);
             } finally {
                 await context.close();
             }

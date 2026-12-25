@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { ethers } from "ethers";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     installMockWallet,
     connectWallet,
@@ -11,15 +13,17 @@ import {
     waitForTextMatch,
     chainAnswers,
     chainReceipt,
+    sentHash,
+    declineFirstSend,
+    footerButton,
+    openModal,
+    BLOCK,
+    RECEIPT_BLOCK,
     answerCall,
     nftPageAnswers,
     appConfig as config,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
-
-// See journeys.buy.test.mjs.
-const BLOCK = "0x222e00";
-const RECEIPT_BLOCK = "0x222dff";
 
 const WVC = config.tokens.wvc;
 const SELLER = ethers.utils.getAddress(
@@ -43,21 +47,7 @@ const readyToBuy = () => ({
     ]),
 });
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 async function openNft({ chain = {}, reject = [], rpc = {} } = {}) {
     const answers = readyToBuy();
@@ -88,17 +78,13 @@ async function openNft({ chain = {}, reject = [], rpc = {} } = {}) {
 }
 
 const toasts = (page) => page.locator(".Toastify__toast");
-const sentHash = (page) =>
-    page.evaluate(() => Object.keys(window.__chainState.sent).pop());
 
 async function clickBuy(page) {
-    await page.locator("button", { hasText: /^Buy$/ }).first().click();
-    await page.locator(".modal-card").waitFor();
+    await openModal(page, /^Buy$/);
     // The footer reads Approve until the allowance has been re-read, so
     // clicking on sight can sign the wrong transaction.
-    const footer = page.locator(".modal-card-foot button").first();
-    await waitForTextMatch(footer, /^Buy$/);
-    await footer.click();
+    await waitForTextMatch(footerButton(page), /^Buy$/);
+    await footerButton(page).click();
 }
 
 test(
@@ -113,7 +99,6 @@ test(
 
             const toast = toasts(page).first();
             await waitForTextMatch(toast, /failed/i);
-            assert.match(await toast.textContent(), /failed/i);
             assert.match(await toast.textContent(), /User rejected/i);
             assert.equal(
                 await toast.locator("a").count(),
@@ -149,7 +134,6 @@ test(
 
             const toast = toasts(page).first();
             await waitForTextMatch(toast, /Waiting for approval/i);
-            assert.match(await toast.textContent(), /Waiting for approval/i);
             assert.equal(
                 await toast.locator("a").count(),
                 0,
@@ -157,7 +141,6 @@ test(
             );
 
             await waitForTextMatch(toast, /mined/i);
-            assert.match(await toast.textContent(), /mined/i);
         } finally {
             await context.close();
         }
@@ -187,7 +170,6 @@ for (const [status, outcome, notOutcome] of [
 
                 const toast = toasts(page).first();
                 await waitForTextMatch(toast, outcome);
-                assert.match(await toast.textContent(), outcome);
                 assert.doesNotMatch(await toast.textContent(), notOutcome);
                 assert.equal(
                     await toast.locator("a").first().getAttribute("href"),
@@ -240,7 +222,6 @@ test(
                 explorerLink,
                 "the reloaded page must still be able to look the transaction up"
             );
-            assert.match(await restored.textContent(), /approved/i);
 
             // Mined only once the old page is gone. It is still polling for the
             // receipt, and if it saw one before the reload it would resolve
@@ -249,13 +230,9 @@ test(
             await page.reload({ waitUntil: "commit" });
             mined = true;
 
+            // The outcome must be re-resolved from the chain, not guessed.
             const resolved = toasts(page).first();
             await waitForTextMatch(resolved, /mined/i);
-            assert.match(
-                await resolved.textContent(),
-                /mined/i,
-                "the outcome must be re-resolved from the chain, not guessed"
-            );
             assert.equal(
                 await resolved.locator("a").getAttribute("href"),
                 explorerLink
@@ -272,23 +249,10 @@ test(
     async () => {
         const { page, context } = await openNft();
         try {
-            await page.evaluate(() => {
-                const original = window.ethereum.request.bind(window.ethereum);
-                let declined = false;
-                window.ethereum.request = async (args) => {
-                    if (args.method === "eth_sendTransaction" && !declined) {
-                        declined = true;
-                        const error = new Error("User rejected the request.");
-                        error.code = 4001;
-                        throw error;
-                    }
-                    return original(args);
-                };
-            });
+            await declineFirstSend(page);
 
             await clickBuy(page);
             await waitForTextMatch(toasts(page).first(), /failed/i);
-            assert.match(await toasts(page).first().textContent(), /failed/i);
 
             await clickBuy(page);
             // Both the second toast and its mined outcome have to have landed

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const ipfs = await import("../src/common/ipfs.js");
-const { uploadJSONToIpfs, clearUploadCache } = ipfs.default || ipfs;
+const { uploadJSONToIpfs, clearUploadCache } = await import(
+    "../src/common/ipfs.js"
+);
 
 const realFetch = globalThis.fetch;
 

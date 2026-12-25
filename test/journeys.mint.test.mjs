@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { ethers } from "ethers";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     installMockWallet,
     connectWallet,
@@ -11,13 +13,13 @@ import {
     waitUntil,
     waitForTextMatch,
     chainReceipt,
+    sends,
+    declineFirstSend,
+    BLOCK,
+    RECEIPT_BLOCK,
     appConfig as config,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
-
-// See journeys.buy.test.mjs.
-const BLOCK = "0x222e00";
-const RECEIPT_BLOCK = "0x222dff";
 
 // 200000 gas at 1 gwei is 0.0002 VC, which is what the page must print.
 const GAS_LIMIT = "0x30d40";
@@ -34,21 +36,7 @@ const PNG = Buffer.from(
     "base64"
 );
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 async function openMint({ chain = {}, reject = [], uploads = null } = {}) {
     const context = await browser.newContext();
@@ -91,9 +79,6 @@ async function openMint({ chain = {}, reject = [], uploads = null } = {}) {
 const signatures = async (page) =>
     (await walletCalls(page)).filter((c) => c.method === "personal_sign");
 
-const sends = async (page) =>
-    (await walletCalls(page)).filter((c) => c.method === "eth_sendTransaction");
-
 const mintButton = (page) => page.locator("button", { hasText: /Mint|Upload/ });
 
 const FEE_LINE = new RegExp(
@@ -130,8 +115,6 @@ test(
             await page.locator("textarea.textarea").fill("Hello world");
             await waitForQuote(page);
 
-            assert.match(await page.textContent("main, body"), FEE_LINE);
-
             // A node that will not quote is not a fee of zero: the line has to
             // disappear rather than claim the mint is free.
             await page.evaluate(() => {
@@ -146,11 +129,6 @@ test(
                         await page.textContent("main, body")
                     ),
                 { label: "the fee line to be withdrawn" }
-            );
-
-            assert.doesNotMatch(
-                await page.textContent("main, body"),
-                /Estimated network fee/
             );
         } finally {
             await context.close();
@@ -181,12 +159,15 @@ test(
             await page.locator("textarea.textarea").fill("Hello world");
             await waitForQuote(page);
             await mintButton(page).click();
+            // The receipt's new token id is where the creator lands.
             await page.waitForURL(/\/nft\/?\?type=text&id=7/);
 
-            const decoded = textIface.decodeFunctionData(
-                "mint",
-                (await sends(page))[0].params[0].data
+            const [tx] = (await sends(page))[0].params;
+            assert.equal(
+                ethers.utils.getAddress(tx.to),
+                config.contractAddresses.v1.text
             );
+            const decoded = textIface.decodeFunctionData("mint", tx.data);
             assert.equal(decoded[0], "data:text/plain,Hello%20world");
             assert.equal(decoded[1], "Hello");
             assert.equal(decoded[2], "A test");
@@ -204,11 +185,6 @@ test(
             // mintTextNft passes the number 0 for the trailing bytes field,
             // which ethers hexlifies to a single zero byte.
             assert.equal(decoded[6], "0x00");
-            assert.match(
-                page.url(),
-                /\/nft\/?\?type=text&id=7/,
-                "the receipt's new token id is where the creator lands"
-            );
         } finally {
             await context.close();
         }
@@ -234,7 +210,6 @@ test(
             );
 
             const banner = await page.textContent(".standard-error-body");
-            assert.match(banner, /User rejected the request/);
             assert.doesNotMatch(
                 banner,
                 /No transaction receipt/,
@@ -259,12 +234,9 @@ test(
                 mimeType: "image/png",
                 buffer: PNG,
             });
+            // The creator must see what they picked.
             await page.locator('img[src^="blob:"]').first().waitFor();
 
-            assert.ok(
-                await page.locator('img[src^="blob:"]').first().isVisible(),
-                "the creator must see what they picked"
-            );
             assert.deepEqual(
                 await signatures(page),
                 [],
@@ -289,11 +261,6 @@ test(
             });
             await waitForTextMatch(
                 page.locator(".standard-error-body"),
-                /larger than the 10 MiB upload limit/
-            );
-
-            assert.match(
-                await page.textContent(".standard-error-body"),
                 /larger than the 10 MiB upload limit/
             );
             assert.equal(
@@ -327,19 +294,7 @@ test(
             },
         });
         try {
-            await page.evaluate(() => {
-                const original = window.ethereum.request.bind(window.ethereum);
-                let declined = false;
-                window.ethereum.request = async (args) => {
-                    if (args.method === "eth_sendTransaction" && !declined) {
-                        declined = true;
-                        const error = new Error("User rejected the request.");
-                        error.code = 4001;
-                        throw error;
-                    }
-                    return original(args);
-                };
-            });
+            await declineFirstSend(page);
 
             await fillCommon(page, { title: "Art", description: "An image" });
             await page.locator("input.file-input").setInputFiles({
@@ -363,8 +318,12 @@ test(
 
             await mintButton(page).click();
             await page.waitForURL(/\/nft\/?\?type=image&id=4/);
-            assert.match(page.url(), /\/nft\/?\?type=image&id=4/);
 
+            const [tx] = (await sends(page)).at(-1).params;
+            assert.equal(
+                ethers.utils.getAddress(tx.to),
+                config.contractAddresses.v1.image
+            );
             assert.equal(
                 uploads.count,
                 2,

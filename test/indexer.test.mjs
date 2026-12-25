@@ -1,12 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { ethers } from "ethers";
-import * as _mod from "../src/common/indexer.js";
 
-// tsx CJS-interop: named exports land on the .default namespace object
 const {
     INDEX_SCHEMA_VERSION,
     emptyState,
@@ -23,7 +19,7 @@ const {
     deserialize,
     listingKey,
     tokenKey,
-} = _mod.default || _mod;
+} = await import("../src/common/indexer.js");
 
 const fixture = JSON.parse(
     fs.readFileSync(new URL("./fixtures-chain207-logs.json", import.meta.url))
@@ -51,9 +47,7 @@ const TEXT_1_0 = listingKey(TEXT, "1", "0");
 
 /** Decode the captured raw logs exactly as eventScan's cached pass does. */
 function decoded(which) {
-    const iface = new ethers.utils.Interface(
-        ABI[which].abi ?? ABI[which]
-    );
+    const iface = new ethers.utils.Interface(ABI[which].abi);
     return fixture.logs[which].flatMap((log) => {
         let parsed;
         try {
@@ -660,13 +654,8 @@ test("resuming from a checkpoint equals one clean ingest", () => {
         { address: MARKETPLACE, toBlock: splitAt - 1 }
     );
 
-    const file = path.join(os.tmpdir(), `vinunft-index-${process.pid}.json`);
-    fs.writeFileSync(file, serialize(early));
-    const restored = deserialize(fs.readFileSync(file, "utf8"));
-    fs.unlinkSync(file);
-
     const resumed = ingest(
-        restored,
+        deserialize(serialize(early)),
         CHAIN_LOGS.filter((l) => l.blockNumber >= splitAt),
         { address: MARKETPLACE, toBlock: HEAD }
     );
@@ -714,15 +703,15 @@ test(
         );
         const marketplace = new ethers.Contract(
             MARKETPLACE,
-            ABI.marketplace.abi ?? ABI.marketplace,
+            ABI.marketplace.abi,
             provider
         );
         const nft = (address) =>
             new ethers.Contract(
                 address,
-                (address.toLowerCase() === TEXT.toLowerCase()
-                    ? ABI.text.abi ?? ABI.text
-                    : ABI.image.abi ?? ABI.image),
+                address.toLowerCase() === TEXT.toLowerCase()
+                    ? ABI.text.abi
+                    : ABI.image.abi,
                 provider
             );
 

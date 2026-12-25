@@ -3,16 +3,13 @@ import test from "node:test";
 import { existsSync, readFileSync } from "node:fs";
 import Joi from "joi";
 
-// tsx transpiles src/*.js to CommonJS, so named exports land on `default`.
-// Same idiom as test/tokenMetadata.test.mjs.
-const contentPolicy = await import("../src/common/contentPolicy.js");
 const {
     evaluate,
     decideContent,
     partitionListings,
     CONTENT_POLICY_URL,
     REPORT_URL,
-} = contentPolicy.default || contentPolicy;
+} = await import("../src/common/contentPolicy.js");
 
 /**
  * Content governance: the blocklist, its entry schema, the reporting route and
@@ -49,6 +46,7 @@ const ADDRESS_ENTRY = {
     reason: "Claims to be a brand it is not.",
     appeal: "Open an issue naming the token and the evidence.",
 };
+const OTHER_ADDRESS = "0x2222222222222222222222222222222222222222";
 
 // === evaluate: the whole decision, no I/O ===
 
@@ -85,7 +83,7 @@ test("an address-scoped entry matches any named address, case-insensitively", ()
     );
     assert.equal(
         evaluate([ADDRESS_ENTRY], {
-            addresses: ["0x2222222222222222222222222222222222222222"],
+            addresses: [OTHER_ADDRESS],
         }),
         null
     );
@@ -213,7 +211,6 @@ test("both render paths wait for the decision before fetching media", () => {
 
 // === listings: the seller scope, wherever a listing is offered ===
 
-const OTHER_ADDRESS = "0x2222222222222222222222222222222222222222";
 const SELLER = "0x3333333333333333333333333333333333333333";
 const OTHER_SELLER = "0x4444444444444444444444444444444444444444";
 const HIDE_SELLER = { ...ADDRESS_ENTRY, action: "hide", key: SELLER };

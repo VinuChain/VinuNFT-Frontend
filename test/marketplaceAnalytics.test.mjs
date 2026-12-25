@@ -2,12 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { ethers } from "ethers";
-import * as _analytics from "../src/common/marketplaceAnalytics.js";
-import * as _indexer from "../src/common/indexer.js";
 
-// tsx CJS-interop: named exports land on the .default namespace object.
-const { marketplaceMetrics } = _analytics.default || _analytics;
-const { emptyState, ingest, annotateSale } = _indexer.default || _indexer;
+const { marketplaceMetrics } = await import(
+    "../src/common/marketplaceAnalytics.js"
+);
+const { emptyState, ingest, annotateSale } = await import(
+    "../src/common/indexer.js"
+);
 
 const fixture = JSON.parse(
     fs.readFileSync(new URL("./fixtures-chain207-logs.json", import.meta.url))

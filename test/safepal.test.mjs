@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const mod = await import("../src/common/safepal.js");
-const { findSafePalProvider, safePalProviderOptions } = mod.default || mod;
+const { findSafePalProvider, safePalProviderOptions } = await import(
+    "../src/common/safepal.js"
+);
 
 const provider = (flags = {}) => {
     const calls = [];

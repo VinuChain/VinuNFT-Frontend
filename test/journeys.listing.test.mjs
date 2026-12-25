@@ -1,16 +1,23 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { ethers } from "ethers";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     installMockWallet,
     connectWallet,
-    walletCalls,
     waitUntil,
     waitForTextMatch,
     waitForWalletCalls,
+    sends,
+    walletCalls,
+    footerButton,
+    openModal,
+    BLOCK,
+    RECEIPT_BLOCK,
     chainMisses,
     chainReceipt,
     answerCall,
@@ -19,12 +26,12 @@ import {
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
 
-// See journeys.buy.test.mjs: one log range instead of ~125, and a receipt the
-// current block can confirm.
-const BLOCK = "0x222e00";
-const RECEIPT_BLOCK = "0x222dff";
-
 const NFT = config.contractAddresses.v1.text;
+const MARKETPLACE = config.contractAddresses.v1.marketplace;
+const nftIface = new ethers.utils.Interface([
+    "function isApprovedForAll(address,address)",
+    "function setApprovalForAll(address,bool)",
+]);
 const marketplaceIface = new ethers.utils.Interface([
     "function listToken(address,uint256,address,uint256,uint256)",
     "function editListing(address,uint256,uint256,uint256,int256,int256)",
@@ -51,21 +58,7 @@ const listingFixture = (overrides = {}) =>
         ...overrides,
     });
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 async function openNft(answers) {
     const context = await browser.newContext();
@@ -93,18 +86,6 @@ async function openNft(answers) {
     return { page, context, errors };
 }
 
-const sends = async (page) =>
-    (await walletCalls(page)).filter((c) => c.method === "eth_sendTransaction");
-
-const footerButton = (page) => page.locator(".modal-card-foot button").first();
-
-async function openModal(page, label) {
-    await page.locator("button", { hasText: label }).first().click();
-    await page.locator(".modal-card").waitFor();
-    // The footer is what every caller acts on, and it mounts last.
-    await footerButton(page).waitFor({ state: "visible" });
-}
-
 async function fillListing(page, { paymentToken, price, amount = "1" }) {
     await page
         .locator(".modal-card-body select")
@@ -114,21 +95,40 @@ async function fillListing(page, { paymentToken, price, amount = "1" }) {
 }
 
 test(
-    "an unapproved seller is asked to approve the marketplace, not to list",
+    "an unapproved seller approves the marketplace first, then can list",
     { skip: !hasBuild },
     async () => {
         const { page, context } = await openNft(
             listingFixture({ approvals: { [TEST_ACCOUNT]: false } })
         );
         try {
-            await openModal(page, /^List$/);
-            // The label is decided by an isApprovedForAll read, so it settles
-            // after the card is on screen.
-            await waitForTextMatch(footerButton(page), /Approve Marketplace/);
-            assert.match(
-                await footerButton(page).textContent(),
-                /Approve Marketplace/
+            const approvalRead = nftIface.encodeFunctionData(
+                "isApprovedForAll",
+                [TEST_ACCOUNT, MARKETPLACE]
             );
+            // "Approve Marketplace" is also the label before this read, so on its
+            // own it proves nothing.
+            await waitUntil(
+                async () =>
+                    (await walletCalls(page)).some(
+                        (c) => c.params?.[0]?.data === approvalRead
+                    ),
+                { label: "the seller's approval read" }
+            );
+            await openModal(page, /^List$/);
+            await waitForTextMatch(footerButton(page), /Approve Marketplace/);
+
+            await footerButton(page).click();
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            const [{ params }] = await sends(page);
+            assert.equal(ethers.utils.getAddress(params[0].to), NFT);
+            const [operator, approved] = nftIface.decodeFunctionData(
+                "setApprovalForAll",
+                params[0].data
+            );
+            assert.equal(operator, MARKETPLACE);
+            assert.equal(approved, true);
+            await waitForTextMatch(footerButton(page), /^List$/);
         } finally {
             await context.close();
         }
@@ -145,7 +145,6 @@ test(
         try {
             await openModal(page, /^List$/);
             await waitForTextMatch(footerButton(page), /^List$/);
-            assert.match(await footerButton(page).textContent(), /^List$/);
 
             await fillListing(page, {
                 paymentToken: "usdt",
@@ -157,6 +156,10 @@ test(
 
             const listings = await sends(page);
             assert.equal(listings.length, 1);
+            assert.equal(
+                ethers.utils.getAddress(listings[0].params[0].to),
+                MARKETPLACE
+            );
             const decoded = marketplaceIface.decodeFunctionData(
                 "listToken",
                 listings[0].params[0].data
@@ -173,7 +176,6 @@ test(
 
             const toast = page.locator(".Toastify__toast").first();
             await waitForTextMatch(toast, /mined/i);
-            assert.match(await toast.textContent(), /mined/i);
             assert.deepEqual(await chainMisses(page), []);
             assert.deepEqual(errors, []);
         } finally {
@@ -223,10 +225,6 @@ test(
                 page.locator(".modal-card-body"),
                 /at most 6 decimal places/i
             );
-            assert.match(
-                await page.locator(".modal-card-body").textContent(),
-                /at most 6 decimal places/i
-            );
             assert.equal(await footerButton(page).isDisabled(), true);
 
             // The same seven-decimal price is perfectly listable in WVC, so the
@@ -270,9 +268,11 @@ test(
             await footerButton(page).click();
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
 
+            const [tx] = (await sends(page))[0].params;
+            assert.equal(ethers.utils.getAddress(tx.to), MARKETPLACE);
             const decoded = marketplaceIface.decodeFunctionData(
                 "editListing",
-                (await sends(page))[0].params[0].data
+                tx.data
             );
             assert.equal(decoded[0], NFT);
             assert.equal(decoded[1].toNumber(), 1);
@@ -299,9 +299,11 @@ test(
             await page.locator("button", { hasText: /^Delist$/ }).click();
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
 
+            const [tx] = (await sends(page))[0].params;
+            assert.equal(ethers.utils.getAddress(tx.to), MARKETPLACE);
             const decoded = marketplaceIface.decodeFunctionData(
                 "delistToken",
-                (await sends(page))[0].params[0].data
+                tx.data
             );
             assert.deepEqual(
                 [decoded[0], decoded[1].toNumber(), decoded[2].toNumber()],
@@ -309,7 +311,6 @@ test(
             );
             const toast = page.locator(".Toastify__toast").first();
             await waitForTextMatch(toast, /mined/i);
-            assert.match(await toast.textContent(), /mined/i);
         } finally {
             await context.close();
         }

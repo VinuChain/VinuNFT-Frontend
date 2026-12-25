@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ethers } from "ethers";
 
-const mod = await import("../src/common/settlement.js");
-const { settlementBreakdown, bpsToPercent } = mod.default || mod;
+const { settlementBreakdown, bpsToPercent } = await import(
+    "../src/common/settlement.js"
+);
 
 const BN = (n) => ethers.BigNumber.from(String(n));
 const ZERO = ethers.constants.AddressZero;

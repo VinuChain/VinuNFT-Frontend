@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ethers } from "ethers";
+import { response, signUpload } from "./helpers/browserHarness.mjs";
 
 // Set before the handler is imported: it reads its limits at module load.
 process.env.PINATA_MAX_UPLOADS_PER_WINDOW = "1";
@@ -15,14 +16,9 @@ const { consumeRateLimit, RateLimitStoreError } = await import(
     "../src/common/uploadRateLimit.js"
 );
 const { default: handler } = await import("../src/api/upload-ipfs.js");
-const { createUploadMessage, uploadPayloadDigest } = await import(
-    "../src/common/uploadIntent.js"
-);
 
 /**
- * A fake Upstash: a Map plus the two commands the limiter sends. It awaits
- * between reading and writing a counter on purpose — any limiter that reads,
- * decides, then writes will interleave here and undercount.
+ * A fake Upstash: a Map plus the two commands the limiter sends.
  */
 function fakeStore() {
     const keys = new Map();
@@ -252,8 +248,7 @@ test("a hung store refuses the request instead of eating the invocation", { time
         // own timer does not hold the event loop open, and a limiter that
         // never aborts must fail here rather than hang the suite.
         const outcome = await Promise.race([
-            consumeRateLimit([{ key: "wallet:i", limit: 5 }], 60000).then(
-                (allowed) => allowed,
+            consumeRateLimit([{ key: "wallet:i", limit: 5 }], 60000).catch(
                 (error) => error
             ),
             sleep(1500, "still waiting on the store"),
@@ -300,34 +295,11 @@ test("the in-memory fallback is only reachable outside a deployment", async () =
 
 // --- endpoint level -------------------------------------------------------
 
-const UPLOAD_ACTION = { file: "mint-image", json: "mint-metadata" };
-
-function digested({ auth, ...rest }) {
-    return rest;
-}
-
 function jsonPayload(auth) {
     return { type: "json", auth, metadata: { name: "Rate Limit Test" } };
 }
 
-async function signedAuth(wallet) {
-    const issuedAt = new Date().toISOString();
-    const payload = jsonPayload(null);
-
-    return {
-        address: wallet.address,
-        issuedAt,
-        signature: await wallet.signMessage(
-            createUploadMessage({
-                address: ethers.utils.getAddress(wallet.address),
-                issuedAt,
-                chainId: 207,
-                action: UPLOAD_ACTION[payload.type],
-                digest: uploadPayloadDigest(digested(payload)),
-            })
-        ),
-    };
-}
+const signedAuth = (wallet) => signUpload(wallet, jsonPayload(null));
 
 function request(body, forwardedFor) {
     return {
@@ -335,25 +307,6 @@ function request(body, forwardedFor) {
         headers: { "x-forwarded-for": forwardedFor },
         socket: { remoteAddress: "10.0.0.1" },
         body,
-    };
-}
-
-function response() {
-    return {
-        statusCode: null,
-        headers: {},
-        body: null,
-        status(code) {
-            this.statusCode = code;
-            return this;
-        },
-        setHeader(name, value) {
-            this.headers[name.toLowerCase()] = value;
-        },
-        send(body) {
-            this.body = body;
-            return this;
-        },
     };
 }
 

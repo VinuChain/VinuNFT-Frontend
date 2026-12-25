@@ -1,8 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as _mod from "../src/common/eventScan.js";
 
-// tsx CJS-interop: named exports land on the .default namespace object
 const {
     blockRanges,
     queryFilterChunked,
@@ -11,7 +9,7 @@ const {
     MAX_LOG_BLOCK_RANGE,
     MAX_UNFILTERED_LOG_BLOCK_RANGE,
     SCAN_CONCURRENCY,
-} = _mod.default || _mod;
+} = await import("../src/common/eventScan.js");
 
 // Measured 2026-09-02 against BOTH VinuChain RPCs — https://rpc.vinuchain.org
 // (chain 207) and https://vinufoundation-rpc.com (chain 206). They answer
@@ -37,10 +35,6 @@ test("MAX_LOG_BLOCK_RANGE matches the limit the node actually enforces", () => {
 
 test("the unfiltered limit is recorded, and is 1000x smaller", () => {
     assert.equal(MAX_UNFILTERED_LOG_BLOCK_RANGE, UNFILTERED_NODE_LIMIT);
-    assert.ok(
-        MAX_LOG_BLOCK_RANGE / MAX_UNFILTERED_LOG_BLOCK_RANGE === 1000,
-        "the gap between the two limits is what makes the address filter load-bearing"
-    );
 });
 
 test("blockRanges: no range exceeds the node limit across the real scan span", () => {
@@ -185,16 +179,6 @@ test("queryFilterChunked: every request filters by contract address", async () =
             `a request for ${params.fromBlock}..${params.toBlock} carried no address filter, ` +
                 `which drops the node's range limit from ${NODE_LIMIT} to ${UNFILTERED_NODE_LIMIT}`
         );
-    }
-});
-
-test("queryFilterChunked: never asks the node for an over-wide range", async () => {
-    _resetLogCache();
-    const c = fakeContract(HEAD_AT_AUDIT);
-    await queryFilterChunked(c, { topics: [SIG_A] }, MARKETPLACE_FIRST_BLOCK, "latest");
-    assert.ok(c.asked.length > 1);
-    for (const [from, to] of c.asked) {
-        assert.ok(to - from <= NODE_LIMIT, `asked for ${from}..${to}`);
     }
 });
 

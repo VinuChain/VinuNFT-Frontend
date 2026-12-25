@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { ethers } from "ethers";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     installMockWallet,
     chainAnswers,
@@ -94,21 +96,7 @@ test("an uncovered call reads as zero and is recorded as a miss", () => {
     assert.deepEqual(misses, [`${TEXT.toLowerCase()}:0xdeadbeef`]);
 });
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 const balanceOf = new ethers.utils.Interface([
     "function balanceOf(address) view returns (uint256)",
@@ -234,7 +222,8 @@ test("a pending transaction has no receipt", { skip: !hasBuild }, async () => {
             { from: TEST_ACCOUNT, to: TEXT, data: "0x", value: "0x0" },
         ]);
         assert.equal(await request(page, "eth_getTransactionReceipt", [hash]), null);
-        assert.ok(await request(page, "eth_getTransactionByHash", [hash]));
+        const tx = await request(page, "eth_getTransactionByHash", [hash]);
+        assert.equal(tx.hash, hash);
     } finally {
         await context.close();
     }

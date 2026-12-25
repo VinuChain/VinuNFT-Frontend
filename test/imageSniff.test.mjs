@@ -1,19 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { png } from "./helpers/browserHarness.mjs";
 
 const { sniffImage } = await import("../src/common/imageSniff.js");
 
 // --- fixtures: real headers, built byte-by-byte ------------------------------
-
-function png(width, height) {
-    const b = Buffer.alloc(24);
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
-    b.writeUInt32BE(13, 8);
-    b.write("IHDR", 12, "ascii");
-    b.writeUInt32BE(width, 16);
-    b.writeUInt32BE(height, 20);
-    return b;
-}
 
 function gif(width, height, magic = "GIF89a") {
     const b = Buffer.alloc(10);

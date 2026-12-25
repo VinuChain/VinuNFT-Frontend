@@ -1,16 +1,22 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { ethers } from "ethers";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     installMockWallet,
     connectWallet,
-    walletCalls,
-    waitUntil,
     waitForTextMatch,
     waitForWalletCalls,
+    sends,
+    sentHash,
+    footerButton,
+    openModal,
+    BLOCK,
+    RECEIPT_BLOCK,
     chainAnswers,
     chainMisses,
     chainReceipt,
@@ -20,12 +26,6 @@ import {
     setChainAnswers,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
-
-// Just above the latest contract creation block, so every historical log scan
-// is one range instead of ~125. The wallet, the HTTP provider and the receipt
-// must all agree, or tx.wait(1) never reaches one confirmation.
-const BLOCK = "0x222e00";
-const RECEIPT_BLOCK = "0x222dff";
 
 const NFT = config.contractAddresses.v1.text;
 const MARKETPLACE = config.contractAddresses.v1.marketplace;
@@ -62,21 +62,7 @@ const paymentBalance = (raw) =>
         { to: "wvc", fn: "balanceOf", args: [TEST_ACCOUNT], returns: [raw] },
     ]);
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 async function openNft(answers, chainOverrides = {}) {
     const context = await browser.newContext();
@@ -105,18 +91,7 @@ async function openNft(answers, chainOverrides = {}) {
     return { page, context, errors };
 }
 
-const sends = async (page) =>
-    (await walletCalls(page)).filter((c) => c.method === "eth_sendTransaction");
-
-/** The hash the mock wallet handed back for the last broadcast transaction. */
-const sentHash = (page) =>
-    page.evaluate(() => Object.keys(window.__chainState.sent).pop());
-
-const openBuyModal = async (page) => {
-    await page.locator("button", { hasText: /^Buy$/ }).first().click();
-    await page.locator(".modal-card").waitFor();
-    await footerButton(page).waitFor({ state: "visible" });
-};
+const openBuyModal = (page) => openModal(page, /^Buy$/);
 
 // The footer offers Approve until the allowance read comes back, so a caller
 // that clicks on sight can sign an approval it never meant to.
@@ -124,8 +99,6 @@ const clickBuyFooter = async (page) => {
     await waitForTextMatch(footerButton(page), /^Buy$/);
     await footerButton(page).click();
 };
-
-const footerButton = (page) => page.locator(".modal-card-foot button").first();
 
 test(
     "the buy footer offers Approve until the allowance covers the total, then Buy",
@@ -139,12 +112,8 @@ test(
         try {
             await openBuyModal(page);
             const approveLabel = new RegExp(`Approve ${PRICE} ${WVC.symbol}`);
+            // A zero allowance must offer approval, not a purchase.
             await waitForTextMatch(footerButton(page), approveLabel);
-            assert.match(
-                await footerButton(page).textContent(),
-                approveLabel,
-                "a zero allowance must offer approval, not a purchase"
-            );
 
             // The approval the user is about to give really does change the
             // chain, so the table changes with it.
@@ -156,8 +125,8 @@ test(
             );
             await footerButton(page).click();
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
-            // The footer re-reads the allowance once the approval mines, and
-            // that re-read is the last thing this test asserts on.
+            // The modal stays open across the approval, so the same footer
+            // re-reads the allowance once it mines and must then offer Buy.
             await waitForTextMatch(footerButton(page), /^Buy$/);
 
             const approvals = (await sends(page)).filter(
@@ -171,13 +140,6 @@ test(
             assert.equal(decoded[0], MARKETPLACE);
             assert.equal(decoded[1].toString(), PRICE_RAW.toString());
 
-            // The modal stays open across the approval, so this is the same
-            // footer re-rendering off the re-read allowance.
-            assert.match(
-                await footerButton(page).textContent(),
-                /^Buy$/,
-                "once the allowance covers the total the footer must buy"
-            );
             assert.deepEqual(await chainMisses(page), []);
             assert.deepEqual(errors, []);
         } finally {
@@ -202,12 +164,6 @@ test(
             await waitForTextMatch(
                 page.locator(".modal-card-body"),
                 /Insufficient balance/
-            );
-
-            assert.match(
-                await page.locator(".modal-card-body").textContent(),
-                /Insufficient balance/,
-                "the shortfall must be named"
             );
             assert.equal(
                 await footerButton(page).isDisabled(),
@@ -254,11 +210,6 @@ test(
                 page.locator(".standard-error-body"),
                 /price of this listing changed/i
             );
-
-            assert.match(
-                await page.locator(".standard-error-body").textContent(),
-                /price of this listing changed/i
-            );
             assert.deepEqual(
                 await sends(page),
                 [],
@@ -289,11 +240,6 @@ test(
             await clickBuyFooter(page);
             await waitForTextMatch(
                 page.locator(".standard-error-body"),
-                /withdrawn the marketplace's permission/i
-            );
-
-            assert.match(
-                await page.locator(".standard-error-body").textContent(),
                 /withdrawn the marketplace's permission/i
             );
             assert.deepEqual(await sends(page), []);
@@ -346,7 +292,6 @@ test(
             const hash = await sentHash(page);
             const toast = page.locator(".Toastify__toast").first();
             await waitForTextMatch(toast, /mined/i);
-            assert.match(await toast.textContent(), /mined/i);
             assert.equal(
                 await toast.locator("a").first().getAttribute("href"),
                 `${config.blockExplorer.url}/tx/${hash}`

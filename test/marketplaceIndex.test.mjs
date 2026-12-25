@@ -1,27 +1,23 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { ethers } from "ethers";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     chainAnswers,
     answerCall,
+    answerLogs,
+    failLogScans,
+    rawLog,
     appConfig as config,
+    DEFAULT_BLOCK,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
 
-// tsx CJS-interop, as in browserHarness.mjs.
-const unwrap = (mod) => mod.default?.default ?? mod.default ?? mod;
-const { v1 } = unwrap(await import("../src/common/abi.js"));
-
-const ifaces = {
-    text: new ethers.utils.Interface(v1.text),
-    marketplace: new ethers.utils.Interface(v1.marketplace),
-};
-
-const HEAD_HEX = "0xe09b34";
-const HEAD = parseInt(HEAD_HEX, 16);
+const HEAD = parseInt(DEFAULT_BLOCK, 16);
 const TEXT = config.contractAddresses.v1.text;
 const MARKETPLACE = config.contractAddresses.v1.marketplace;
 const WVC = config.tokens.wvc.address;
@@ -38,22 +34,6 @@ const OUTSIDE_WINDOW_ID = 3;
 const LAST_TOKEN_ID = 40;
 const LISTED_AMOUNT = 2;
 const LISTED_PRICE = ethers.utils.parseUnits("7", 18);
-
-function rawLog(which, address, name, values, blockNumber) {
-    const iface = ifaces[which];
-    const { data, topics } = iface.encodeEventLog(iface.getEvent(name), values);
-    return {
-        address: address.toLowerCase(),
-        topics,
-        data,
-        blockNumber: ethers.utils.hexValue(blockNumber),
-        transactionHash: `0x${String(blockNumber).padStart(64, "0")}`,
-        transactionIndex: "0x0",
-        logIndex: "0x0",
-        blockHash: `0x${"ab".repeat(32)}`,
-        removed: false,
-    };
-}
 
 // A mint of five units to the seller, then a listing of two of them. The mint
 // is what gives the fold a seller balance without a single balanceOf call.
@@ -89,21 +69,7 @@ const CALL_TABLE = chainAnswers([
     },
 ]);
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 async function openMarketplace({ failLogs = false } = {}) {
     const context = await browser.newContext();
@@ -112,36 +78,15 @@ async function openMarketplace({ failLogs = false } = {}) {
 
     await routeOffline(page, origin, {
         rpc: {
-            eth_blockNumber: HEAD_HEX,
             eth_call: (body) => answerCall(CALL_TABLE, body),
             eth_getLogs: (body) => {
                 counts.eth_getLogs += 1;
-                const { address, fromBlock, toBlock } = body.params[0];
-                const from = parseInt(fromBlock, 16);
-                const to = parseInt(toBlock, 16);
-                return LOGS.filter((log) => {
-                    const block = parseInt(log.blockNumber, 16);
-                    return (
-                        log.address === String(address).toLowerCase() &&
-                        block >= from &&
-                        block <= to
-                    );
-                });
+                return answerLogs(LOGS, body);
             },
         },
     });
 
-    if (failLogs) {
-        // Registered last, so Playwright matches it first: the scan fails while
-        // every other read still succeeds.
-        await page.route("**://**", async (route) => {
-            const url = route.request().url();
-            if (!url.includes("rpc.vinuchain.org")) return route.fallback();
-            const body = JSON.parse(route.request().postData() || "{}");
-            if (body.method === "eth_getLogs") return route.abort();
-            return route.fallback();
-        });
-    }
+    if (failLogs) await failLogScans(page);
 
     await page.goto(`${origin}/marketplace/`, {
         waitUntil: "domcontentloaded",
@@ -149,12 +94,11 @@ async function openMarketplace({ failLogs = false } = {}) {
 
     // The scan is ~125 ranges per contract; wait for the page to settle rather
     // than for a fixed time, or the assertion measures the loading state.
-    await page
-        .waitForFunction(
-            () => !/Loading listings/.test(document.body.textContent ?? ""),
-            { timeout: 60000 }
-        )
-        .catch(() => {});
+    await page.waitForFunction(
+        () => !/Loading listings/.test(document.body.textContent ?? ""),
+        null,
+        { timeout: 60000 }
+    );
 
     return { page, context, counts };
 }

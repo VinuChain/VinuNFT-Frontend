@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import test, { before, after } from "node:test";
+import test from "node:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
     hasBuild,
-    startStaticServer,
+    useBrowser,
+    browser,
+    origin,
     routeOffline,
     chainAnswers,
     answerCall,
@@ -14,6 +16,8 @@ import {
     installMockWallet,
     connectWallet,
     waitUntil,
+    signUpload,
+    response,
 } from "./helpers/browserHarness.mjs";
 
 // Performance budgets. Two rules decide what is asserted and what is only
@@ -95,21 +99,7 @@ for (const path of Object.keys(ROUTE_CHUNK)) {
 
 // --- request counts ---------------------------------------------------------
 
-let server;
-let browser;
-let origin;
-
-before(async () => {
-    if (!hasBuild) return;
-    const { chromium } = await import("playwright");
-    ({ server, origin } = await startStaticServer());
-    browser = await chromium.launch();
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
+useBrowser();
 
 // The budget proves the editor is off first load; this proves it still arrives.
 // A failed load falls back to a plain textarea, so without this an editor
@@ -301,34 +291,16 @@ test("requests: connecting a wallet costs a bounded number of calls", { skip: !h
 // to fit inside the host's per-invocation function duration limit, because the
 // two calls are two separate invocations.
 
-const UPLOAD_ACTION = { file: "mint-image", json: "mint-metadata" };
-
 test("upload: one accepted upload costs exactly one Pinata round trip", async () => {
     const { ethers } = await import("ethers");
     const { default: handler } = await import("../src/api/upload-ipfs.js");
-    const { createUploadMessage, uploadPayloadDigest } = await import(
-        "../src/common/uploadIntent.js"
-    );
 
     const wallet = ethers.Wallet.createRandom();
     process.env.PINATA_API_JWT = "test-only-placeholder-not-a-credential";
     process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES = wallet.address;
 
     const payload = { type: "json", metadata: { name: "Perf" } };
-    const issuedAt = new Date().toISOString();
-    const auth = {
-        address: wallet.address,
-        issuedAt,
-        signature: await wallet.signMessage(
-            createUploadMessage({
-                address: ethers.utils.getAddress(wallet.address),
-                issuedAt,
-                chainId: 207,
-                action: UPLOAD_ACTION[payload.type],
-                digest: uploadPayloadDigest(payload),
-            })
-        ),
-    };
+    const auth = await signUpload(wallet, payload);
 
     const realFetch = globalThis.fetch;
     const pinataCalls = [];
@@ -337,12 +309,7 @@ test("upload: one accepted upload costs exactly one Pinata round trip", async ()
         return { ok: true, status: 200, text: async () => '{"IpfsHash":"QmPerf"}' };
     };
 
-    const res = {
-        statusCode: null,
-        status(code) { this.statusCode = code; return this; },
-        setHeader() {},
-        send(body) { this.body = body; return this; },
-    };
+    const res = response();
     const realInfo = console.info;
     console.info = () => {};
     try {

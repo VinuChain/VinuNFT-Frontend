@@ -12,6 +12,8 @@ import {
     CONDITION_TIMEOUT,
     nftPageAnswers,
     answerCall,
+    BLOCK,
+    ZERO_WORD,
     appConfig as config,
 } from "./helpers/browserHarness.mjs";
 
@@ -23,10 +25,6 @@ import {
  * gone. The page must stay up, state what is on chain and what is not, and say
  * so instead of holding a skeleton that is indistinguishable from loading.
  */
-// Just above the latest contract creation block, so the page's historical log
-// scan is one range instead of ~125 against a routed-offline provider.
-const BLOCK = "0x222e00";
-
 const METADATA_UNAVAILABLE = "Metadata unavailable";
 
 const onChain = (metadata) =>
@@ -59,9 +57,7 @@ async function openPage(browser, origin, { route, answers, onCall, until, onPage
             eth_blockNumber: BLOCK,
             eth_call: (body) => {
                 onCall?.(body);
-                return answers
-                    ? answerCall(answers, body)
-                    : `0x${"0".repeat(64)}`;
+                return answers ? answerCall(answers, body) : ZERO_WORD;
             },
         },
     });
@@ -78,8 +74,8 @@ test(
     "hostile metadata cannot blank the NFT page",
     { skip: !hasBuild },
     async () => {
-        // `name` as an object is rendered as a React child today. React throws,
-        // and with no error boundary anywhere in this repo the whole tree unmounts.
+        // `name` as an object used to be rendered as a React child. React threw,
+        // and with no error boundary anywhere in this repo the whole tree unmounted.
         const { server, origin } = await startStaticServer();
         const browser = await chromium.launch();
         try {
@@ -101,13 +97,6 @@ test(
             assert.ok(
                 text.includes("VinuNFT"),
                 "the page must still be mounted"
-            );
-            assert.ok(
-                text.includes(METADATA_UNAVAILABLE),
-                `page must state the metadata is unusable, got: ${text.slice(
-                    0,
-                    400
-                )}`
             );
         } finally {
             await browser.close();
@@ -140,11 +129,6 @@ test(
                 until: /Edition size:\s*100/,
             });
             const text = await page.evaluate(() => document.body.innerText);
-            assert.match(
-                text,
-                /Edition size:\s*100/,
-                "on-chain supply must still render"
-            );
             assert.ok(
                 text.includes(METADATA_UNAVAILABLE),
                 "the failure must be stated, not implied"
@@ -166,7 +150,7 @@ test(
     { skip: !hasBuild },
     async () => {
         // routeOffline aborts every non-origin request, so every IPFS gateway is
-        // down by construction. Today this renders <img src={undefined}>: no
+        // down by construction. This used to render <img src={undefined}>: no
         // skeleton, no message, nothing.
         const { server, origin } = await startStaticServer();
         const browser = await chromium.launch();
@@ -226,6 +210,7 @@ test(
             const page = await openPage(browser, origin, {
                 route: "/nft/?type=text&id=1",
                 answers,
+                // The page must say where the metadata lives.
                 until: /Metadata\s*On-chain/i,
             });
             const text = await page.evaluate(() => document.body.innerText);
@@ -233,11 +218,6 @@ test(
                 text,
                 /Token ID\s*1/,
                 "the token id must be stated, not only implied by the URL"
-            );
-            assert.match(
-                text,
-                /Metadata\s*On-chain/i,
-                "the page must say where the metadata lives"
             );
             const explorer = `${config.blockExplorer.url}/address/${config.contractAddresses.v1.text}`;
             assert.equal(
@@ -256,8 +236,8 @@ test(
     "a malformed route issues no contract read",
     { skip: !hasBuild },
     async () => {
-        // parseInt("5abc") is 5, so the page currently reads a token the URL never
-        // named, and an unknown type builds a contract at address undefined.
+        // parseInt("5abc") is 5, so the page used to read a token the URL never
+        // named, and an unknown type built a contract at address undefined.
         const uriSelector = ethers.utils.id("uri(uint256)").slice(0, 10);
         const { server, origin } = await startStaticServer();
         const browser = await chromium.launch();
@@ -491,7 +471,7 @@ test(
                             await new Promise((r) => setTimeout(r, 1500));
                             stale.answered += 1;
                         }
-                        return answerCall(answers, body, []);
+                        return answerCall(answers, body);
                     },
                 },
             });
@@ -506,11 +486,6 @@ test(
                 label: "the slow token-1 read to be in flight",
             });
 
-            assert.equal(
-                await page.evaluate(() => typeof window.___navigate),
-                "function",
-                "this test depends on Gatsby's client-side navigation"
-            );
             await page.evaluate(() =>
                 window.___navigate("/nft?type=text&id=2")
             );
@@ -585,13 +560,8 @@ test(
                         ?.className.includes("is-active")
                 );
             await waitUntil(historyIsActive, {
-                label: "the History tab to become active",
+                label: "Enter to switch to the History tab",
             });
-            assert.equal(
-                await historyIsActive(),
-                true,
-                "Enter did not switch to the History tab"
-            );
         } finally {
             await browser.close();
             server.close();

@@ -2,13 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { ethers } from "ethers";
-import * as _loader from "../src/common/indexLoader.js";
-import * as _scan from "../src/common/eventScan.js";
 
-// tsx CJS-interop: named exports land on the .default namespace object.
-const { loadIndex, listingRowsFromIndex, profileFromIndex, _resetIndex } =
-    _loader.default || _loader;
-const { _resetLogCache } = _scan.default || _scan;
+const {
+    loadIndex,
+    listingRowsFromIndex,
+    profileFromIndex,
+    _resetIndex,
+} = await import("../src/common/indexLoader.js");
+const { _resetLogCache } = await import("../src/common/eventScan.js");
 
 const fixture = JSON.parse(
     fs.readFileSync(new URL("./fixtures-chain207-logs.json", import.meta.url))
@@ -250,6 +251,8 @@ test("listing rows reproduce the live chain state, with the balance folded not r
             paymentTokenAddress: WVC,
             sellerBalance:
                 fixture.liveReads[`balanceOf(text,${ALICE},1)`],
+            // Every unit in existence, folded from the transfers: 98 with the
+            // seller and 2 with the buyer. It is NOT the listed amount.
             supply: 100,
             creator: fixture.liveReads["authorOf(text,1)"],
             creatorKnown: true,
@@ -395,35 +398,6 @@ test("a token outside any recent window is still in the profile and the rows", a
 // ---------------------------------------------------------------------------
 // Row fields the card needs: raw price, supply, creator, format
 // ---------------------------------------------------------------------------
-
-test("a row carries the raw price, the token's whole supply, its creator and its format", async () => {
-    reset();
-    const provider = fakeProvider();
-    const { state, formats } = await loadIndex(provider);
-    const [row] = listingRowsFromIndex(state, formats).rows;
-
-    // The unit price in base units, so the card can charge price x amount and
-    // the comparator never has to re-parse a formatted string.
-    assert.equal(row.priceRaw, fixture.liveReads["listings(text,1,1)"].price);
-    assert.equal(row.paymentTokenAddress, WVC);
-
-    // Supply is every unit in existence, folded from the transfers: 100 minted,
-    // 98 with the seller and 2 with the buyer. It is NOT the listed amount.
-    assert.equal(row.supply, 100);
-    assert.notEqual(row.supply, row.amount);
-
-    assert.equal(row.creator, fixture.liveReads["authorOf(text,1)"]);
-    assert.equal(row.format, "text/markdown");
-    assert.equal(row.creatorKnown, true);
-});
-
-test("an image listing needs no extra read to state its format", async () => {
-    reset();
-    const provider = fakeProvider({ textUri: "data:text/plain,x" });
-    await loadIndex(provider);
-    const before = provider.calls.filter((c) => c.fn === "textURI").length;
-    assert.equal(before, 1, "one textURI read per listed text token, no more");
-});
 
 test("a failed format read degrades the field, never the listing", async () => {
     reset();

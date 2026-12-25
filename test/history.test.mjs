@@ -1,13 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ethers } from "ethers";
-import * as _mod from "../src/common/history.js";
-import * as _scan from "../src/common/eventScan.js";
 
-// tsx CJS-interop: named exports land on the .default namespace object
-const { computeBalances, parseHistory, expandTransfers, getEvents } =
-    _mod.default || _mod;
-const { _resetLogCache } = _scan.default || _scan;
+const {
+    computeBalances,
+    parseHistory,
+    expandTransfers,
+    getEvents,
+} = await import("../src/common/history.js");
+const { _resetLogCache } = await import("../src/common/eventScan.js");
 
 const ZERO = ethers.constants.AddressZero;
 const ALICE = "0x12BD0b15D5010De455DCe7944265Fe1D35a84023";
@@ -144,11 +145,6 @@ test("computeBalances: a batch debits the sender", () => {
 
 // --- fetch layer ------------------------------------------------------------
 
-/**
- * Minimal stand-in for an ethers Contract whose only log is a TransferBatch.
- * `filters.*` return the topic shape queryFilterChunked matches on, so a
- * missing TransferBatch filter means the log is never requested at all.
- */
 const BATCH_TOPIC = ethers.utils.id(
     "TransferBatch(address,address,address,uint256[],uint256[])"
 );
@@ -156,6 +152,11 @@ const SINGLE_TOPIC = ethers.utils.id(
     "TransferSingle(address,address,address,uint256,uint256)"
 );
 
+/**
+ * Minimal stand-in for an ethers Contract whose only log is a TransferBatch.
+ * `filters.*` return the topic shape queryFilterChunked matches on, so a
+ * missing TransferBatch filter means the log is never requested at all.
+ */
 function fakeNftContract() {
     const rawBatch = {
         blockNumber: 3700000,

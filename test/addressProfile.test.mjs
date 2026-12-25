@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 
-const mod = await import("../src/common/addressProfile.js");
-const { profileSection, PROFILE_PAGE_SIZE } = mod.default || mod;
+const { profileSection, PROFILE_PAGE_SIZE } = await import(
+    "../src/common/addressProfile.js"
+);
 
 const refs = (n) =>
     Array.from({ length: n }, (_, i) => ({ type: "text", id: i + 1 }));

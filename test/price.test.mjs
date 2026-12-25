@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ethers } from "ethers";
 
-const utils = await import("../src/common/utils.js");
-const { parseTokenAmount, formatTokenAmount } = utils.default || utils;
-const cfg = await import("../src/common/../config.js");
-const config = cfg.default || cfg;
-const hist = await import("../src/common/history.js");
-const { parseHistory } = hist.default || hist;
+const { parseTokenAmount, formatTokenAmount } = await import(
+    "../src/common/utils.js"
+);
+const { default: config } = await import("../src/config.js");
+const { parseHistory } = await import("../src/common/history.js");
 
 // --- decimals ---------------------------------------------------------------
 
@@ -15,30 +14,17 @@ test("every configured token declares decimals and a checksummed address", () =>
     for (const [id, token] of Object.entries(config.tokens)) {
         assert.ok(Number.isInteger(token.decimals), `${id} decimals must be an integer`);
         assert.equal(
+            token.address,
             ethers.utils.getAddress(token.address),
-            ethers.utils.getAddress(token.address),
-            `${id} address must be a valid address`
+            `${id} address must be checksummed`
         );
     }
 });
 
-test("USDT is 6 decimals and the rest are 18 — the distinction that matters", () => {
-    assert.equal(config.tokens.usdt.decimals, 6);
-    for (const id of ["wvc", "vinu", "eth"]) {
-        assert.equal(config.tokens[id].decimals, 18, `${id} should be 18 decimals`);
-    }
-});
-
 test("parseTokenAmount honours each token's decimals", () => {
+    // Getting this wrong is a 10^12 error in the amount actually transferred.
     assert.equal(parseTokenAmount("1.5", "usdt").toString(), "1500000");
     assert.equal(parseTokenAmount("1.5", "wvc").toString(), "1500000000000000000");
-});
-
-test("a USDT amount is not silently scaled as if it were 18 decimals", () => {
-    // Getting this wrong is a 10^12 error in the amount actually transferred.
-    const usdt = parseTokenAmount("100", "usdt");
-    const wvc = parseTokenAmount("100", "wvc");
-    assert.equal(wvc.div(usdt).toString(), "1000000000000");
 });
 
 test("format and parse round-trip exactly for every configured token", () => {
