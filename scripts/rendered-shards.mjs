@@ -14,9 +14,9 @@
  * WEIGHTS only balance the shards; they never decide whether a file runs. A
  * file missing from the table gets DEFAULT_WEIGHT and still runs.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 /** Seconds per file, measured in CI run 51447606000 (serial, ubuntu-latest). */
 export const WEIGHTS = {
@@ -56,6 +56,16 @@ export function parseRenderedScript(script) {
         throw new Error(`verify:rendered names no test files: ${script}`);
     const flags = tokens.slice(1, firstFile);
     const files = tokens.slice(firstFile);
+    // A path here is a test file TEST_FILE does not recognise; as a "flag" it
+    // would run in every shard.
+    const pathLike = flags.filter((t) => /[\\/]|\.[cm]?[jt]sx?$/.test(t));
+    if (pathLike.length) {
+        throw new Error(
+            `verify:rendered has unrecognised paths before its files: ${pathLike.join(
+                " "
+            )}`
+        );
+    }
     const stray = files.filter((t) => !TEST_FILE.test(t));
     if (stray.length) {
         throw new Error(
@@ -129,9 +139,12 @@ function main([indexArg, totalArg]) {
     return run.status ?? 1;
 }
 
+// Compare real paths: Node resolves symlinks in import.meta.url but not in
+// argv[1], and a mismatch here would exit 0 without running a single test.
 if (
     process.argv[1] &&
-    import.meta.url === pathToFileURL(process.argv[1]).href
+    realpathSync(process.argv[1]) ===
+        realpathSync(fileURLToPath(import.meta.url))
 ) {
     process.exitCode = main(process.argv.slice(2));
 }

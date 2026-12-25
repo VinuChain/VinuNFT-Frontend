@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import {
     WEIGHTS,
     parseRenderedScript,
@@ -91,5 +94,30 @@ test("a script of any other shape is refused rather than partly run", () => {
             parseRenderedScript("node --test test/a.test.mjs test/a.test.mjs"),
         /names a file twice/
     );
+    for (const path of ["test/journeys/x.test.mjs", "test/new.spec.mjs"]) {
+        assert.throws(
+            () => parseRenderedScript(`node --test ${path} test/a.test.mjs`),
+            /unrecognised paths/
+        );
+    }
     assert.throws(() => planShards(["test/a.test.mjs"], 0), /bad shard total/);
+});
+
+test("bad arguments fail the command, also when it is reached through a symlink", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rendered-shards-"));
+    try {
+        // A junction on Windows (no privilege needed), a symlink elsewhere.
+        symlinkSync(resolve("scripts"), join(dir, "scripts"), "junction");
+        for (const scripts of ["scripts", join(dir, "scripts")]) {
+            const run = spawnSync(
+                process.execPath,
+                [join(scripts, "rendered-shards.mjs"), "9", "4"],
+                { encoding: "utf8" }
+            );
+            assert.notEqual(run.status, 0, `${scripts} exited 0`);
+            assert.match(run.stderr, /usage: node scripts\/rendered-shards/);
+        }
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });

@@ -164,9 +164,10 @@ yarn audit:triage
 yarn build
 ```
 
-`.github/workflows/ci.yml` additionally runs `yarn verify:deployed` before the
-build and `yarn verify:csp` then `yarn verify:rendered` after it. Those three
-are not folded into `verify:ci`: two need network (a VinuChain RPC, a Chromium
+`.github/workflows/ci.yml` additionally runs `yarn verify:deployed`, which does
+not depend on the build, and after the build `yarn verify:csp` and the
+`verify:rendered` files (through `scripts/rendered-shards.mjs`). Those three are
+not folded into `verify:ci`: two need network (a VinuChain RPC, a Chromium
 download) and `verify:rendered` must run after `yarn build` against the artifact
 it just produced. **`yarn verify:csp` is not optional after a build** — it is
 the only gate that catches a policy that no longer matches the bundle it ships

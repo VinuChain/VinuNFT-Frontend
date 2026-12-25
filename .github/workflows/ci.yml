@@ -67,7 +67,9 @@ jobs:
           if-no-files-found: error
           # A full re-run uploads again under the same name.
           overwrite: true
-          retention-days: 3
+          # As long as GitHub allows re-runs: "Re-run failed jobs" does not
+          # rebuild, so the shards need this artifact to still exist.
+          retention-days: 30
 
   rendered:
     name: Rendered pages, mobile layout and accessibility (${{ matrix.shard }}/${{ strategy.job-total }})
