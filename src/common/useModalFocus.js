@@ -36,6 +36,9 @@ export default function useModalFocus(onDismiss) {
         const focusable = () => [...card.querySelectorAll(FOCUSABLE)];
         (focusable()[0] ?? card).focus();
 
+        // While Tab is held down: moves focus back into the dialog.
+        let wrapTab = null;
+
         const onKeyDown = (event) => {
             if (event.key === "Escape") {
                 event.preventDefault();
@@ -61,23 +64,29 @@ export default function useModalFocus(onDismiss) {
                 wrap();
                 return;
             }
-            // Safari skips buttons, links and checkboxes by default, so Tab can
-            // leave from the middle of the dialog. Check once it has moved
-            // focus, but let it go to the browser's own controls.
-            setTimeout(() => {
-                if (
-                    isNewest() &&
-                    !card.contains(document.activeElement) &&
-                    document.hasFocus()
-                ) {
-                    wrap();
-                }
-            });
+            wrapTab = wrap;
+        };
+
+        // Safari skips buttons, links and checkboxes by default, so Tab can
+        // leave from the middle of the dialog. A timer in onKeyDown can't catch
+        // that: Firefox may move focus after it. Tab can still go to the
+        // browser's own controls, because no focusin fires then.
+        const onFocusIn = (event) => {
+            if (wrapTab && isNewest() && !card.contains(event.target)) {
+                wrapTab();
+            }
+        };
+        const onKeyUp = (event) => {
+            if (event.key === "Tab") wrapTab = null;
         };
 
         document.addEventListener("keydown", onKeyDown, true);
+        document.addEventListener("focusin", onFocusIn);
+        document.addEventListener("keyup", onKeyUp, true);
         return () => {
             document.removeEventListener("keydown", onKeyDown, true);
+            document.removeEventListener("focusin", onFocusIn);
+            document.removeEventListener("keyup", onKeyUp, true);
             openCards.splice(openCards.indexOf(card), 1);
             // The modals unmount on close, so restoring here covers every exit
             // — Escape, the close button, the backdrop and the action buttons.

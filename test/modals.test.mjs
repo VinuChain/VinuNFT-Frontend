@@ -467,7 +467,7 @@ test(
 );
 
 test(
-    "the check after Tab does nothing when focus moved for another reason",
+    "a dialog takes focus back only while Tab is held down",
     { skip: !hasBuild },
     async () => {
         const { page, context } = await openRoute({
@@ -475,46 +475,56 @@ test(
             answers: ownerAnswers,
         });
         try {
-            // Tab, then something else in the same task: the dialog checks
-            // focus after both.
-            const tabThen = async (action) => {
+            // Press Tab, do something else before it is released, and say where
+            // focus is then.
+            const whileTabIsDown = async (action) => {
                 await page
                     .locator('.modal input[type="number"]')
                     .first()
                     .focus();
                 return page.evaluate(async (name) => {
-                    const press = (key) =>
+                    const send = (type, key) =>
                         document.activeElement.dispatchEvent(
-                            new KeyboardEvent("keydown", { key, bubbles: true })
+                            new KeyboardEvent(type, { key, bubbles: true })
                         );
-                    press("Tab");
-                    if (name === "leave the page") {
-                        document.hasFocus = () => false;
-                        document.activeElement.blur();
+                    const pageButton = (label) =>
+                        [...document.querySelectorAll("button")].find(
+                            (node) =>
+                                node.textContent === label &&
+                                !node.closest('[role="dialog"]')
+                        );
+                    send("keydown", "Tab");
+                    // Firefox can move focus well after the keydown event.
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                    if (name === "focus moves behind")
+                        pageButton("Gift").focus();
+                    if (name === "release Tab, then focus moves behind") {
+                        send("keyup", "Tab");
+                        pageButton("Gift").focus();
                     }
-                    if (name === "close") press("Escape");
-                    if (name === "open Gift") {
-                        [...document.querySelectorAll("button")]
-                            .find((node) => node.textContent === "Gift")
-                            .click();
-                    }
-                    await new Promise((resolve) => setTimeout(resolve));
-                    delete document.hasFocus;
+                    if (name === "close") send("keydown", "Escape");
+                    if (name === "open Gift") pageButton("Gift").click();
+                    await new Promise((resolve) => setTimeout(resolve, 50));
                     const active = document.activeElement;
                     const dialog = active.closest('[role="dialog"]');
                     return dialog
                         ? dialog.querySelector(".modal-card-title").textContent
-                        : active.textContent === "List"
-                        ? "the List button"
-                        : active.tagName;
+                        : `behind: ${active.textContent}`;
                 }, action);
             };
 
             await openModal(page, /^List$/);
-            assert.equal(await tabThen("leave the page"), "BODY");
-            assert.equal(await tabThen("close"), "the List button");
+            assert.equal(
+                await whileTabIsDown("focus moves behind"),
+                "List NFT"
+            );
+            assert.equal(
+                await whileTabIsDown("release Tab, then focus moves behind"),
+                "behind: Gift"
+            );
+            assert.equal(await whileTabIsDown("close"), "behind: List");
             await openModal(page, /^List$/);
-            assert.equal(await tabThen("open Gift"), "Gift NFT");
+            assert.equal(await whileTabIsDown("open Gift"), "Gift NFT");
         } finally {
             await context.close();
         }
