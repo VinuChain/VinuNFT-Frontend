@@ -71,7 +71,7 @@ export default function ListButton({
             `List NFT #${id}`
         );
         if (success && onUpdate) {
-            onUpdate(id);
+            onUpdate();
         }
     };
 

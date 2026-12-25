@@ -146,9 +146,6 @@ export function nftPageAnswers({
             returns: [author, royaltyBps],
         },
         { to: nftType, fn: "totalSupply", args: [id], returns: [totalSupply] },
-        // Answered even though an id-1 fixture never walks `exists`, so that an
-        // empty chainMisses stays a meaningful assertion.
-        { to: nftType, fn: "lastTokenId", returns: [id] },
         {
             to: "marketplace",
             fn: "listingCount",

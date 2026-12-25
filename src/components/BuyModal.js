@@ -173,7 +173,7 @@ export default function BuyModal({
             `Approve ${total()} ${config.tokens[paymentToken].symbol}`
         );
         if (success && onUpdate) {
-            onUpdate(nftId);
+            onUpdate();
         }
     }
 

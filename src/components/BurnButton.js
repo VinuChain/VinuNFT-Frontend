@@ -64,7 +64,7 @@ export default function BurnButton({
 
         if (success) {
             if (onUpdate) {
-                onUpdate(id);
+                onUpdate();
             }
             if (amount === availableAmount) {
                 navigate("/vault");

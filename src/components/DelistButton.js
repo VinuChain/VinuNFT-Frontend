@@ -45,7 +45,7 @@ export default function DelistButton({ nftType, nftId, listingId, onUpdate }) {
             `Delist NFT #${nftId}`
         );
         if (success && onUpdate) {
-            onUpdate(nftId);
+            onUpdate();
         }
     };
 

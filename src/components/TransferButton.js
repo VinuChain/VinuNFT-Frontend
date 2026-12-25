@@ -90,7 +90,7 @@ export default function TransferButton({
             `Transfer NFT #${id}`
         );
         if (success && onUpdate) {
-            onUpdate(id);
+            onUpdate();
         }
     };
 

@@ -8,7 +8,7 @@ const tokenAllowancesState = atom({
 });
 
 async function getTokenAllowances(walletAddress, readProvider) {
-    if (!walletAddress || !readProvider) return;
+    if (!walletAddress) return;
 
     const newAllowances = {};
 

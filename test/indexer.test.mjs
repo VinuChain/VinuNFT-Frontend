@@ -77,7 +77,6 @@ const fullIndex = () =>
         address: MARKETPLACE,
         fromBlock: fixture.contracts.marketplace.firstBlock,
         toBlock: HEAD,
-        at: 1_700_000_000_000,
     });
 
 // ---------------------------------------------------------------------------
@@ -210,7 +209,7 @@ test("re-ingesting an overlapping tail after a rewind matches a clean ingest", (
     const replayed = ingest(
         rewound,
         CHAIN_LOGS.filter((log) => log.blockNumber >= rewindFrom),
-        { address: MARKETPLACE, toBlock: HEAD, at: 1_700_000_000_000 }
+        { address: MARKETPLACE, toBlock: HEAD }
     );
 
     assert.equal(
@@ -306,7 +305,6 @@ test("ingesting the same logs twice changes nothing", () => {
     const twice = ingest(once, CHAIN_LOGS, {
         address: MARKETPLACE,
         toBlock: HEAD,
-        at: 1_700_000_000_000,
     });
     assert.deepEqual(twice.listings, once.listings);
     assert.deepEqual(twice.balances, once.balances);
@@ -659,7 +657,7 @@ test("resuming from a checkpoint equals one clean ingest", () => {
     const early = ingest(
         emptyState(),
         CHAIN_LOGS.filter((l) => l.blockNumber < splitAt),
-        { address: MARKETPLACE, toBlock: splitAt - 1, at: 1_700_000_000_000 }
+        { address: MARKETPLACE, toBlock: splitAt - 1 }
     );
 
     const file = path.join(os.tmpdir(), `vinunft-index-${process.pid}.json`);
@@ -670,7 +668,7 @@ test("resuming from a checkpoint equals one clean ingest", () => {
     const resumed = ingest(
         restored,
         CHAIN_LOGS.filter((l) => l.blockNumber >= splitAt),
-        { address: MARKETPLACE, toBlock: HEAD, at: 1_700_000_000_000 }
+        { address: MARKETPLACE, toBlock: HEAD }
     );
     const clean = fullIndex();
 

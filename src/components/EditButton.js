@@ -99,7 +99,7 @@ export default function EditButton({
             `Edit listing for NFT #${nftId}`
         );
         if (success && onUpdate) {
-            onUpdate(nftId);
+            onUpdate();
         }
     };
 

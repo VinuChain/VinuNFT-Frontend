@@ -25,10 +25,6 @@ export default function Activity() {
     const [readProvider] = useReadProvider();
 
     const queryEvents = async () => {
-        if (!readProvider) {
-            return;
-        }
-
         setError(null);
         setEvents(null);
         setCoverage(null);

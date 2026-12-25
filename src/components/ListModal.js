@@ -203,7 +203,7 @@ export default function ListModal({
         if (success) {
             setIsApproved(true);
             if (onUpdate) {
-                onUpdate(id);
+                onUpdate();
             }
         }
     };

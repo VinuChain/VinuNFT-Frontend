@@ -132,7 +132,7 @@ export default function BuyButton({
             `Buy NFTs #${nftId}`
         );
         if (success && onUpdate) {
-            onUpdate(nftId);
+            onUpdate();
         }
     };
 
