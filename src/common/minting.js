@@ -229,8 +229,10 @@ async function mintNft(
                     effectiveRoyaltyRecipient
                 );
             } catch (e) {
+                // Not formatError: this reads Ethereum, not VinuChain's RPC.
+                console.error(e);
                 throw new Error(
-                    "Invalid custom recipient address: " + formatError(e)
+                    "The ENS name could not be looked up. Check it, or try again."
                 );
             }
 

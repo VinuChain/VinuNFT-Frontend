@@ -150,3 +150,31 @@ test("an image over the limit is refused before the wallet is asked to sign", as
     );
     assert.deepEqual(calls, { uploads: 0, signatures: 0 });
 });
+
+for (const [status, shown] of [
+    [200, "The upload service could not be reached. Try again."],
+    [502, "The upload service refused this file. Try again later."],
+]) {
+    test(`an upload answer cut off after its ${status} is not called a busy RPC`, async (t) => {
+        t.mock.method(console, "error", () => {});
+        const { walletProvider } = harness();
+        // What Chromium throws when the connection drops before the body.
+        const cutOff = async () => {
+            throw new TypeError("Failed to fetch");
+        };
+        globalThis.fetch = async () => ({
+            ok: status === 200,
+            status,
+            text: cutOff,
+            json: cutOff,
+        });
+
+        await assert.rejects(
+            uploadJSONToIpfs({ name: "A" }, walletProvider),
+            (e) => {
+                assert.equal(formatError(e), shown);
+                return true;
+            }
+        );
+    });
+}

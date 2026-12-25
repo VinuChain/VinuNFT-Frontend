@@ -59,6 +59,11 @@ function refusalReason(status, text) {
     }
 }
 
+const uploadUnreachable = (error) => {
+    console.error(error);
+    throw new Error("The upload service could not be reached. Try again.");
+};
+
 async function uploadToIpfs(payload, auth) {
     const response = await fetch(config.ipfsUploadEndpoint, {
         method: "POST",
@@ -66,20 +71,17 @@ async function uploadToIpfs(payload, auth) {
             "Content-Type": "application/json",
         },
         body: JSON.stringify({ ...payload, auth }),
-    }).catch((error) => {
-        console.error(error);
-        throw new Error("The upload service could not be reached. Try again.");
-    });
+    }).catch(uploadUnreachable);
 
     if (!response.ok) {
-        const text = await response.text();
+        const text = await response.text().catch(() => "");
         console.error("Upload refused", response.status, text);
         throw Object.assign(new Error(refusalReason(response.status, text)), {
             code: "UPLOAD_REFUSED",
         });
     }
 
-    const result = await response.json();
+    const result = await response.json().catch(uploadUnreachable);
     if (!result.IpfsHash) {
         throw new Error("IPFS upload response did not include an IpfsHash");
     }

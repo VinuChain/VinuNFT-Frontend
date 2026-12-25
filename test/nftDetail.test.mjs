@@ -1053,3 +1053,70 @@ test(
         }
     }
 );
+
+test(
+    "a failed block read does not replace a time that was read",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            // Two mints in one block, so its time is read once for each.
+            const mints = [1, 2].map((id) => {
+                const { logs } = chainReceipt({
+                    blockNumber: BLOCK,
+                    transferSingle: { nft: "image", id },
+                });
+                return {
+                    ...logs[0],
+                    address: logs[0].address.toLowerCase(),
+                    logIndex: `0x${id}`,
+                    transactionHash: `0x${String(id).repeat(64)}`,
+                };
+            });
+            const page = await browser.newPage();
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: BLOCK,
+                    eth_getLogs: (body) => answerLogs(mints, body),
+                    eth_getBlockByNumber: {
+                        hash: `0x${"cd".repeat(32)}`,
+                        parentHash: `0x${"ce".repeat(32)}`,
+                        number: BLOCK,
+                        timestamp: "0x65000000",
+                        nonce: "0x0000000000000000",
+                        difficulty: "0x0",
+                        gasLimit: "0x1c9c380",
+                        gasUsed: "0x0",
+                        miner: ethers.constants.AddressZero,
+                        extraData: "0x",
+                        transactions: [],
+                    },
+                },
+            });
+            let blockReads = 0;
+            await page.route("**://**", (route) =>
+                /eth_getBlockByNumber/.test(route.request().postData() ?? "") &&
+                ++blockReads > 1
+                    ? route.abort()
+                    : route.fallback()
+            );
+            await page.goto(`${origin}/activity/`, {
+                waitUntil: "domcontentloaded",
+            });
+
+            await waitForReady(page, /\bAGO\b/);
+            // One answered, and the other refused all three times.
+            await waitUntil(() => blockReads === 4, {
+                label: "the second read to fail",
+            });
+            await page.waitForTimeout(300);
+            const text = await page.evaluate(() => document.body.innerText);
+            assert.equal(text.match(/\bAGO\b/g)?.length, 2);
+            assert.doesNotMatch(text, /BLOCK \d+/);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);

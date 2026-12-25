@@ -391,3 +391,48 @@ test(
         }
     }
 );
+
+test(
+    "an ENS lookup that fails is not blamed on VinuChain's RPC",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint();
+        try {
+            // Ethereum answers which resolver holds the name, and then nothing.
+            await page.route("**://**", (route) => {
+                const { method, id, params } = JSON.parse(
+                    route.request().postData() || "{}"
+                );
+                const isRegistryRead =
+                    method === "eth_call" &&
+                    String(params[0].data).startsWith("0x0178b8bf");
+                if (!isRegistryRead) return route.fallback();
+                return route.fulfill({
+                    status: 200,
+                    contentType: "application/json",
+                    body: JSON.stringify({
+                        jsonrpc: "2.0",
+                        id,
+                        result: ethers.utils.hexZeroPad(TEST_ACCOUNT, 32),
+                    }),
+                });
+            });
+            await page.locator("select#content").selectOption("text/plain");
+            await fillCommon(page, { title: "Named", description: "ENS" });
+            await page.locator("textarea.textarea").fill("Hello");
+            await page.locator('input[name="useCustomRecipient"]').check();
+            await page.locator('input[name="customRecipient"]').fill("alice.eth");
+            await mintButton(page).click();
+
+            // ethers reports a read that failed as a name with no address.
+            const shown = await waitForTextMatch(
+                page.locator(".standard-error-body"),
+                /ENS name/
+            );
+            assert.doesNotMatch(shown, /public RPC/);
+            assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
