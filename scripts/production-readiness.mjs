@@ -363,10 +363,7 @@ if (drift.length) {
 }
 console.log(
     `\nOK: ${Object.keys(EXPECTED).length} journeys match the committed readiness claim.\n` +
-        (writes === "blocked"
-            ? "Every write path above is BLOCKED: no funded chain-207 account exists here, so mint, list, " +
-              "buy, transfer, burn and bridge have not been executed against the deployed contracts by anyone " +
-              "running this. "
-            : "") +
-        "Read-only agreement is not evidence that writes would succeed."
+        "Every write path above is BLOCKED: no funded chain-207 account exists here, so mint, list, " +
+        "buy, transfer, burn and bridge have not been executed against the deployed contracts by anyone " +
+        "running this. Read-only agreement is not evidence that they would succeed."
 );

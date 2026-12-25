@@ -2,14 +2,14 @@
 
 ## Current State
 
-Markdown minting is enabled. HTML minting is disabled and stays that way.
+Markdown minting is enabled. HTML minting is disabled.
 
 ## Sanitizer
 
 Markdown preview and NFT detail rendering use `schemas.validMarkdown`, through
-`src/common/sanitize.js`. HTML
-rendering remains dormant in the mint UI and must continue to use `HTMLViewer`
-with the `validHTML` sanitizer if it is enabled later.
+`src/common/sanitize.js`. HTML rendering remains dormant in the mint UI and must
+continue to use `HTMLViewer` with the `validHTML` sanitizer if it is enabled
+later.
 
 ## Disallowed Content
 
