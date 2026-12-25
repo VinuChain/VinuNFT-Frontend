@@ -217,9 +217,10 @@ const drift = diffInvariants(actual, pinned);
 if (drift.length) {
     for (const d of drift) fail(d);
     fail(
-        "the values above are pinned in scripts/deployed-invariants.json — if an " +
-            "admin action changed them deliberately, update that file in the same " +
-            "change; otherwise treat this as an unauthorised contract state change"
+        "the values above are pinned in scripts/deployed-invariants.json — if a " +
+            "read failed above, re-run first; if an admin action changed them " +
+            "deliberately, update that file in the same change; otherwise treat " +
+            "this as an unauthorised contract state change"
     );
 }
 

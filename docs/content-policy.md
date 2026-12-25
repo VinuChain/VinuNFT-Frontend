@@ -40,7 +40,7 @@ what was minted.
 
 ### Indexed data — none is retained
 
-This app keeps no server-side index and no database. Listings and history are
+This app keeps no server-side index and no content database. Listings and history are
 folded in the browser from logs read live from an RPC node, and that fold lives
 only in the visitor's tab. There is therefore no index to purge and no cached
 copy of anyone's content held by this project.

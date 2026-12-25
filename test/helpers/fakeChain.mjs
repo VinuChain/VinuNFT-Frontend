@@ -1,10 +1,11 @@
 /**
  * Preload (`node --import`) that answers every RPC call from memory, so a
- * monitor script can be run whole with no network. `send` is the seam because
- * everything above it, including how ethers wraps a node's error, stays real.
+ * monitor script can be run whole with no network. ethers' handling above
+ * `send`, such as turning a failed call into CALL_EXCEPTION, stays real.
  *
  * FAKE_CHAIN is JSON: { head, logs, failFirstGetLogs, callErrors }, where
- * `callErrors` maps a function selector to the error message the node answers.
+ * `callErrors` maps a function selector to the message `send` throws. Below
+ * `send`, ethers wraps the node's own message, so give it in the wrapped form.
  */
 import { ethers } from "ethers";
 

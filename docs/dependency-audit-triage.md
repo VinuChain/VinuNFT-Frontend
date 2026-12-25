@@ -103,9 +103,9 @@ unchanged.
 
 `sharp`, `webpack`, `js-yaml`, `immutable`, `lodash`, `ajv`, `cross-spawn`,
 `tmp`, `flatted`, `semver`, `serialize-javascript`, `path-to-regexp`, `cookie`,
-`word-wrap`, `file-type`, `uuid`, `@parcel/reporter-dev-server`. The deployed
-artifact is the static `public/` directory — no Gatsby process runs in
-production, and `@parcel/reporter-dev-server` and `path-to-regexp`/`cookie` only
+`word-wrap`, `file-type`, `uuid`, `@parcel/reporter-dev-server`. What is
+deployed is the static `public/` directory plus the serverless functions in
+`src/api/`. No Gatsby process runs in production, and `@parcel/reporter-dev-server` and `path-to-regexp`/`cookie` only
 exist inside `gatsby develop`. Reaching any of these requires already being able
 to run the build.
 

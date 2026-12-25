@@ -3,12 +3,12 @@ import blocklist from "../content-blocklist.json";
 /**
  * What this deployment will and will not display.
  *
- * WHY a file bundled at build time rather than a service: there is no backend
- * and no moderation staff. A JSON file changed only by reviewed pull request
- * gives the audit trail (git history), the second pair of eyes and the rollback
- * for free, and it cannot fail open: a list fetched at runtime would render the
- * content it is supposed to suppress for as long as the fetch took, or forever
- * if the fetch failed.
+ * WHY a file bundled at build time rather than a service: there is no content
+ * service and no moderation staff. A JSON file changed only by reviewed pull
+ * request gives the audit trail (git history), the second pair of eyes and the
+ * rollback for free, and it cannot fail open: a list fetched at runtime would
+ * render the content it is supposed to suppress for as long as the fetch took,
+ * or forever if the fetch failed.
  *
  * What it can do is bounded and stated in docs/content-policy.md: it changes
  * what THIS frontend shows. It does not touch the chain, the token, its

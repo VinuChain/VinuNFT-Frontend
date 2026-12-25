@@ -61,6 +61,8 @@ Server-only variables:
   overwrites `x-forwarded-for` and does not forward an external one, so it
   cannot be spoofed to mint a fresh per-IP rate-limit bucket. Set it to
   `x-vercel-forwarded-for` if another proxy is ever put in front of Vercel.
+- `WANBRIDGE_TIMEOUT_MS`, optional, default 20000. How long a bridge route waits
+  for WanBridge.
 
 Do not expose a Pinata JWT with a `GATSBY_` prefix. Gatsby embeds `GATSBY_*` values into the browser bundle.
 
@@ -125,7 +127,7 @@ against the Vercel function duration limit on the plan in use, before raising
 Re-measuring needs a Pinata credential. This repository has none and must never
 contain one; only variable names appear in any file here.
 
-The recommended MVP remains allowlist-only. The upload endpoint is intentionally disabled until `PINATA_ALLOWED_UPLOAD_ADDRESSES` is configured. Public image minting requires durable per-wallet, per-IP, and global rate limiting before widening access; do not fake that with process memory. See `docs/public-image-minting-access.md`.
+The recommended MVP remains allowlist-only. The upload endpoint is intentionally disabled until `PINATA_ALLOWED_UPLOAD_ADDRESSES` is configured. Public image minting requires durable per-wallet, per-IP and global rate limits, which are in place. What still blocks opening uploads to everyone is that one user can use up the global quota, plus moderation response and alerting on upload failures. See `docs/public-image-minting-access.md`.
 
 Rotate any Pinata JWT that was previously deployed as `GATSBY_PINATA_API_JWT`; it should be treated as public.
 

@@ -49,7 +49,8 @@ describe("monitor scripts", { concurrency: true }, () => {
     test("verify-deployed-truth tells an RPC error from a missing function", async () => {
         const output = await run("verify-deployed-truth.mjs", {
             callErrors: {
-                [iface.getSighash("paused")]: "execution reverted",
+                [iface.getSighash("paused")]:
+                    'processing response error (body="{\\"error\\":{\\"message\\":\\"execution reverted\\"}}")',
                 [iface.getSighash("commissionAccount")]: "503 Service Unavailable",
             },
         });
