@@ -2,10 +2,10 @@ import React, { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
 import ValidatedInput from "./ValidatedInput";
-import { schemas } from "../common";
+import schemas from "../common/schemas";
 import { FixedNumber, ethers } from "ethers";
 import { defaultReadProvider, useWalletProvider } from "../common/provider";
-import { useRecoilState } from "recoil";
+import { useRecoilValue } from "recoil";
 import { tokenAllowancesState } from "../common/user";
 import config from "../config";
 import { useTransactionHelper } from "../common/transaction_status";
@@ -30,9 +30,8 @@ export default function BuyModal({
     paymentToken,
     onUpdate,
 }) {
-    const [walletProvider, setWalletProvider] = useWalletProvider();
-    const [tokenAllowances, setTokenAllowances] =
-        useRecoilState(tokenAllowancesState);
+    const [walletProvider] = useWalletProvider();
+    const tokenAllowances = useRecoilValue(tokenAllowancesState);
     const handleTransaction = useTransactionHelper();
 
     const allowance = tokenAllowances[paymentToken];
@@ -169,14 +168,12 @@ export default function BuyModal({
                 );
         }
 
-        // console.log("Approving...");
-
         const { success } = await handleTransaction(
             doApproval,
             `Approve ${total()} ${config.tokens[paymentToken].symbol}`
         );
         if (success && onUpdate) {
-            onUpdate(nftId);
+            onUpdate();
         }
     }
 

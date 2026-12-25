@@ -68,12 +68,10 @@ export function marketplaceMetrics(state) {
     const buyers = new Set();
     const sellers = new Set();
     let salesCount = 0;
-    let unitsSold = 0;
     let unpricedSales = 0;
 
     for (const sale of state.sales) {
         salesCount += 1;
-        unitsSold += Number(sale.amount);
         buyers.add(String(sale.buyer).toLowerCase());
         sellers.add(String(sale.seller).toLowerCase());
 
@@ -93,7 +91,6 @@ export function marketplaceMetrics(state) {
         // Sales arrive in block order from the fold, so the last one wins.
         bucket.lastSale = {
             price: String(sale.price),
-            amount: Number(sale.amount),
             block: sale.blockNumber,
         };
 
@@ -158,7 +155,6 @@ export function marketplaceMetrics(state) {
     return {
         byPaymentToken,
         salesCount,
-        unitsSold,
         // Distinct addresses, so currency-free and safe to state globally.
         buyers: buyers.size,
         sellers: sellers.size,

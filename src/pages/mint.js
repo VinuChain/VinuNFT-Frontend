@@ -3,9 +3,9 @@ import config from "../config";
 import { ensProvider, useWalletProvider } from "../common/provider";
 import "@uiw/react-md-editor/markdown-editor.css";
 import "@uiw/react-markdown-preview/markdown.css";
-import { set, useForm } from "react-hook-form";
+import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
-import { schemas } from "../common";
+import schemas from "../common/schemas";
 import { Header, MintConfirmModal } from "../components";
 import { Helmet } from "react-helmet";
 
@@ -20,8 +20,6 @@ import ValidatedInput from "../components/ValidatedInput";
 import { estimateTextMintFee, mintNft } from "../common/minting";
 import { navigate } from "gatsby";
 import { ethers } from "ethers";
-
-const allowedFileTypes = ["JPG", "PNG", "GIF"];
 
 const defaultValues = {
     editionSize: 1,
@@ -99,7 +97,6 @@ export default function Mint() {
     });
     const [text, setText] = useState("");
     const [walletProvider] = useWalletProvider();
-    const [transactionState] = useState({ status: "noTransaction" });
     const [confirmModalOpen, setConfirmModalOpen] = useState(false);
     const watchUseCustomRecipient = watch(
         "useCustomRecipient",
@@ -217,8 +214,7 @@ export default function Mint() {
                 data,
                 walletProvider,
                 ensProvider,
-                handleTransaction,
-                setStandardError
+                handleTransaction
             );
 
             if (!mintInfo.success) {
@@ -417,30 +413,25 @@ export default function Mint() {
                             <></>
                         )}
                         {walletProvider ? (
-                            transactionState.status === "noTransaction" ||
-                            transactionState.status === "error" ? (
-                                <>
-                                    <button
-                                        className="button is-primary"
-                                        disabled={!isValid || isUploading}
-                                        onClick={handleSubmit(
-                                            executeTransaction(false)
-                                        )}
-                                    >
-                                        {isUploading ? "Uploading..." : "Mint"}
-                                    </button>
-                                    {feeEstimate ? (
-                                        <p className="help">
-                                            Estimated network fee: {feeEstimate}{" "}
-                                            {config.nativeCurrency.symbol}
-                                        </p>
-                                    ) : (
-                                        <></>
+                            <>
+                                <button
+                                    className="button is-primary"
+                                    disabled={!isValid || isUploading}
+                                    onClick={handleSubmit(
+                                        executeTransaction(false)
                                     )}
-                                </>
-                            ) : (
-                                <></>
-                            )
+                                >
+                                    {isUploading ? "Uploading..." : "Mint"}
+                                </button>
+                                {feeEstimate ? (
+                                    <p className="help">
+                                        Estimated network fee: {feeEstimate}{" "}
+                                        {config.nativeCurrency.symbol}
+                                    </p>
+                                ) : (
+                                    <></>
+                                )}
+                            </>
                         ) : (
                             <p>Connect a wallet to mint</p>
                         )}

@@ -388,7 +388,6 @@ export {
     UnsupportedMediaSource,
     MediaTooLarge,
     isAllowedHttpsUrl,
-    createIpfsUploadAuth,
     clearUploadCache,
     uploadFileToIpfs,
     uploadJSONToIpfs,

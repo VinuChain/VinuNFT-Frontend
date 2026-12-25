@@ -3,10 +3,10 @@ import { ethers } from "ethers";
 import { v1 } from "../common/abi";
 import ListModal from "./ListModal";
 import config from "../config";
-import { useReadProvider, useWalletProvider } from "../common/provider";
+import { useWalletProvider } from "../common/provider";
 import { useTransactionHelper } from "../common/transaction_status";
 
-import { useRecoilState } from "recoil";
+import { useSetRecoilState } from "recoil";
 import { standardErrorState } from "../common/error";
 import { parseTokenAmount } from "../common/utils";
 
@@ -19,16 +19,14 @@ export default function ListButton({
     walletAddress,
 }) {
     const nftAddress = config.contractAddresses.v1[nftType];
-    const nftABI = v1[nftType];
     const marketplaceAddress = config.contractAddresses.v1.marketplace;
     const marketplaceABI = v1.marketplace;
-    const [readProvider, setReadProvider] = useReadProvider();
 
-    const [walletProvider, setWalletProvider] = useWalletProvider();
+    const [walletProvider] = useWalletProvider();
     const handleTransaction = useTransactionHelper();
 
     const [listModalOpen, setListModalOpen] = useState(false);
-    const [_, setStandardError] = useRecoilState(standardErrorState);
+    const setStandardError = useSetRecoilState(standardErrorState);
 
     const list = async (amount, paymentToken, price) => {
         if (amount === null) {
@@ -51,12 +49,6 @@ export default function ListButton({
 
         setStandardError(null);
 
-        const nftContract = new ethers.Contract(
-            nftAddress,
-            nftABI,
-            readProvider
-        );
-
         const marketplaceContract = new ethers.Contract(
             marketplaceAddress,
             marketplaceABI,
@@ -67,7 +59,7 @@ export default function ListButton({
         );
         const transactionFunction = async () =>
             await contractWithSigner.listToken(
-                nftContract.address,
+                nftAddress,
                 id,
                 config.tokens[paymentToken].address,
                 parseTokenAmount(price, paymentToken),
@@ -79,7 +71,7 @@ export default function ListButton({
             `List NFT #${id}`
         );
         if (success && onUpdate) {
-            onUpdate(id);
+            onUpdate();
         }
     };
 

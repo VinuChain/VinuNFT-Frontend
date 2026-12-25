@@ -3,7 +3,7 @@ import { useForm } from "react-hook-form";
 import Joi from "joi";
 import { joiResolver } from "@hookform/resolvers/joi";
 import ValidatedInput from "./ValidatedInput";
-import { schemas } from "../common";
+import schemas from "../common/schemas";
 import config from "../config";
 import ModalCard from "./ModalCard";
 

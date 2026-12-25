@@ -21,7 +21,6 @@ export default function TransactionNotifications() {
             autoClose: 30000,
             draggable: false,
             pauseOnHover: false,
-            progress: undefined,
             // Was a <p> wrapping a <span>, both with onClick: no keyboard
             // user could dismiss a toast, and a screen reader announced
             // nothing at all where the control was.
@@ -48,7 +47,6 @@ export default function TransactionNotifications() {
                 </button>
             ),
             position: "bottom-right",
-            returns: false,
             toastId: transactionId,
         });
     };
@@ -136,16 +134,5 @@ export default function TransactionNotifications() {
         register(onTransaction);
     }, []);
 
-    return (
-        <ToastContainer
-            position="top-right"
-            hideProgressBar={false}
-            newestOnTop
-            closeOnClick
-            rtl={false}
-            pauseOnFocusLoss
-            draggable
-            pauseOnHover
-        />
-    );
+    return <ToastContainer newestOnTop />;
 }

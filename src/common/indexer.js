@@ -188,7 +188,6 @@ export function emptyState() {
         creators: {},
         coverage: {},
         lastIndexedBlock: null,
-        lastIndexedAt: null,
     });
 }
 
@@ -358,7 +357,6 @@ export function ingest(state, logs, options = {}) {
             scannedTo === null
                 ? state.lastIndexedBlock
                 : Math.max(state.lastIndexedBlock ?? scannedTo, scannedTo),
-        lastIndexedAt: options.at ?? Date.now(),
     });
 }
 
@@ -430,17 +428,11 @@ export function rewind(state, fromBlock) {
  * Null rather than zero on purpose: reporting 0 would present an empty index as
  * perfectly fresh, which is the failure mode a freshness signal exists to stop.
  */
-export function lag(state, headBlock, now = Date.now()) {
+export function lag(state, headBlock) {
     if (state.lastIndexedBlock === null || !Number.isInteger(headBlock)) {
         return null;
     }
-    return {
-        blocks: Math.max(0, headBlock - state.lastIndexedBlock),
-        seconds:
-            state.lastIndexedAt === null
-                ? null
-                : Math.max(0, (now - state.lastIndexedAt) / 1000),
-    };
+    return { blocks: Math.max(0, headBlock - state.lastIndexedBlock) };
 }
 
 /**
@@ -578,7 +570,7 @@ export function annotateSale(state, saleEventId, inputs) {
     });
 
     const observed = receiptLegs
-        .map((leg) => ethers.BigNumber.from(leg.value ?? leg))
+        .map((leg) => ethers.BigNumber.from(leg.value))
         .sort(compareBigNumbers);
     const expected = [
         derived.platformFee,
@@ -717,7 +709,6 @@ export function serialize(state) {
         creators: state.creators,
         coverage: state.coverage,
         lastIndexedBlock: state.lastIndexedBlock,
-        lastIndexedAt: state.lastIndexedAt,
     });
 }
 
@@ -742,6 +733,5 @@ export function deserialize(json) {
         creators: payload.creators ?? {},
         coverage: payload.coverage ?? {},
         lastIndexedBlock: payload.lastIndexedBlock ?? null,
-        lastIndexedAt: payload.lastIndexedAt ?? null,
     });
 }

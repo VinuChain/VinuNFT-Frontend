@@ -220,8 +220,6 @@ function addHashesToHtmlFile(inputFilePath, hashes) {
     return true;
 }
 
-// The list of all hashes for inserting later via `gatsby-plugin-csp` settings
-let scriptHashes = [];
 // Iterates through the list of HTML files to calculate all hashes
 // Note, I omitted the body of `getHtmlFiles()` method
 let pagesWritten = 0;

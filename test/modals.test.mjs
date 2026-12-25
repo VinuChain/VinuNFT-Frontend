@@ -48,7 +48,7 @@ const ownerAnswers = () =>
     });
 
 // Five owned, three of them on the account's own listing: enough state for
-// List, Buy, Edit and Edit Royalty to all be offered on the one page.
+// List, Buy and Edit to all be offered on the one page.
 const listedAnswers = () =>
     nftPageAnswers({
         listings: [

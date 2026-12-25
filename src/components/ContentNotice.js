@@ -22,13 +22,7 @@ export default function ContentNotice({ status, compact }) {
     if (!status) return null;
 
     return (
-        <div
-            className={`content-notice notification is-warning is-light p-3 ${
-                status.action === "hide"
-                    ? "content-notice--hidden"
-                    : "content-notice--warned"
-            }`}
-        >
+        <div className="notification is-warning is-light p-3">
             <p className="has-text-weight-semibold is-size-7">
                 {HEADING[status.action]} — {status.category}
             </p>

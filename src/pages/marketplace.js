@@ -5,11 +5,10 @@ import { Header } from "../components";
 import Address from "../components/Address";
 import RoutingLink from "../components/RoutingLink";
 import { lag } from "../common/indexer";
-import { coverageSentence } from "../common/utils";
+import { coverageSentence, formatTokenAmount } from "../common/utils";
 import { listingRowsFromIndex, loadIndex } from "../common/indexLoader";
 import { marketplaceMetrics } from "../common/marketplaceAnalytics";
 import {
-    LISTINGS_PAGE_SIZE,
     compareListingRows,
     listingRowKey,
     pageListings,
@@ -17,7 +16,6 @@ import {
 } from "../common/marketplaceDiscovery";
 import { visibleListings } from "../common/contentPolicy";
 import { useReadProvider } from "../common/provider";
-import { formatTokenAmount } from "../common/utils";
 import config from "../config";
 
 import "bulma/css/bulma.min.css";
@@ -255,10 +253,6 @@ export default function Marketplace() {
         let cancelled = false;
 
         async function loadListings() {
-            if (!readProvider) {
-                return;
-            }
-
             setLoading(true);
             setError(null);
             try {

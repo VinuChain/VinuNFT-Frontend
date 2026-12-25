@@ -1,15 +1,16 @@
-import React from "react";
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ethers } from "ethers";
 import { useReadProvider } from "../common/provider";
 import config from "../config";
 import { v1 } from "../common/abi";
 import { navigate } from "gatsby-link";
-import { useEns } from "../common/ens";
 import TypeTag from "./TypeTag";
-import { isTokenExistenceError } from "../common/error";
 import { useRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
+import {
+    formatError,
+    isTokenExistenceError,
+    standardErrorState,
+} from "../common/error";
 import HTMLViewer from "./HTMLViewer";
 import MarkdownViewer from "./MarkdownViewer";
 import Address from "./Address";
@@ -41,14 +42,13 @@ const styles = {
 };
 
 export default function NFTCard({ id, type }) {
-    const { lookupEns } = useEns();
     const [tokenURI, setTokenURI] = useState(null);
     const [tokenData, setTokenData] = useState(null);
     const [tokenAuthor, setTokenAuthor] = useState(null);
     // "Not read yet" and "no author" are both a null author, and the policy
     // has to tell them apart before it can let any media load.
     const [authorRead, setAuthorRead] = useState(false);
-    const [readProvider, setReadProvider] = useReadProvider();
+    const [readProvider] = useReadProvider();
     const [tokenType, setTokenType] = useState(null);
     const [tokenContent, setTokenContent] = useState(null);
     const [exists, setExists] = useState(true);
@@ -69,7 +69,7 @@ export default function NFTCard({ id, type }) {
     );
 
     const queryTokenURI = async () => {
-        if (!id || !readProvider) return;
+        if (!id) return;
 
         const contract = new ethers.Contract(
             contractAddress,
@@ -91,7 +91,7 @@ export default function NFTCard({ id, type }) {
     };
 
     const queryTokenAuthor = async () => {
-        if (!id || !readProvider) return;
+        if (!id) return;
 
         const contract = new ethers.Contract(
             contractAddress,

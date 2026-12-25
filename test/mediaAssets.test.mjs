@@ -3,13 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { mediaAssets, mediaGroups } = require("../src/common/mediaAssets.js");
-
-test("media kit exposes the VinuNFT brand asset group", () => {
-    assert.equal(mediaGroups.length, 1);
-    assert.equal(mediaGroups[0].id, "vinunft");
-    assert.equal(mediaGroups[0].label, "VinuNFT Brand");
-});
+const { mediaAssets } = require("../src/common/mediaAssets.js");
 
 test("media kit includes downloadable VinuNFT logo assets", () => {
     const ids = mediaAssets.map((asset) => asset.id);

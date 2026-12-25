@@ -29,9 +29,7 @@ export default function FulfillabilityInfo({ group }) {
                         Partially fulfillable ({group.sellerBalance} available)
                     </span>
                 )
-            ) : (
-                <></>
-            )}
+            ) : null}
             <ReactTooltip />
         </div>
     );

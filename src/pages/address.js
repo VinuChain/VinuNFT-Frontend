@@ -103,7 +103,7 @@ export default function AddressPage({ location }) {
         let cancelled = false;
 
         async function loadProfile() {
-            if (!readProvider || !normalizedAddress) {
+            if (!normalizedAddress) {
                 return;
             }
 

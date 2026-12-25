@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from "react";
-import config from "../config";
+import React from "react";
 
 import BuyButton from "./BuyButton";
 import FulfillabilityInfo from "./FulfillabilityInfo";
@@ -9,16 +8,11 @@ import Listing from "./Listing";
 import ListButton from "./ListButton";
 import DelistButton from "./DelistButton";
 import Address from "../components/Address";
-import { useRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
 
 import Skeleton from "react-loading-skeleton";
 import "react-loading-skeleton/dist/skeleton.css";
 
 import { tokenAddressToId } from "../common/user";
-import { useReadProvider } from "../common/provider";
-import { v1 } from "../common/abi";
-import { ethers } from "ethers";
 
 export default function Listings({
     nftType,
@@ -30,13 +24,6 @@ export default function Listings({
     userAvailableAmount,
     onUpdate,
 }) {
-    const nftAddress = config.contractAddresses.v1[nftType];
-    const nftABI = v1[nftType];
-    const marketplaceAddress = config.contractAddresses.v1.marketplace;
-    const [readProvider, setReadProvider] = useReadProvider();
-
-    const [isApproved, setIsApproved] = useState(false);
-
     const userListingGroup = () =>
         listingGroups
             ? listingGroups.find((group) => group.seller === walletAddress)
@@ -45,35 +32,6 @@ export default function Listings({
         listingGroups
             ? listingGroups.filter((group) => group.seller !== walletAddress)
             : null;
-
-    const [_, setStandardError] = useRecoilState(standardErrorState);
-
-    const checkApproval = async () => {
-        if (!id || !walletAddress) return;
-
-        // console.log("Checking approval");
-        // console.log(nftAddress, !!nftABI, readProvider);
-
-        const nftContract = new ethers.Contract(
-            nftAddress,
-            nftABI,
-            readProvider
-        );
-
-        try {
-            const approved = await nftContract.isApprovedForAll(
-                walletAddress,
-                marketplaceAddress
-            );
-            setIsApproved(approved);
-        } catch (e) {
-            setStandardError(formatError(e));
-        }
-    };
-
-    useEffect(() => {
-        checkApproval();
-    }, [id, walletAddress]);
 
     return (
         <div>

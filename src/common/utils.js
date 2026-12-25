@@ -1,15 +1,6 @@
 import { ethers } from "ethers";
 import config from "../config";
 
-const getWalletAddress = async (provider) => {
-    const signer = provider?.getSigner();
-    if (signer) {
-        return await signer.getAddress();
-    } else {
-        return null;
-    }
-};
-
 const shortenAddress = (address, nChar) => {
     return (
         address.substring(0, nChar + 2) +
@@ -103,7 +94,6 @@ const coverageSentence = (subject, indexedThrough, lagBlocks) => {
 };
 
 export {
-    getWalletAddress,
     shortenAddress,
     parseTokenAmount,
     formatTokenAmount,

@@ -120,7 +120,7 @@ export function parseBody(req) {
     if (typeof req.body === "string") {
         try {
             return JSON.parse(req.body);
-        } catch (error) {
+        } catch {
             return null;
         }
     }

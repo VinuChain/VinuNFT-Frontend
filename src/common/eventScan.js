@@ -43,7 +43,7 @@ export const REORG_RESCAN_DEPTH = 128;
  * discard 124 completed ones. The reject-on-final-failure contract is
  * unchanged: a partial history is still never presented as complete.
  */
-export const RANGE_ATTEMPTS = 3;
+const RANGE_ATTEMPTS = 3;
 const RETRY_BACKOFF_MS = 250;
 
 async function getLogsWithRetry(provider, params) {

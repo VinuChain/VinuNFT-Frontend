@@ -39,7 +39,6 @@ export function socialPreview(query) {
             title: "VinuNFT",
             description: "VinuNFT on VinuChain mainnet.",
             url: "/nft",
-            imageAlt: "VinuNFT",
         };
     }
 
@@ -47,6 +46,5 @@ export function socialPreview(query) {
         title: `${label} #${id} - VinuNFT`,
         description: `View ${label} NFT #${id} on VinuNFT.`,
         url: `/nft?type=${encodeURIComponent(label)}&id=${id}`,
-        imageAlt: `${label} NFT #${id}`,
     };
 }

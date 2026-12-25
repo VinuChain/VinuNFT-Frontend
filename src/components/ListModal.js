@@ -1,11 +1,10 @@
 import React, { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
-import Joi from "joi";
 import { joiResolver } from "@hookform/resolvers/joi";
 import ValidatedInput from "./ValidatedInput";
-import { schemas } from "../common";
+import schemas from "../common/schemas";
 import { useTransactionHelper } from "../common/transaction_status";
-import { useRecoilState } from "recoil";
+import { useSetRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
 import config from "../config";
 import { settlementBreakdown, bpsToPercent } from "../common/settlement";
@@ -29,32 +28,6 @@ const defaultValues = {
     price: "0.1", // Important: this is a string, not a number. That's because Ether prices are strings
 };
 
-const etherValidator = (label) => (value, helpers) => {
-    const joiSchema = Joi.number().positive().unsafe(true).label(label);
-
-    try {
-        Joi.assert(value, joiSchema);
-    } catch (e) {
-        return helpers.message(e.details[0].message);
-    }
-
-    // Check the precision
-    if (value.includes(".")) {
-        const digitCount = value.split(".")[1].length;
-        if (digitCount > 18) {
-            return helpers.message(
-                `"${label}" must have at most 18 decimal places after the decimal point`
-            );
-        }
-    }
-
-    if (value.endsWith(".")) {
-        return value.splice(-1);
-    }
-
-    return value;
-};
-
 export default function ListModal({
     nftType,
     isOpen,
@@ -75,7 +48,7 @@ export default function ListModal({
     const nftAddress = config.contractAddresses.v1[nftType];
     const nftABI = v1[nftType];
     const marketplaceAddress = config.contractAddresses.v1.marketplace;
-    const [readProvider, setReadProvider] = useReadProvider();
+    const [readProvider] = useReadProvider();
 
     const {
         register,
@@ -167,7 +140,6 @@ export default function ListModal({
 
     const closeModal = (data) => {
         setIsOpen(false);
-        // console.log("Data:", data);
         if (data) {
             onClose(data.amount, data.paymentToken, data.price);
         }
@@ -194,9 +166,9 @@ export default function ListModal({
     };
 
     const handleTransaction = useTransactionHelper();
-    const [_, setStandardError] = useRecoilState(standardErrorState);
+    const setStandardError = useSetRecoilState(standardErrorState);
     const [isApproved, setIsApproved] = useState(false);
-    const [walletProvider, setWalletProvider] = useWalletProvider();
+    const [walletProvider] = useWalletProvider();
 
     const approveMarketplace = async () => {
         if (!walletProvider) {
@@ -231,7 +203,7 @@ export default function ListModal({
         if (success) {
             setIsApproved(true);
             if (onUpdate) {
-                onUpdate(id);
+                onUpdate();
             }
         }
     };

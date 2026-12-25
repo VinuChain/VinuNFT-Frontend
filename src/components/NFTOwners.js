@@ -1,11 +1,8 @@
 import React from "react";
-import { useEns } from "../common/ens";
-import { shortenAddress } from "../common/utils";
 import Skeleton from "react-loading-skeleton";
 import Address from "./Address";
 
 export default function NFTOwners({ balances }) {
-    const { lookupEns } = useEns();
     return (
         <div>
             {balances ? (

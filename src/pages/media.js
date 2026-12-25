@@ -1,11 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import { Header } from "../components";
-import {
-    fileNameFromHref,
-    mediaAssets,
-    mediaGroups,
-} from "../common/mediaAssets";
+import { fileNameFromHref, mediaAssets } from "../common/mediaAssets";
 
 import "bulma/css/bulma.min.css";
 import "bulma-extensions/dist/css/bulma-extensions.min.css";
@@ -95,35 +91,24 @@ export default function Media() {
                 </section>
 
                 <div className="media-kit-sections">
-                    {mediaGroups.map((group) => {
-                        const items = mediaAssets.filter(
-                            (asset) => asset.group === group.id
-                        );
-                        if (items.length === 0) {
-                            return null;
-                        }
-
-                        return (
-                            <section
-                                className="media-kit-section"
-                                key={group.id}
-                            >
-                                <div className="media-kit-section__header">
-                                    <h2>{group.label}</h2>
-                                    <p>{group.blurb}</p>
-                                </div>
-                                <div className="media-kit-grid">
-                                    {items.map((asset) => (
-                                        <AssetCard
-                                            asset={asset}
-                                            key={asset.id}
-                                            origin={origin}
-                                        />
-                                    ))}
-                                </div>
-                            </section>
-                        );
-                    })}
+                    <section className="media-kit-section">
+                        <div className="media-kit-section__header">
+                            <h2>VinuNFT Brand</h2>
+                            <p>
+                                Official VinuNFT marks for marketplace pages,
+                                partner listings, and social posts.
+                            </p>
+                        </div>
+                        <div className="media-kit-grid">
+                            {mediaAssets.map((asset) => (
+                                <AssetCard
+                                    asset={asset}
+                                    key={asset.id}
+                                    origin={origin}
+                                />
+                            ))}
+                        </div>
+                    </section>
                 </div>
             </main>
         </div>

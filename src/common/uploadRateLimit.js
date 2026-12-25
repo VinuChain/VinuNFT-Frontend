@@ -66,7 +66,7 @@ async function upstashIncrement(url, token, commands) {
             body: JSON.stringify(commands),
             signal: AbortSignal.timeout(storeTimeoutMs()),
         });
-    } catch (error) {
+    } catch {
         throw new RateLimitStoreError("rate limit store is unreachable");
     }
 
@@ -81,7 +81,7 @@ async function upstashIncrement(url, token, commands) {
     let results;
     try {
         results = await response.json();
-    } catch (error) {
+    } catch {
         throw new RateLimitStoreError("rate limit store returned no JSON");
     }
 
