@@ -22,6 +22,7 @@ const { default: handler } = await import("../src/api/upload-ipfs.js");
  */
 function fakeStore() {
     const keys = new Map();
+    const expiries = new Map();
     const store = {
         keys,
         calls: 0,
@@ -38,11 +39,13 @@ function fakeStore() {
             // undercounts, while INCR cannot.
             for (const [name, key, value] of commands) {
                 if (name === "INCR") {
+                    if (expiries.get(key) <= Date.now()) keys.delete(key);
                     const count = (keys.get(key) || 0) + 1;
                     keys.set(key, count);
                     results.push({ result: count });
                 } else if (name === "PEXPIRE") {
                     assert.ok(Number(value) > 0);
+                    expiries.set(key, Date.now() + Number(value));
                     results.push({ result: 1 });
                 } else {
                     throw new Error(`unexpected command ${name}`);
@@ -95,21 +98,28 @@ function configuredStore(store) {
     };
 }
 
-test("a bucket refuses past its limit and the next window starts clean", async () => {
+/**
+ * Stops the clock until the test ends, so that no window ends between two calls
+ * unless the test moves the clock. It stops at 0, where a window of any length
+ * starts. Only the date stops: timers stay real.
+ */
+const freezeClock = (t) => t.mock.timers.enable({ apis: ["Date"], now: 0 });
+
+test("a bucket refuses past its limit and the next window starts clean", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const windowMs = 300;
         const buckets = [{ key: "wallet:a", limit: 2 }];
 
-        // Start at a window boundary, or the three calls below can straddle two
-        // windows and the third is legitimately allowed.
-        await sleep(windowMs - (Date.now() % windowMs));
-
         assert.equal(await consumeRateLimit(buckets, windowMs), null);
         assert.equal(await consumeRateLimit(buckets, windowMs), null);
         assert.equal(await consumeRateLimit(buckets, windowMs), "wallet:a");
 
-        await sleep(windowMs);
+        t.mock.timers.tick(windowMs - 1);
+        assert.equal(await consumeRateLimit(buckets, windowMs), "wallet:a");
+
+        t.mock.timers.tick(1);
         assert.equal(
             await consumeRateLimit(buckets, windowMs),
             null,
@@ -118,7 +128,8 @@ test("a bucket refuses past its limit and the next window starts clean", async (
     });
 });
 
-test("the global bucket refuses while the per-wallet bucket still has room", async () => {
+test("the global bucket refuses while the per-wallet bucket still has room", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const buckets = [
@@ -131,7 +142,8 @@ test("the global bucket refuses while the per-wallet bucket still has room", asy
     });
 });
 
-test("the per-IP bucket refuses two different wallets behind one address", async () => {
+test("the per-IP bucket refuses two different wallets behind one address", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const shared = { key: "ip:shared", limit: 1 };
@@ -153,7 +165,8 @@ test("the per-IP bucket refuses two different wallets behind one address", async
     });
 });
 
-test("concurrent consumers cannot exceed the limit", async () => {
+test("concurrent consumers cannot exceed the limit", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const buckets = [{ key: "wallet:e", limit: 5 }];
@@ -277,7 +290,8 @@ test("a deployment with no store configured refuses rather than falling back", a
     );
 });
 
-test("the in-memory fallback is only reachable outside a deployment", async () => {
+test("the in-memory fallback is only reachable outside a deployment", async (t) => {
+    freezeClock(t);
     await withEnv(
         {
             UPSTASH_REDIS_REST_URL: undefined,
@@ -331,7 +345,8 @@ async function silently(run) {
     }
 }
 
-test("the endpoint refuses an upload the store reports as over limit", async () => {
+test("the endpoint refuses an upload the store reports as over limit", async (t) => {
+    freezeClock(t);
     const wallet = ethers.Wallet.createRandom();
     process.env.PINATA_API_JWT = "unused-in-this-test";
     process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES = wallet.address;
@@ -340,26 +355,30 @@ test("the endpoint refuses an upload the store reports as over limit", async () 
     await withEnv(configuredStore(store), async () => {
         useFetch(storeAndPinata(store));
 
-        const first = response();
-        const second = response();
-        await silently(async () => {
-            await handler(
-                request(jsonPayload(await signedAuth(wallet)), "198.51.100.7"),
-                first
+        // Signed anew each time, or an hour later it is refused for its age.
+        const upload = async () => {
+            const res = response();
+            const body = jsonPayload(await signedAuth(wallet));
+            await silently(() => handler(request(body, "198.51.100.7"), res));
+            return res;
+        };
+        const assertOverLimit = (res) => {
+            // An unawaited async limiter would let this through with a 200.
+            assert.equal(res.statusCode, 400);
+            assert.equal(
+                JSON.parse(res.body).error,
+                "Upload rate limit exceeded."
             );
-            await handler(
-                request(jsonPayload(await signedAuth(wallet)), "198.51.100.7"),
-                second
-            );
-        });
+        };
 
-        assert.equal(first.statusCode, 200);
-        // An unawaited async limiter would let this through with a 200.
-        assert.equal(second.statusCode, 400);
-        assert.equal(
-            JSON.parse(second.body).error,
-            "Upload rate limit exceeded."
-        );
+        assert.equal((await upload()).statusCode, 200);
+        assertOverLimit(await upload());
+
+        // The limit is per hour.
+        t.mock.timers.tick(60 * 60 * 1000 - 1);
+        assertOverLimit(await upload());
+        t.mock.timers.tick(1);
+        assert.equal((await upload()).statusCode, 200);
     });
 });
 
@@ -398,7 +417,8 @@ test("the endpoint refuses an upload when the store cannot answer", async () => 
     });
 });
 
-test("per-IP buckets separate clients behind the platform proxy", async () => {
+test("per-IP buckets separate clients behind the platform proxy", async (t) => {
+    freezeClock(t);
     const walletA = ethers.Wallet.createRandom();
     const walletB = ethers.Wallet.createRandom();
     process.env.PINATA_API_JWT = "unused-in-this-test";
@@ -428,7 +448,8 @@ test("per-IP buckets separate clients behind the platform proxy", async () => {
     });
 });
 
-test("upload counts live in the shared store, not in process memory", async () => {
+test("upload counts live in the shared store, not in process memory", async (t) => {
+    freezeClock(t);
     const wallet = ethers.Wallet.createRandom();
     process.env.PINATA_API_JWT = "unused-in-this-test";
     process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES = wallet.address;
@@ -466,7 +487,8 @@ test("upload counts live in the shared store, not in process memory", async () =
     });
 });
 
-test("preview and production do not share a window", async () => {
+test("preview and production do not share a window", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const buckets = [{ key: "global", limit: 1 }];
