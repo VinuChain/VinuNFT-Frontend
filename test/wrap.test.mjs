@@ -441,7 +441,7 @@ test("a step called off as the wallet is about to be asked is never sent", async
         const { provider, sent } = wallet();
         const reports = {
             onAsk: () => {
-                throw notSent("You closed the dialog, so nothing was sent.");
+                throw notSent("It was called off, so nothing was sent.");
             },
             onHash: () => assert.fail("there is no hash"),
         };
@@ -452,7 +452,7 @@ test("a step called off as the wallet is about to be asked is never sent", async
         assert.deepEqual(sent, []);
         assert.equal(
             formatError(error),
-            "You closed the dialog, so nothing was sent."
+            "It was called off, so nothing was sent."
         );
     }
 });

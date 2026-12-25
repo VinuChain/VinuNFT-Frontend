@@ -283,7 +283,8 @@ export default function BuyModal({
         return unasked.current;
     }
 
-    // Closing the dialog calls off a step the wallet has not been asked for.
+    // Closing the dialog, or another wallet or network, calls off a step the
+    // wallet has not been asked for.
     function cancelUnasked() {
         const click = unasked.current;
         if (!click) return;
@@ -299,7 +300,9 @@ export default function BuyModal({
         let slow;
         const onAsk = () => {
             if (click.closed) {
-                throw notSent("You closed the dialog, so nothing was sent.");
+                throw notSent(
+                    "This step was called off before your wallet was asked, so nothing was sent."
+                );
             }
             unasked.current = null;
             sent.asked = true;
@@ -392,7 +395,6 @@ export default function BuyModal({
         // Reading now would overtake the dialog that is open instead.
         if (click.closed) return;
         const fresh = await loadFunds({ minBlock: before.minBlock });
-        if (click.closed) return;
         if (!fresh || fresh.owner !== run.owner) {
             starting.current = false;
             setSteps(moveStep(run, null));

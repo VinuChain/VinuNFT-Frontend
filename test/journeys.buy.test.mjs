@@ -1898,7 +1898,7 @@ for (const [step, method, during] of [
                         0
                     );
                 } else {
-                    await toastReads(page, /You closed the dialog, so nothing/);
+                    await toastReads(page, /called off before your\s+wallet was asked, so nothing/);
                 }
 
                 await clickFooter(page, label);
@@ -1910,6 +1910,40 @@ for (const [step, method, during] of [
         }
     );
 }
+
+test(
+    "a wrap called off by closing reads nothing for the closed dialog",
+    { skip: !hasBuild },
+    async () => {
+        let allowanceReads = 0;
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            nativeBalance("10"),
+            (chainRpc) => ({
+                eth_call: async (body) => {
+                    if (isPaymentCall(body, ALLOWANCE)) allowanceReads++;
+                    return chainRpc.eth_call(body);
+                },
+            })
+        );
+        try {
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            const release = await holdWallet(page, "eth_getTransactionCount");
+            await clickFooter(page, wrapLabel);
+            await waitUntilHeld(page);
+            await closeDialog(page);
+
+            const before = allowanceReads;
+            await release();
+            await page.waitForTimeout(1000);
+            assert.equal(allowanceReads, before);
+            assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
 
 test(
     "a wrap called off by closing is never signed over another listing",
