@@ -50,8 +50,8 @@ const FIRST_BLOCK = 2232056;
 const RANGES = Math.ceil((HEAD - FIRST_BLOCK + 1) / 100001);
 
 /**
- * Node counts timers in whole milliseconds, so one can fire up to 1 ms early on
- * the finer clock these tests read. A few ms allow for that.
+ * Node counts timers in whole milliseconds, so one can fire a millisecond or
+ * two early on the finer clock these tests read. A few ms allow for that.
  */
 const TIMER_EARLY_MS = 5;
 

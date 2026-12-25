@@ -96,12 +96,11 @@ function configuredStore(store) {
 }
 
 /**
- * Stops the clock until the test ends, so that all its calls fall in one
- * window. Only the date: timers stay real. It stops at the real time, because
- * the endpoint refuses a signature that is not recent.
+ * Stops the clock until the test ends, so that no window ends between two calls
+ * unless the test moves the clock. It stops at 0, where a window of any length
+ * starts. Only the date stops: timers stay real.
  */
-const freezeClock = (t) =>
-    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+const freezeClock = (t) => t.mock.timers.enable({ apis: ["Date"], now: 0 });
 
 test("a bucket refuses past its limit and the next window starts clean", async (t) => {
     freezeClock(t);
@@ -114,7 +113,10 @@ test("a bucket refuses past its limit and the next window starts clean", async (
         assert.equal(await consumeRateLimit(buckets, windowMs), null);
         assert.equal(await consumeRateLimit(buckets, windowMs), "wallet:a");
 
-        t.mock.timers.tick(windowMs);
+        t.mock.timers.tick(windowMs - 1);
+        assert.equal(await consumeRateLimit(buckets, windowMs), "wallet:a");
+
+        t.mock.timers.tick(1);
         assert.equal(
             await consumeRateLimit(buckets, windowMs),
             null,
