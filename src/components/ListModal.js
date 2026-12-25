@@ -18,6 +18,7 @@ import {
     useReadProvider,
     useWalletProvider,
 } from "../common/provider";
+import { withTimeout } from "../common/wrap";
 import { ethers } from "ethers";
 import { v1 } from "../common/abi";
 import BridgeShortcut from "./BridgeShortcut";
@@ -167,9 +168,11 @@ export default function ListModal({
 
     const handleTransaction = useTransactionHelper();
     const setStandardError = useSetRecoilState(standardErrorState);
-    // Kept per account, so one account's approval never counts for the next.
+    // true, false or "failed", and undefined until it has been read. Kept per
+    // account, so one account's approval never counts for the next.
     const [approvals, setApprovals] = useState({});
-    const isApproved = approvals[walletAddress] === true;
+    const approval = approvals[walletAddress];
+    const [approvalRetries, setApprovalRetries] = useState(0);
     // Approvals mined from here, so a read from before one can't undo it.
     const approvalsMined = useRef({});
     const [walletProvider] = useWalletProvider();
@@ -228,9 +231,8 @@ export default function ListModal({
         );
 
         try {
-            const approved = await nftContract.isApprovedForAll(
-                walletAddress,
-                marketplaceAddress
+            const approved = await withTimeout(
+                nftContract.isApprovedForAll(walletAddress, marketplaceAddress)
             );
             if (isStale()) return;
             setApprovals((current) => ({
@@ -239,6 +241,11 @@ export default function ListModal({
             }));
         } catch (e) {
             if (isStale()) return;
+            // An answer from before is still the best one there is.
+            setApprovals((current) => ({
+                ...current,
+                [walletAddress]: current[walletAddress] ?? "failed",
+            }));
             console.log(e);
             setStandardError(formatError(e));
         }
@@ -252,7 +259,12 @@ export default function ListModal({
         return () => {
             replaced = true;
         };
-    }, [id, walletAddress, readProvider]);
+    }, [id, walletAddress, readProvider, approvalRetries]);
+
+    const retryApproval = () => {
+        setApprovals((current) => ({ ...current, [walletAddress]: undefined }));
+        setApprovalRetries((retries) => retries + 1);
+    };
 
     if (!isOpen) return <></>;
 
@@ -389,9 +401,34 @@ export default function ListModal({
                 ) : (
                     <></>
                 )}
+                {approval === "failed" ? (
+                    <p className="notification is-danger mt-4" role="alert">
+                        <b>Error</b>: We couldn't check whether you have
+                        approved the marketplace. Check your connection and try
+                        again.
+                    </p>
+                ) : (
+                    <></>
+                )}
             </section>
             <footer className="modal-card-foot">
-                {!isApproved ? (
+                {approval === undefined || approval === "failed" ? (
+                    // Not `disabled`: it has the focus after "Check again", and
+                    // a disabled button would drop it.
+                    <button
+                        type="button"
+                        className="button is-black"
+                        aria-disabled={!approval}
+                        onClick={approval ? retryApproval : undefined}
+                        style={
+                            approval
+                                ? undefined
+                                : { opacity: 0.5, cursor: "not-allowed" }
+                        }
+                    >
+                        {approval ? "Check again" : "Checking your approval..."}
+                    </button>
+                ) : !approval ? (
                     <button
                         className="button is-black"
                         onClick={approveMarketplace}

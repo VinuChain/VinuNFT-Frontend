@@ -119,8 +119,7 @@ test(
                 "isApprovedForAll",
                 [TEST_ACCOUNT, MARKETPLACE]
             );
-            // "Approve Marketplace" is also the label before this read, so on its
-            // own it proves nothing.
+            // The answer has to come through the wallet, not only the public RPC.
             await waitUntil(
                 async () =>
                     (await walletCalls(page)).some(
@@ -250,8 +249,14 @@ for (const [late, answer] of [
                 await waitUntil(() => asked, {
                     label: "the public approval read",
                 });
-                await page.evaluate(() => window.__nameNetwork());
                 await openModal(page, /^List$/);
+                assert.equal(
+                    await footerButton(page).textContent(),
+                    "Checking your approval..."
+                );
+                assert.equal(await footerButton(page).isDisabled(), true);
+
+                await page.evaluate(() => window.__nameNetwork());
                 await waitForTextMatch(footerButton(page), /^List$/);
                 assert.equal(answered, false);
 
@@ -274,18 +279,106 @@ for (const [late, answer] of [
     );
 }
 
+for (const [how, broken] of [
+    ["fails", "throw"],
+    ["never answers", "hang"],
+]) {
+    test(
+        `an approval read that ${how} says so, and Check again recovers`,
+        { skip: !hasBuild },
+        async () => {
+            const answers = listingFixture();
+            // Neither the public RPC nor the wallet can read it at first.
+            const { page, context } = await openNft(answers, {
+                eth_call: (body) => {
+                    if (!isApprovalRead(body.params[0].data)) {
+                        return answerCall(answers, body);
+                    }
+                    if (broken === "hang") return new Promise(() => {});
+                    throw new Error("node is down");
+                },
+                beforeConnect: (page) =>
+                    page.evaluate(
+                        ([selector, broken]) => {
+                            // The page's 20 seconds, without waiting for them.
+                            const later = window.setTimeout;
+                            window.setTimeout = (run, ms, ...args) =>
+                                later(run, ms === 20000 ? 1000 : ms, ...args);
+                            const wallet = window.ethereum;
+                            const original = wallet.request.bind(wallet);
+                            window.__broken = broken;
+                            wallet.request = async (args) => {
+                                const data = args.params?.[0]?.data ?? "";
+                                if (
+                                    !window.__broken ||
+                                    !data.startsWith(selector)
+                                ) {
+                                    return original(args);
+                                }
+                                if (window.__broken === "hang") {
+                                    return new Promise(() => {});
+                                }
+                                throw Object.assign(
+                                    new Error("Internal JSON-RPC error."),
+                                    { code: -32603 }
+                                );
+                            };
+                        },
+                        [nftIface.getSighash("isApprovedForAll"), broken]
+                    ),
+            });
+            try {
+                await openModal(page, /^List$/);
+                await waitForTextMatch(footerButton(page), /^Check again$/);
+                await waitForTextMatch(
+                    page.locator(".modal-card-body").getByRole("alert"),
+                    /couldn't check whether you have\s+approved/
+                );
+
+                await page.evaluate(() => (window.__broken = null));
+                await footerButton(page).click();
+                await waitForTextMatch(footerButton(page), /^List$/);
+                assert.equal(
+                    await footerButton(page).evaluate(
+                        (button) => button === document.activeElement
+                    ),
+                    true,
+                    "the keyboard stays on the button"
+                );
+                assert.equal(
+                    await page
+                        .locator(".modal-card-body")
+                        .getByRole("alert")
+                        .count(),
+                    0
+                );
+                assert.equal((await sends(page)).length, 0);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
 test(
     "an approval that mined is not undone by a read from before it",
     { skip: !hasBuild },
     async () => {
         const { page, context } = await openNft(
             listingFixture({ approvals: { [TEST_ACCOUNT]: false } }),
-            { beforeConnect: (page) => holdWalletApproval(page, TEST_ACCOUNT) }
+            { beforeLoad: drawLate }
         );
         try {
-            await page.waitForFunction(() => window.__approvalHeld);
             await openModal(page, /^List$/);
             await waitForTextMatch(footerButton(page), /Approve Marketplace/);
+            // The wallet reports the same account again, and so it is read again.
+            await holdWalletApproval(page, TEST_ACCOUNT);
+            await page.evaluate((account) => {
+                for (const handler of window.ethereum._events.accountsChanged) {
+                    handler([account]);
+                }
+            }, TEST_ACCOUNT);
+            await page.waitForFunction(() => window.__approvalHeld);
             await footerButton(page).click();
             await waitForTextMatch(footerButton(page), /^List$/);
 
@@ -345,7 +438,7 @@ test(
             await balance(4);
             assert.equal(
                 await footerButton(page).textContent(),
-                "Approve Marketplace"
+                "Checking your approval..."
             );
 
             await page.evaluate(() => window.__releaseApproval());
