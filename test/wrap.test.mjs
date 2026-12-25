@@ -478,6 +478,21 @@ test("a sped-up transaction that failed on chain is not a success", () => {
         stepOutcome("wrap", { success: true, receipt: { status } }, "0x1").phase;
     assert.equal(outcome(0), "failed");
     assert.equal(outcome(1), "done");
+
+    const spedUp = stepOutcome(
+        "wrap",
+        {
+            success: false,
+            error: {
+                code: "TRANSACTION_REPLACED",
+                reason: "repriced",
+                receipt: { status: 0, transactionHash: "0x2" },
+            },
+        },
+        "0x1"
+    );
+    assert.match(spedUp.message, /failed on VinuChain/);
+    assert.equal(spedUp.hash, "0x2");
 });
 
 const apply = (...changes) => changes.reduce((all, change) => change(all), {});

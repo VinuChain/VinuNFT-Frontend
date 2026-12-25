@@ -390,9 +390,13 @@ function refusal(error) {
 export function stepOutcome(step, { success, receipt, error }, sentHash) {
     const name = STEP_NAMES[step];
     const mined = receipt ?? error?.receipt;
-    // A sped-up transaction can fail on chain without ethers throwing.
     if (success && mined?.status !== 0) return { phase: "done", receipt };
-    if (success || (error?.code === "CALL_EXCEPTION" && mined)) {
+    // ethers reports a sped-up transaction that failed as merely replaced.
+    if (
+        success ||
+        (error?.code === "CALL_EXCEPTION" && mined) ||
+        (error?.reason === "repriced" && mined?.status === 0)
+    ) {
         return {
             phase: "failed",
             message: `The ${name} failed on VinuChain. You paid only its network fee.`,
