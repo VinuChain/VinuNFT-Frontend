@@ -5,6 +5,10 @@ import { useEffect, useRef } from "react";
 const FOCUSABLE =
     'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
+// Newest last. A screen reader can open a second dialog from behind the first,
+// and then only the newest one may handle Tab.
+const openCards = [];
+
 /**
  * Make a modal behave like a dialog for someone without a mouse.
  *
@@ -27,13 +31,9 @@ export default function useModalFocus(onDismiss) {
     useEffect(() => {
         const card = cardRef.current;
         const opener = document.activeElement;
+        openCards.push(card);
+        const isNewest = () => openCards[openCards.length - 1] === card;
         const focusable = () => [...card.querySelectorAll(FOCUSABLE)];
-        // A screen reader can open a second dialog from behind this one. Each
-        // must leave the other's focus alone, or they pull it back and forth.
-        const inOtherDialog = (node) =>
-            [...document.querySelectorAll('[aria-modal="true"]')].some(
-                (dialog) => dialog !== card && dialog.contains(node)
-            );
         (focusable()[0] ?? card).focus();
 
         const onKeyDown = (event) => {
@@ -42,54 +42,43 @@ export default function useModalFocus(onDismiss) {
                 dismissRef.current();
                 return;
             }
-            if (event.key !== "Tab" || inOtherDialog(document.activeElement)) {
-                return;
-            }
+            if (event.key !== "Tab" || !isNewest()) return;
 
+            const active = document.activeElement;
             const nodes = focusable();
-            if (nodes.length === 0) {
-                event.preventDefault();
-                card.focus();
-                return;
-            }
-            const first = nodes[0];
-            const last = nodes[nodes.length - 1];
+            const first = nodes[0] ?? card;
+            const last = nodes[nodes.length - 1] ?? card;
+            const wrap = () => (event.shiftKey ? last : first).focus();
             // Wrapping only at the ends leaves the browser's own tab order
             // intact in between, so nothing here has to model focus semantics.
-            // The card itself has focus after a click on its plain text, and
-            // from there Safari can Tab straight past its controls.
-            const onCard = document.activeElement === card;
+            // The card itself has focus after a click on its plain text.
             if (
-                event.shiftKey &&
-                (onCard || document.activeElement === first)
+                !card.contains(active) ||
+                active === card ||
+                active === (event.shiftKey ? first : last)
             ) {
                 event.preventDefault();
-                last.focus();
-            } else if (
-                !event.shiftKey &&
-                (onCard || document.activeElement === last)
-            ) {
-                event.preventDefault();
-                first.focus();
-            } else if (!card.contains(document.activeElement)) {
-                event.preventDefault();
-                first.focus();
+                wrap();
+                return;
             }
-        };
-
-        // Safari skips buttons and links on Tab by default, so focus can leave
-        // without passing the first or last control.
-        const onFocusIn = (event) => {
-            if (!card.contains(event.target) && !inOtherDialog(event.target)) {
-                card.focus();
-            }
+            // Safari skips buttons, links and checkboxes by default, so Tab can
+            // leave from the middle of the dialog. Check once it has moved
+            // focus, but let it go to the browser's own controls.
+            setTimeout(() => {
+                if (
+                    isNewest() &&
+                    !card.contains(document.activeElement) &&
+                    document.hasFocus()
+                ) {
+                    wrap();
+                }
+            });
         };
 
         document.addEventListener("keydown", onKeyDown, true);
-        document.addEventListener("focusin", onFocusIn);
         return () => {
             document.removeEventListener("keydown", onKeyDown, true);
-            document.removeEventListener("focusin", onFocusIn);
+            openCards.splice(openCards.indexOf(card), 1);
             // The modals unmount on close, so restoring here covers every exit
             // — Escape, the close button, the backdrop and the action buttons.
             if (opener && document.contains(opener)) {
