@@ -469,6 +469,7 @@ test(
                 page.evaluate(() => document.activeElement.name);
             assert.equal(await focusedName(), "to");
             await page.keyboard.press("Shift+Tab");
+            assert.equal(await focusedName(), "amount");
             await page.keyboard.press("Tab");
             assert.equal(
                 await focusedName(),
