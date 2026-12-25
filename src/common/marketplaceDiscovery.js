@@ -40,19 +40,6 @@ export function rowMatchesFilters(row, filters) {
         }
     }
 
-    if (filters.seller) {
-        try {
-            if (
-                ethers.utils.getAddress(row.seller) !==
-                ethers.utils.getAddress(filters.seller)
-            ) {
-                return false;
-            }
-        } catch (e) {
-            return false;
-        }
-    }
-
     if (filters.query) {
         const query = String(filters.query).trim();
         if (query) {

@@ -51,11 +51,6 @@ const withParsedEvents = (receipt) => {
     return { ...receipt, events };
 };
 
-const transactionStatusState = atom({
-    key: "transactionStatus",
-    default: {},
-});
-
 const transactionListenersState = atom({
     key: "transactionListeners",
     default: [],
@@ -230,10 +225,6 @@ const restoreUnresolved = (entries, provider, update) =>
 let restoredFromStorage = false;
 
 const useTransactionStatus = () => {
-    const [transactionsStatus, setTransactionsStatus] = useRecoilState(
-        transactionStatusState
-    );
-
     const [transactionListeners, setTransactionListeners] = useRecoilState(
         transactionListenersState
     );
@@ -248,11 +239,6 @@ const useTransactionStatus = () => {
     };
 
     const updateTransactionStatus = async (transactionId, status) => {
-        setTransactionsStatus((currentTransactionStatus) => ({
-            ...currentTransactionStatus,
-            [transactionId]: status,
-        }));
-
         writeStoredTransaction(transactionId, status);
 
         for (const listener of transactionListeners) {
@@ -292,17 +278,7 @@ const useTransactionStatus = () => {
         );
     }, [transactionListeners]);
 
-    const getTransactionStatus = (transactionId) => {
-        return transactionsStatus[transactionId];
-    };
-
-    const getTransactions = () => {
-        return transactionsStatus;
-    };
-
     return {
-        getTransactionStatus,
-        transactions: transactionsStatus,
         updateTransactionStatus,
         register,
     };
@@ -357,8 +333,7 @@ const useTransactionHelper = () => {
     const handleTransaction = async (
         transactionFunction,
         transactionName,
-        contentFunction,
-        rethrow
+        contentFunction
     ) => {
         const transactionId = newId();
         let transaction;
@@ -435,10 +410,6 @@ const useTransactionHelper = () => {
                     : null,
             });
 
-            if (rethrow) {
-                throw e;
-            }
-
             return {
                 error: e,
                 success: false,
@@ -457,6 +428,5 @@ export {
     classifyTransactionError,
     pruneTransactions,
     statusFromReceipt,
-    TRANSACTION_STORAGE_KEY,
     TRANSACTION_MAX_AGE_MS,
 };

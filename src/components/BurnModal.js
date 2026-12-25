@@ -2,7 +2,7 @@ import React from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
 import ValidatedInput from "./ValidatedInput";
-import { schemas } from "../common";
+import schemas from "../common/schemas";
 import ModalCard from "./ModalCard";
 
 const defaultValues = {
@@ -29,7 +29,6 @@ export default function BurnModal({
     const watchAmount = watch("amount");
 
     const closeModal = (data) => {
-        // console.log("Data: ", data);
         if (data) {
             onClose(data.amount);
         }

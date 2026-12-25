@@ -1,6 +1,6 @@
 import { navigate } from "gatsby";
 import React, { useState } from "react";
-import { useRecoilState } from "recoil";
+import { useSetRecoilState } from "recoil";
 
 import { useWalletProvider } from "../common/provider";
 
@@ -23,9 +23,9 @@ export default function BurnButton({
     const nftABI = v1[nftType];
 
     const handleTransaction = useTransactionHelper();
-    const [_, setStandardError] = useRecoilState(standardErrorState);
+    const setStandardError = useSetRecoilState(standardErrorState);
 
-    const [walletProvider, setWalletProvider] = useWalletProvider();
+    const [walletProvider] = useWalletProvider();
 
     const [burnModalOpen, setBurnModalOpen] = useState(false);
 

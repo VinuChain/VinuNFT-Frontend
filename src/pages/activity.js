@@ -1,15 +1,10 @@
-import React, { useEffect } from "react";
-import { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Header } from "../components";
 
 import config from "../config";
 import { v1 } from "../common/abi";
 
-import {
-    defaultReadProvider,
-    useReadProvider,
-    useWalletProvider,
-} from "../common/provider";
+import { defaultReadProvider, useReadProvider } from "../common/provider";
 import { ethers } from "ethers";
 import { getAllEvents, parseHistory } from "../common/history";
 import { formatError } from "../common/error";

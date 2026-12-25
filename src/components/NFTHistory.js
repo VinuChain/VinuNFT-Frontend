@@ -1,15 +1,8 @@
-import React, { useState } from "react";
-import { useEffect } from "react";
+import React, { useEffect } from "react";
 import { useReadProvider } from "../common/provider";
 import config from "../config";
-import {
-    blockToDateState,
-    computeBalances,
-    getBlockTime,
-    getEvents,
-} from "../common/history";
+import { blockToDateState, getBlockTime } from "../common/history";
 import Skeleton from "react-loading-skeleton";
-import { shortenAddress } from "../common/utils";
 import { useRecoilState } from "recoil";
 
 import TimeAgo from "javascript-time-ago";
@@ -42,8 +35,6 @@ export default function NFTHistory({ history, hideId }) {
         }
     }, [history]);
 
-    // console.log(history);
-
     // parseHistory returns undefined for "not scanned yet" and [] for
     // "scanned, nothing there". Rendering both as a skeleton told a reader
     // with no activity that the page was still loading, forever.
@@ -55,7 +46,7 @@ export default function NFTHistory({ history, hideId }) {
         <div>
             {[...history].reverse().map((event, index) => {
                 return (
-                    <div className="mb-4" id={index} key={index}>
+                    <div className="mb-4" key={index}>
                         {hideId ? (
                             <></>
                         ) : (
@@ -79,10 +70,7 @@ export default function NFTHistory({ history, hideId }) {
                                 )}
                             </b>
                         )}
-                        <div
-                            key={index}
-                            className="is-flex is-justify-content-space-between is-align-items-center"
-                        >
+                        <div className="is-flex is-justify-content-space-between is-align-items-center">
                             <b className="is-size-6">
                                 <tt>{event.type.toUpperCase()}</tt>
                             </b>

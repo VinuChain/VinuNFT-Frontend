@@ -2,10 +2,10 @@ import React from "react";
 import { RecoilRoot } from "recoil";
 import Wrapper from "../Wrapper";
 
-const wrapPageElement = ({ element, props }) => {
+const wrapPageElement = ({ element }) => {
     return (
-        <RecoilRoot {...props}>
-            <Wrapper {...props}>{element}</Wrapper>
+        <RecoilRoot>
+            <Wrapper>{element}</Wrapper>
         </RecoilRoot>
     );
 };

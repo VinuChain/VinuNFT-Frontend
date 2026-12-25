@@ -73,13 +73,10 @@ async function getTokenContent(nftType, tokenData) {
 
         const response = await maybeFetchIpfs(parsedTextURI);
         const parsedText = await response.text();
-        //console.log("content: " + parsedTextURI)
 
         return { exists: true, tokenType, content: parsedText };
     } else if (nftType === "image") {
         if (!tokenData?.image) return { exists: false };
-
-        // console.log("Token data URI: ", tokenData.image);
 
         const response = await maybeFetchIpfs(tokenData.image, {
             // Only enough to tell a gateway's error page from the file, so the
@@ -97,11 +94,8 @@ async function getTokenContent(nftType, tokenData) {
                 }
             },
         });
-        // console.log("Token data response:", response);
         const blob = await response.blob();
-        // console.log("Blob:", blob);
         const url = URL.createObjectURL(blob);
-        // console.log("Final URL:", url);
 
         return { exists: true, tokenType: "image", content: url };
     } else {

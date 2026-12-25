@@ -1,6 +1,6 @@
 import React from "react";
 import { useEffect, useState } from "react";
-import { atom, useRecoilState } from "recoil";
+import { useRecoilState, useSetRecoilState } from "recoil";
 import {
     defaultReadProvider,
     useReadProvider,
@@ -21,7 +21,6 @@ import "bulma-extensions/dist/css/bulma-extensions.min.css";
 import "../../styles/globals.css";
 import Listings from "../../components/Listings";
 import TransferButton from "../../components/TransferButton";
-import { useEns } from "../../common/ens";
 import TypeTag from "../../components/TypeTag";
 import BurnButton from "../../components/BurnButton";
 import Decimal from "decimal.js";
@@ -63,7 +62,6 @@ import {
 } from "../../common/contentPolicy";
 import ContentNotice from "../../components/ContentNotice";
 import NFTHeroImage from "../../components/NFTHeroImage";
-import { queryFilterChunked } from "../../common/eventScan";
 
 // Fixed, non-derived copy. A media or metadata failure must never echo the
 // token's own strings back into the page, and the viewer needs to be able to
@@ -83,24 +81,6 @@ const activateOnKey = (event, activate) => {
         event.preventDefault();
         activate();
     }
-};
-
-const burnedIdsState = atom({
-    key: "burnedIds",
-    default: [],
-});
-
-const styles = {
-    arrowContainer: {
-        display: "flex",
-        justifyContent: "flex-end",
-        marginTop: "1em",
-        height: "2em",
-    },
-    arrow: {
-        fontSize: "2em",
-        marginRight: "0.75em",
-    },
 };
 
 export default function NFTPage(props) {
@@ -138,19 +118,7 @@ function NFTDetail({ location }) {
     const nftAddress = config.contractAddresses.v1[macroNftType];
     const nftABI = v1[macroNftType];
 
-    const marketplaceContract = new ethers.Contract(
-        marketplaceAddress,
-        marketplaceABI,
-        readProvider
-    );
-
-    const [updateTracker, setUpdateTracker] = useState([0, null]);
-
-    const { lookupEns } = useEns();
-
-    const [burnedIds, setBurnedIds] = useRecoilState(burnedIdsState);
-    const [prevValidId, setPrevValidId] = useState(null);
-    const [nextValidId, setNextValidId] = useState(null);
+    const [updateTracker, setUpdateTracker] = useState(0);
 
     // === NFT Info ===
 
@@ -185,7 +153,6 @@ function NFTDetail({ location }) {
     );
     const [royaltyInfo, setRoyaltyInfo] = useState(null);
     const [totalSupply, setTotalSupply] = useState(null);
-    const [lastNFTId, setLastNFTId] = useState(null);
     const [exists, setExists] = useState(true);
     const [listings, setListings] = useState(null);
 
@@ -197,13 +164,12 @@ function NFTDetail({ location }) {
     const setHistory = () => setIsOwners(false);
     const [events, setEvents] = useState(null);
 
-    const [tokenAllowances, setTokenAllowances] =
-        useRecoilState(tokenAllowancesState);
+    const setTokenAllowances = useSetRecoilState(tokenAllowancesState);
 
     const [, setStandardError] = useRecoilState(standardErrorState);
 
     const queryBalances = async (author) => {
-        if (!readProvider || !id || !author) {
+        if (!id || !author) {
             return;
         }
         const marketplaceContract = new ethers.Contract(
@@ -227,117 +193,11 @@ function NFTDetail({ location }) {
             firstNftBlock,
             firstMarketplaceBlock
         );
-        // console.log("Find events", events, id, author);
         setEvents(events);
     };
 
-    const queryPrevValidId = async () => {
-        if (!id) {
-            return;
-        }
-
-        let prevId = id - 1;
-        let isValid = false;
-        while (prevId >= 1 && !isValid) {
-            if (burnedIds.includes(prevId)) {
-                prevId--;
-            } else {
-                try {
-                    const nftContract = new ethers.Contract(
-                        nftAddress,
-                        nftABI,
-                        readProvider
-                    );
-                    isValid = await nftContract.exists(prevId);
-                } catch (e) {
-                    console.log(e);
-                    setStandardError(formatError(e));
-                    break;
-                }
-
-                if (isValid) {
-                    break;
-                } else {
-                    setBurnedIds((burnedIds) => [...burnedIds, prevId]);
-                    prevId--;
-                }
-            }
-        }
-
-        if (isValid) {
-            return prevId;
-        } else {
-            return null;
-        }
-    };
-
-    const queryLastNFTId = async () => {
-        if (!readProvider || !nftAddress) return;
-        const nftContract = new ethers.Contract(
-            nftAddress,
-            nftABI,
-            readProvider
-        );
-        try {
-            const newLastNFTId = await nftContract.lastTokenId();
-            setLastNFTId(newLastNFTId.toNumber());
-            return newLastNFTId.toNumber();
-        } catch (e) {
-            console.log(e);
-            setStandardError(formatError(e));
-        }
-    };
-
-    const queryNextValidId = async () => {
-        if (!id || !readProvider) return;
-
-        let nextId = id + 1;
-        let isValid = false;
-        let actualLastNFTId = lastNFTId;
-
-        if (actualLastNFTId === null) {
-            actualLastNFTId = await queryLastNFTId();
-        }
-
-        while (nextId <= actualLastNFTId && !isValid) {
-            if (nextId == actualLastNFTId) {
-                // console.log("Querying...");
-                await queryLastNFTId();
-            }
-            if (burnedIds.includes(nextId)) {
-                nextId++;
-            } else {
-                const nftContract = new ethers.Contract(
-                    nftAddress,
-                    nftABI,
-                    readProvider
-                );
-                try {
-                    isValid = await nftContract.exists(nextId);
-                } catch (e) {
-                    console.log(e);
-                    setStandardError(formatError(e));
-                    break;
-                }
-
-                if (isValid) {
-                    break;
-                } else {
-                    setBurnedIds((burnedIds) => [...burnedIds, nextId]);
-                    nextId++;
-                }
-            }
-        }
-
-        if (isValid) {
-            return nextId;
-        } else {
-            return null;
-        }
-    };
-
     const queryTokenURI = async () => {
-        if (!id || !readProvider) return;
+        if (!id) return;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -358,7 +218,7 @@ function NFTDetail({ location }) {
     };
 
     const queryTokenAuthor = async () => {
-        if (!id || !readProvider) return;
+        if (!id) return;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -465,7 +325,7 @@ function NFTDetail({ location }) {
     };
 
     const queryRoyaltyInfo = async () => {
-        if (!id || !readProvider) return;
+        if (!id) return;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -474,20 +334,18 @@ function NFTDetail({ location }) {
         );
         try {
             let [recipient, amount] = await nftContract.royaltyInfo(id, 10000);
-            // console.log("Royalty info:", recipient, amount);
             amount = new Decimal(amount.toString());
             setRoyaltyInfo({
                 recipient,
                 amount: amount.div(100).toNumber(),
             });
         } catch (e) {
-            // console.log(e);
             setStandardError(formatError(e));
         }
     };
 
     const queryTotalSupply = async () => {
-        if (!id || !readProvider) return;
+        if (!id) return;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -526,7 +384,7 @@ function NFTDetail({ location }) {
     }, [id]);
 
     useEffect(() => {
-        async function resetInfo() {
+        function resetInfo() {
             setExists(true);
             setTokenData(null);
             setMetadataSource(null);
@@ -537,8 +395,6 @@ function NFTDetail({ location }) {
             setTokenAuthor(null);
             setRoyaltyInfo(null);
             setTotalSupply(null);
-            setPrevValidId(null);
-            setNextValidId(null);
             setListings(null);
             setListingSellerBalances({});
             setEvents(null);
@@ -552,13 +408,6 @@ function NFTDetail({ location }) {
             queryTokenAuthor().then((author) => queryBalances(author));
             queryRoyaltyInfo();
             queryTotalSupply();
-
-            const [prevId, nextId] = await Promise.all([
-                queryPrevValidId(),
-                queryNextValidId(),
-            ]);
-            setPrevValidId(prevId);
-            setNextValidId(nextId);
         }
         resetInfo();
     }, [id, readProvider, reload]);
@@ -572,13 +421,8 @@ function NFTDetail({ location }) {
         }
     }, [tokenData, contentHidden]);
 
-    /*useEffect(() => queryTokenAuthor(), [id, readProvider])
-    useEffect(() => queryRoyaltyInfo(), [id, readProvider])
-    useEffect(() => queryTotalSupply(), [id, readProvider])
-    useEffect(() => setExists(true), [id, readProvider])*/
     useEffect(() => {
         setRouteKnown(true);
-        queryLastNFTId();
     }, []);
 
     // === Listing info ===
@@ -679,7 +523,7 @@ function NFTDetail({ location }) {
     };
 
     const queryListings = async () => {
-        if (!id || !readProvider) return;
+        if (!id) return;
 
         const contract = new ethers.Contract(
             marketplaceAddress,
@@ -688,11 +532,9 @@ function NFTDetail({ location }) {
         );
 
         try {
-            // console.log("Querying listing count for", nftAddress, id);
             const listingCount = (
                 await contract.listingCount(nftAddress, id)
             ).toNumber();
-            // console.log("Listing count:", listingCount);
 
             const newListings = [];
             const promises = [];
@@ -729,7 +571,7 @@ function NFTDetail({ location }) {
     };
 
     const updateSellerBalance = async (sellerAddress) => {
-        if (!sellerAddress || !readProvider || !id) return;
+        if (!sellerAddress || !id) return;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -757,9 +599,7 @@ function NFTDetail({ location }) {
         const promises = [];
 
         try {
-            // console.log("Querying seller balances...");
             if (activeListings()) {
-                // console.log("Active listings:", activeListings());
                 for (const sellerAddress of [
                     ...new Set(
                         activeListings().map((listing) => listing.seller)
@@ -792,7 +632,7 @@ function NFTDetail({ location }) {
     }, [listings]);
 
     async function queryTokenAllowances() {
-        if (!walletAddress || !readProvider) return;
+        if (!walletAddress) return;
         getTokenAllowances(walletAddress, readProvider).then((allowances) =>
             setTokenAllowances(allowances)
         );
@@ -802,8 +642,8 @@ function NFTDetail({ location }) {
         queryTokenAllowances();
     }, [id, walletAddress, updateTracker]);
 
-    const onUpdate = (updatedNFTId) => {
-        setUpdateTracker(([_, counter]) => [updatedNFTId, counter + 1]);
+    const onUpdate = () => {
+        setUpdateTracker((counter) => counter + 1);
     };
 
     // parseHistory already runs for the History tab; the mint row inside it is
@@ -859,72 +699,64 @@ function NFTDetail({ location }) {
                             className="column is-two-thirds"
                             style={{ overflow: "hidden" }}
                         >
-                            {readProvider ? (
-                                <div>
-                                    {policyStatus ? (
-                                        <ContentNotice status={policyStatus} />
-                                    ) : null}
-                                    {contentHidden ? null : mediaError ? (
-                                        <div className="box nft-media-unavailable">
-                                            <p>{mediaError}</p>
-                                            <button
-                                                className="button is-small mt-2 nft-media-retry"
-                                                onClick={() =>
-                                                    setReload((n) => n + 1)
-                                                }
-                                            >
-                                                Retry
-                                            </button>
-                                        </div>
-                                    ) : routeKnown &&
-                                      macroNftType === "image" ? (
-                                        <NFTHeroImage
-                                            sources={tokenContent}
-                                            alt={imageAltText}
-                                            onUnavailable={() =>
-                                                setMediaError(MEDIA_UNAVAILABLE)
+                            <div>
+                                {policyStatus ? (
+                                    <ContentNotice status={policyStatus} />
+                                ) : null}
+                                {contentHidden ? null : mediaError ? (
+                                    <div className="box nft-media-unavailable">
+                                        <p>{mediaError}</p>
+                                        <button
+                                            className="button is-small mt-2 nft-media-retry"
+                                            onClick={() =>
+                                                setReload((n) => n + 1)
                                             }
-                                        />
-                                    ) : (
-                                        <div className="box">
-                                            {tokenType &&
-                                            (tokenContent ||
-                                                tokenContent == "") ? (
-                                                tokenType == "text/html" ? (
-                                                    <HTMLViewer
-                                                        source={tokenContent}
-                                                    />
-                                                ) : tokenType ==
-                                                  "text/markdown" ? (
-                                                    <MarkdownViewer
-                                                        source={tokenContent}
-                                                    />
-                                                ) : (
-                                                    <pre className="nft-plain">
-                                                        {tokenContent}
-                                                    </pre>
-                                                )
+                                        >
+                                            Retry
+                                        </button>
+                                    </div>
+                                ) : routeKnown && macroNftType === "image" ? (
+                                    <NFTHeroImage
+                                        sources={tokenContent}
+                                        alt={imageAltText}
+                                        onUnavailable={() =>
+                                            setMediaError(MEDIA_UNAVAILABLE)
+                                        }
+                                    />
+                                ) : (
+                                    <div className="box">
+                                        {tokenType &&
+                                        (tokenContent || tokenContent == "") ? (
+                                            tokenType == "text/html" ? (
+                                                <HTMLViewer
+                                                    source={tokenContent}
+                                                />
+                                            ) : tokenType == "text/markdown" ? (
+                                                <MarkdownViewer
+                                                    source={tokenContent}
+                                                />
                                             ) : (
-                                                <Skeleton count="12" />
-                                            )}
-                                        </div>
-                                    )}
-                                    {/* Restrictions the visitor cannot see are
+                                                <pre className="nft-plain">
+                                                    {tokenContent}
+                                                </pre>
+                                            )
+                                        ) : (
+                                            <Skeleton count="12" />
+                                        )}
+                                    </div>
+                                )}
+                                {/* Restrictions the visitor cannot see are
                                         restrictions they cannot rely on: an
                                         in-content link that quietly does
                                         nothing reads as a broken page. */}
-                                    <p className="is-size-7 nft-muted mt-2 nft-content-disclosure">
-                                        This content was uploaded by its creator
-                                        and is not reviewed or endorsed by
-                                        VinuNFT. It renders in a sandboxed frame
-                                        with scripts disabled, and links inside
-                                        it are disabled: nothing here can
-                                        navigate you anywhere.
-                                    </p>
-                                </div>
-                            ) : (
-                                <p>Connect a wallet to view this NFT</p>
-                            )}
+                                <p className="is-size-7 nft-muted mt-2 nft-content-disclosure">
+                                    This content was uploaded by its creator and
+                                    is not reviewed or endorsed by VinuNFT. It
+                                    renders in a sandboxed frame with scripts
+                                    disabled, and links inside it are disabled:
+                                    nothing here can navigate you anywhere.
+                                </p>
+                            </div>
                         </div>
                         <div className="column">
                             <h1 className="title">
@@ -1132,7 +964,6 @@ function NFTDetail({ location }) {
                             ) : null}
                             <Listings
                                 nftType={macroNftType}
-                                readProvider={readProvider}
                                 walletProvider={walletProvider}
                                 id={id}
                                 walletAddress={walletAddress}
@@ -1143,7 +974,7 @@ function NFTDetail({ location }) {
                             />
 
                             <hr />
-                            {readProvider && walletProvider ? (
+                            {walletProvider ? (
                                 <div>
                                     {userBalance() !== null ? (
                                         userBalance() != 0 ? (
@@ -1191,87 +1022,81 @@ function NFTDetail({ location }) {
                             ) : (
                                 <></>
                             )}
-                            {readProvider ? (
-                                <>
-                                    <div className="tabs is-centered is-fullwidth">
-                                        {/* The anchors carry no href, so they
-                                            were unreachable by Tab and deaf to
-                                            Enter: the two tabs were the only
-                                            pointer-only controls on the page.
-                                            Kept as anchors so Bulma's own
-                                            `.tabs li a` geometry still applies. */}
-                                        <ul role="tablist">
-                                            <li
-                                                className={
-                                                    isOwners
-                                                        ? "is-active has-text-weight-semibold"
-                                                        : ""
+                            <>
+                                <div className="tabs is-centered is-fullwidth">
+                                    {/* The anchors carry no href, so they
+                                        were unreachable by Tab and deaf to
+                                        Enter: the two tabs were the only
+                                        pointer-only controls on the page.
+                                        Kept as anchors so Bulma's own
+                                        `.tabs li a` geometry still applies. */}
+                                    <ul role="tablist">
+                                        <li
+                                            className={
+                                                isOwners
+                                                    ? "is-active has-text-weight-semibold"
+                                                    : ""
+                                            }
+                                        >
+                                            <a
+                                                role="tab"
+                                                tabIndex={0}
+                                                aria-selected={isOwners}
+                                                onClick={setOwners}
+                                                onKeyDown={(event) =>
+                                                    activateOnKey(
+                                                        event,
+                                                        setOwners
+                                                    )
                                                 }
                                             >
-                                                <a
-                                                    role="tab"
-                                                    tabIndex={0}
-                                                    aria-selected={isOwners}
-                                                    onClick={setOwners}
-                                                    onKeyDown={(event) =>
-                                                        activateOnKey(
-                                                            event,
-                                                            setOwners
-                                                        )
-                                                    }
-                                                >
-                                                    Owners
-                                                </a>
-                                            </li>
-                                            <li
-                                                className={
-                                                    isOwners
-                                                        ? ""
-                                                        : "is-active has-text-weight-semibold"
+                                                Owners
+                                            </a>
+                                        </li>
+                                        <li
+                                            className={
+                                                isOwners
+                                                    ? ""
+                                                    : "is-active has-text-weight-semibold"
+                                            }
+                                        >
+                                            <a
+                                                role="tab"
+                                                tabIndex={0}
+                                                aria-selected={!isOwners}
+                                                onClick={setHistory}
+                                                onKeyDown={(event) =>
+                                                    activateOnKey(
+                                                        event,
+                                                        setHistory
+                                                    )
                                                 }
                                             >
-                                                <a
-                                                    role="tab"
-                                                    tabIndex={0}
-                                                    aria-selected={!isOwners}
-                                                    onClick={setHistory}
-                                                    onKeyDown={(event) =>
-                                                        activateOnKey(
-                                                            event,
-                                                            setHistory
-                                                        )
-                                                    }
-                                                >
-                                                    History
-                                                </a>
-                                            </li>
-                                        </ul>
-                                    </div>
-                                    <div>
-                                        {isOwners ? (
-                                            <NFTOwners
-                                                balances={computeBalances(
-                                                    events
-                                                )}
+                                                History
+                                            </a>
+                                        </li>
+                                    </ul>
+                                </div>
+                                <div>
+                                    {isOwners ? (
+                                        <NFTOwners
+                                            balances={computeBalances(events)}
+                                        />
+                                    ) : (
+                                        <div
+                                            style={{
+                                                maxHeight: "25em",
+                                                overflowY: "auto",
+                                            }}
+                                        >
+                                            <NFTHistory
+                                                history={historyRows}
+                                                hideId
                                             />
-                                        ) : (
-                                            <div
-                                                style={{
-                                                    maxHeight: "25em",
-                                                    overflowY: "auto",
-                                                }}
-                                            >
-                                                <NFTHistory
-                                                    history={historyRows}
-                                                    hideId
-                                                />
-                                            </div>
-                                        )}
-                                    </div>
-                                </>
-                            ) : (
-                                <></>
-                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            </>
                         </div>
                     </div>
                 </div>

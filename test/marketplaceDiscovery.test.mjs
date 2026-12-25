@@ -65,28 +65,6 @@ test("rowMatchesFilters: fulfillableOnly — null sellerBalance passes (unknown)
     assert.equal(rowMatchesFilters(row, { fulfillableOnly: true }), true);
 });
 
-test("rowMatchesFilters: seller match (checksummed)", () => {
-    assert.equal(
-        rowMatchesFilters(baseRow, {
-            seller: "0x1234567890123456789012345678901234567890",
-        }),
-        true
-    );
-});
-
-test("rowMatchesFilters: seller mismatch", () => {
-    assert.equal(
-        rowMatchesFilters(baseRow, {
-            seller: "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF",
-        }),
-        false
-    );
-});
-
-test("rowMatchesFilters: invalid seller address in filter returns false", () => {
-    assert.equal(rowMatchesFilters(baseRow, { seller: "not-an-address" }), false);
-});
-
 // ---------------------------------------------------------------------------
 // compareListingRows
 // ---------------------------------------------------------------------------

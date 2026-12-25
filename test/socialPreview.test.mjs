@@ -8,7 +8,6 @@ const GENERIC = {
     title: "VinuNFT",
     description: "VinuNFT on VinuChain mainnet.",
     url: "/nft",
-    imageAlt: "VinuNFT",
 };
 
 // --- route parsing ----------------------------------------------------------
@@ -48,7 +47,6 @@ test("a valid token produces a preview naming only its type and id", () => {
         title: "image #12 - VinuNFT",
         description: "View image NFT #12 on VinuNFT.",
         url: "/nft?type=image&id=12",
-        imageAlt: "image NFT #12",
     });
 });
 

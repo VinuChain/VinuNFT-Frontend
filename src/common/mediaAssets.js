@@ -1,11 +1,3 @@
-const mediaGroups = [
-    {
-        id: "vinunft",
-        label: "VinuNFT Brand",
-        blurb: "Official VinuNFT marks for marketplace pages, partner listings, and social posts.",
-    },
-];
-
 const mediaAssets = [
     {
         id: "vinunft-logo-png",
@@ -15,7 +7,6 @@ const mediaAssets = [
         format: "PNG",
         dimensions: "1430x1613",
         href: "/vinunft.png",
-        group: "vinunft",
         preview: "transparent",
     },
     {
@@ -26,7 +17,6 @@ const mediaAssets = [
         format: "SVG",
         dimensions: "384x492",
         href: "/vinunft.svg",
-        group: "vinunft",
         preview: "transparent",
     },
     {
@@ -38,7 +28,6 @@ const mediaAssets = [
         dimensions: "256x256",
         href: "/favicon.ico",
         previewSrc: "/vinunft.png",
-        group: "vinunft",
         preview: "light",
     },
 ];
@@ -47,4 +36,4 @@ function fileNameFromHref(href) {
     return href.replace(/^.*\//, "");
 }
 
-export { fileNameFromHref, mediaAssets, mediaGroups };
+export { fileNameFromHref, mediaAssets };

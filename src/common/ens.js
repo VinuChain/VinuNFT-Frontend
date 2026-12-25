@@ -33,8 +33,6 @@ const useEns = () => {
         setQueries((currentQueries) =>
             currentQueries.filter((query) => query !== address)
         );
-
-        return ensAddress;
     };
 
     const addressShouldBeUpdated = (address) => {
@@ -43,13 +41,6 @@ const useEns = () => {
                 new Date(ensInfo[address].expiration) < new Date()) &&
             !queries.includes(address)
         );
-    };
-
-    const invalidateEns = (address) => {
-        setEnsInfo((currentEnsInfo) => ({
-            ...currentEnsInfo,
-            [address]: null,
-        }));
     };
 
     const lookupEns = (address) => {
@@ -65,26 +56,7 @@ const useEns = () => {
         return ensInfo[address]?.value;
     };
 
-    const lookupEnsAsync = async (address, forceUpdate) => {
-        if (!address) return address;
-
-        if (forceUpdate) {
-            invalidateEns(address);
-        }
-
-        // Note: we still need to check forceUpdate because React doesn't update state until the next render
-        const update = addressShouldBeUpdated(address) || forceUpdate;
-        let ensAddress = undefined;
-        if (update) {
-            ensAddress = await updateEns(address);
-        } else {
-            ensAddress = ensInfo[address]?.value;
-        }
-
-        return ensAddress;
-    };
-
-    return { lookupEns, lookupEnsAsync, invalidateEns };
+    return { lookupEns };
 };
 
 export { useEns };

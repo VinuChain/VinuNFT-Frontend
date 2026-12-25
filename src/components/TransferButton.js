@@ -4,7 +4,7 @@ import { useWalletProvider, ensProvider } from "../common/provider";
 
 import TransferModal from "./TransferModal";
 import { useTransactionHelper } from "../common/transaction_status";
-import { useRecoilState } from "recoil";
+import { useSetRecoilState } from "recoil";
 import { standardErrorState } from "../common/error";
 import config from "../config";
 import { v1 } from "../common/abi";
@@ -20,13 +20,13 @@ export default function TransferButton({
 }) {
     const nftAddress = config.contractAddresses.v1[nftType];
     const nftABI = v1[nftType];
-    const [walletProvider, setWalletProvider] = useWalletProvider();
+    const [walletProvider] = useWalletProvider();
 
     const handleTransaction = useTransactionHelper();
 
     const [transferModalOpen, setTransferModalOpen] = useState(false);
 
-    const [_, setStandardError] = useRecoilState(standardErrorState);
+    const setStandardError = useSetRecoilState(standardErrorState);
 
     const transfer = async (to, amount) => {
         if (to === null) {
@@ -57,7 +57,6 @@ export default function TransferButton({
             } catch {
                 // A lookup that fails on the network and a name that does not
                 // exist mean the same thing here: the gift has nowhere to go.
-                resolved = null;
             }
 
             if (!resolved) {

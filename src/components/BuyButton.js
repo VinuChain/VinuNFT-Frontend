@@ -1,13 +1,12 @@
-import React from "react";
-import { useState } from "react";
+import React, { useState } from "react";
 import config from "../config";
 import { ethers } from "ethers";
 import { v1 } from "../common/abi";
-import { useRecoilState } from "recoil";
+import { useSetRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
 import { tokenAddressToId } from "../common/user";
 
-import { useReadProvider, useWalletProvider } from "../common/provider";
+import { useWalletProvider } from "../common/provider";
 
 import BuyModal from "./BuyModal";
 import { useTransactionHelper } from "../common/transaction_status";
@@ -29,9 +28,8 @@ export default function BuyButton({
     const marketplaceAddress = config.contractAddresses.v1.marketplace;
     const marketplaceABI = v1.marketplace;
 
-    const [readProvider, setReadProvider] = useReadProvider();
-    const [walletProvider, setWalletProvider] = useWalletProvider();
-    const [_, setStandardError] = useRecoilState(standardErrorState);
+    const [walletProvider] = useWalletProvider();
+    const setStandardError = useSetRecoilState(standardErrorState);
 
     const handleTransaction = useTransactionHelper();
 
@@ -61,10 +59,7 @@ export default function BuyButton({
         );
         const contractWithSigner = contract.connect(walletProvider.getSigner());
 
-        // Convert to wei
-        // console.log("Original price:", price);
         const parsedPrice = parseTokenAmount(price, paymentToken);
-        // console.log("Converted:", price.toString());
 
         // Re-read the listing the buyer is actually about to pay for. The
         // price, quantity and the seller's approval on screen are a snapshot

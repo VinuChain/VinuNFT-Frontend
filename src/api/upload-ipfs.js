@@ -115,7 +115,7 @@ function fileContentTypeForAudit(payload) {
     return "other";
 }
 
-function uploadAuditContext(req, payload) {
+function uploadAuditContext(payload) {
     const auth = payload?.auth || {};
     const context = {
         event: UPLOAD_AUDIT_EVENT,
@@ -142,9 +142,9 @@ function uploadAuditReason(error) {
         : "upload_rejected";
 }
 
-function recordUploadAudit(req, payload, event) {
+function recordUploadAudit(payload, event) {
     const auditEvent = {
-        ...uploadAuditContext(req, payload),
+        ...uploadAuditContext(payload),
         ...event,
         recordedAt: new Date().toISOString(),
     };
@@ -409,7 +409,7 @@ export default async function handler(req, res) {
 
         const text = await response.text();
         if (!response.ok) {
-            recordUploadAudit(req, payload, {
+            recordUploadAudit(payload, {
                 outcome: "pinata_rejected",
                 reason: "pinata_non_ok",
                 statusCode: response.status,
@@ -419,7 +419,7 @@ export default async function handler(req, res) {
             return res.send(text);
         }
 
-        recordUploadAudit(req, payload, {
+        recordUploadAudit(payload, {
             outcome: "success",
             reason: "pinata_ok",
             statusCode: 200,
@@ -429,7 +429,7 @@ export default async function handler(req, res) {
         res.setHeader("Content-Type", "application/json");
         res.send(text);
     } catch (error) {
-        recordUploadAudit(req, payload, {
+        recordUploadAudit(payload, {
             outcome: "rejected",
             reason: uploadAuditReason(error),
             statusCode: 400,

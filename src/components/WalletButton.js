@@ -9,7 +9,7 @@ import {
 } from "../common/provider";
 import config from "../config";
 import ethProvider from "eth-provider";
-import { atom, useRecoilState } from "recoil";
+import { useRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
 import { safePalProviderOptions } from "../common/safepal";
 import { replaceWalletSubscription } from "../common/walletSubscription";
@@ -19,16 +19,10 @@ import {
     requestAccountPicker,
 } from "../common/accountPicker";
 
-const chainIdState = atom({
-    key: "chainId",
-    default: null,
-});
-
 export default function WalletButton() {
     const [, setReadProvider] = useReadProvider();
     const [walletProvider, setWalletProvider] = useWalletProvider();
     const [, setStandardError] = useRecoilState(standardErrorState);
-    const [, setChainId] = useRecoilState(chainIdState);
 
     const providerOptions = {
         frame: {
@@ -38,7 +32,7 @@ export default function WalletButton() {
 
     /**
      * Read through the wallet only while it is on VinuChain; otherwise keep the
-     * configured RPC and return the chain it is actually on.
+     * configured RPC.
      *
      * Web3Modal connects a wallet on whatever chain it happens to be, and the
      * read path is a whole-history fold cached per contract address and block
@@ -62,7 +56,6 @@ export default function WalletButton() {
         } else {
             restoreDefaultReadProvider();
         }
-        setChainId(network?.chainId);
     };
 
     const connectWallet = async () => {
@@ -110,20 +103,6 @@ export default function WalletButton() {
 
         setStandardError(null);
 
-        // Remove any pre-existing event handlers
-        // Only EventEmitter-backed providers expose _events. A wallet connected
-        // through its own namespace (SafePal) need not, and an unguarded
-        // delete there throws and aborts the connection it just approved.
-        if (wallet._events) {
-            delete wallet._events.accountsChanged;
-            delete wallet._events.chainChanged;
-            delete wallet._events.disconnect;
-            delete wallet._events.network;
-
-            // The only remaining one is the default connect eventHandler
-            wallet._eventsCount = 1;
-        }
-
         const handleDisconnect = () => {
             setWalletProvider(null);
             restoreDefaultReadProvider();
@@ -165,7 +144,7 @@ export default function WalletButton() {
 
         // A chain change passes a chain id, not accounts, so it gets its own
         // handler: it used to share the account one and disconnect whenever
-        // selectedAddress was missing. The chain id is refreshed too, so the
+        // selectedAddress was missing. The provider is rebuilt, so the
         // wrong-network alert follows the wallet.
         const handleChainChanged = async () => {
             // A chain change does not bring back a session that has ended,
@@ -178,24 +157,12 @@ export default function WalletButton() {
             await readThrough(regeneratedProvider);
         };
 
-        // ethers.js recommends refreshing the page when a user changes network
-        const handleNetwork = (newNetwork, oldNetwork) => {
-            // When a Provider makes its initial connection, it emits a "network"
-            // event with a null oldNetwork along with the newNetwork. So, if the
-            // oldNetwork exists, it represents a changing network
-            if (oldNetwork) {
-                window.location.reload();
-            }
-        };
-
         // Detaches the previous connection's handlers through the public
-        // listener API first — the _events wipe above cannot reach a provider
-        // that has no _events. See common/walletSubscription.js.
+        // listener API first. See common/walletSubscription.js.
         replaceWalletSubscription(wallet, [
             ["disconnect", handleDisconnect],
             ["accountsChanged", handleAccountsChanged],
             ["chainChanged", handleChainChanged],
-            ["network", handleNetwork],
         ]);
 
         // Web3Modal hands back the same wallet without asking it anything the

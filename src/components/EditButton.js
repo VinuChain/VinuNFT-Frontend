@@ -1,5 +1,4 @@
-import React from "react";
-import { useState } from "react";
+import React, { useState } from "react";
 import config from "../config";
 import { ethers } from "ethers";
 import { v1 } from "../common/abi";
@@ -10,7 +9,7 @@ import EditModal from "./EditModal";
 
 import { useTransactionHelper } from "../common/transaction_status";
 
-import { useRecoilState } from "recoil";
+import { useSetRecoilState } from "recoil";
 import { standardErrorState } from "../common/error";
 import { formatTokenAmount, parseTokenAmount } from "../common/utils";
 import { tokenAddressToId } from "../common/user";
@@ -30,12 +29,12 @@ export default function EditButton({
     const marketplaceAddress = config.contractAddresses.v1.marketplace;
     const marketplaceABI = v1.marketplace;
 
-    const [walletProvider, setWalletProvider] = useWalletProvider();
+    const [walletProvider] = useWalletProvider();
 
     const handleTransaction = useTransactionHelper();
 
     const [editModalOpen, setEditModalOpen] = useState(false);
-    const [_, setStandardError] = useRecoilState(standardErrorState);
+    const setStandardError = useSetRecoilState(standardErrorState);
 
     const edit = async (newAmount, newPrice) => {
         if (newAmount === null && newPrice === null) {

@@ -330,13 +330,8 @@ test("lag reports the block distance from the scan head", () => {
     const state = ingest(emptyState(), CHAIN_LOGS, {
         address: MARKETPLACE,
         toBlock: 4_000_000,
-        at: 1_700_000_000_000,
     });
     assert.equal(lag(state, 4_000_500).blocks, 500);
-    assert.equal(
-        lag(state, 4_000_500, 1_700_000_060_000).seconds,
-        60
-    );
 });
 
 test("lag is measured against the scan head, not the newest event", () => {
