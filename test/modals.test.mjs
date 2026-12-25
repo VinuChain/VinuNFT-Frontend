@@ -438,9 +438,42 @@ test(
 
             await toast.getByLabel("Dismiss notification").click();
             await toast.waitFor({ state: "detached" });
-            assert.ok(
-                await activeCard(page).isVisible(),
-                "using the toast must leave the dialog open"
+            assert.equal(
+                await focusedControl(page),
+                "card",
+                "using the toast must leave the dialog open and focused"
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a second dialog opened from behind the first one can be used",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openRoute({
+            route: "/nft/?type=text&id=1",
+            answers: ownerAnswers,
+        });
+        try {
+            const gift = page.locator("button", { hasText: /^Gift$/ }).first();
+            await openModal(page, /^List$/);
+            // The backdrop stops a mouse here, but not a screen reader's click.
+            await gift.evaluate((node) => node.click());
+
+            const recipient = page.locator('.modal input[name="to"]');
+            await recipient.focus();
+            const focusedName = () =>
+                page.evaluate(() => document.activeElement.name);
+            assert.equal(await focusedName(), "to");
+            await page.keyboard.press("Shift+Tab");
+            await page.keyboard.press("Tab");
+            assert.equal(
+                await focusedName(),
+                "to",
+                "the first dialog must not move focus in the second"
             );
         } finally {
             await context.close();

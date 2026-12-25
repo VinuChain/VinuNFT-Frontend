@@ -28,6 +28,12 @@ export default function useModalFocus(onDismiss) {
         const card = cardRef.current;
         const opener = document.activeElement;
         const focusable = () => [...card.querySelectorAll(FOCUSABLE)];
+        // A screen reader can open a second dialog from behind this one. Each
+        // must leave the other's focus alone, or they pull it back and forth.
+        const inOtherDialog = (node) =>
+            [...document.querySelectorAll('[aria-modal="true"]')].some(
+                (dialog) => dialog !== card && dialog.contains(node)
+            );
         (focusable()[0] ?? card).focus();
 
         const onKeyDown = (event) => {
@@ -36,7 +42,9 @@ export default function useModalFocus(onDismiss) {
                 dismissRef.current();
                 return;
             }
-            if (event.key !== "Tab") return;
+            if (event.key !== "Tab" || inOtherDialog(document.activeElement)) {
+                return;
+            }
 
             const nodes = focusable();
             if (nodes.length === 0) {
@@ -72,7 +80,9 @@ export default function useModalFocus(onDismiss) {
         // Safari skips buttons and links on Tab by default, so focus can leave
         // without passing the first or last control.
         const onFocusIn = (event) => {
-            if (!card.contains(event.target)) card.focus();
+            if (!card.contains(event.target) && !inOtherDialog(event.target)) {
+                card.focus();
+            }
         };
 
         document.addEventListener("keydown", onKeyDown, true);
