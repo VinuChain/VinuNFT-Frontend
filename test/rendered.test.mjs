@@ -1504,3 +1504,332 @@ test(
         }
     }
 );
+
+// --- the page-level error ----------------------------------------------------
+
+const ERROR_BANNER = ".message.is-danger";
+
+/**
+ * Open a page that has finished loading, except for one chain read that the
+ * test fails when it calls `fail`. The message is as long as real ones get.
+ */
+async function openWithFailingRead(path, viewport) {
+    const message = `the node refused this read ${"0x8974168eC4c9".repeat(60)}`;
+    const nftType = new URL(path, origin).searchParams.get("type") ?? "text";
+    const answers = nftPageAnswers({
+        nftType,
+        uri: `data:application/json,${encodeURIComponent(
+            JSON.stringify({ name: "A token", description: "Words" })
+        )}`,
+    });
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    await routeOffline(page, origin, {
+        rpc: { eth_call: (body) => answerCall(answers, body) },
+    });
+    let fail;
+    const held = new Promise((resolve) => (fail = resolve));
+    // Every page with this error reads the newest token id when it opens.
+    const lastTokenId = chainAnswers([
+        { to: "text", fn: "lastTokenId", returns: [1] },
+        { to: "image", fn: "lastTokenId", returns: [1] },
+    ]);
+    await page.route("https://rpc.vinuchain.org/**", async (route) => {
+        const body = JSON.parse(route.request().postData() || "{}");
+        const misses = [];
+        if (body.method === "eth_call") answerCall(lastTokenId, body, misses);
+        if (body.method !== "eth_call" || misses.length > 0) {
+            return route.fallback();
+        }
+        await held;
+        await route
+            .fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: body.id,
+                    error: { code: -32000, message },
+                }),
+            })
+            .catch(() => {});
+    });
+    await page.goto(`${origin}${path}`);
+    await waitForHydration(page);
+    if (path.startsWith("/nft/")) {
+        await page.locator("h1", { hasText: "A token" }).waitFor();
+    }
+    // Everything else on the page has its answer once two looks half a second
+    // apart agree. The network never goes idle: the test holds one read.
+    let last = null;
+    await waitUntil(
+        async () => {
+            const now = await page.evaluate(() => document.body.innerHTML);
+            const same = now === last;
+            last = now;
+            if (!same) await page.waitForTimeout(500);
+            return same;
+        },
+        { label: `${path} to finish loading` }
+    );
+    return { page, context, fail, banner: page.locator(ERROR_BANNER) };
+}
+
+for (const [label, viewport] of [
+    ["a phone", PHONE],
+    ["a desktop", { width: 1280, height: 800 }],
+]) {
+    for (const [path, content] of [
+        ["/", "h1"],
+        ["/vault/", "h1"],
+        ["/nft/?type=text&id=1", ".columns"],
+        ["/nft/?type=image&id=1", ".columns"],
+    ]) {
+        test(
+            `an error on ${path} moves nothing and can be read on ${label}`,
+            { skip: !hasBuild },
+            async () => {
+                const { page, context, fail, banner } =
+                    await openWithFailingRead(path, viewport);
+                const places = () =>
+                    page.evaluate(
+                        (selector) =>
+                            [selector, "footer"].map((s) => {
+                                const { top, left, width } = document
+                                    .querySelector(s)
+                                    .getBoundingClientRect();
+                                return [s, top + scrollY, left, width];
+                            }),
+                        content
+                    );
+                try {
+                    assert.equal(await banner.count(), 0);
+                    const settled = await places();
+
+                    fail();
+                    await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                    assert.deepEqual(await places(), settled, "it opened");
+
+                    const seen = await page.evaluate(`(() => {
+                        ${CONTRAST_HELPERS}
+                        const banner = document.querySelector("${ERROR_BANNER}");
+                        const body = banner.querySelector(".message-body");
+                        const close = banner.querySelector(".delete");
+                        const box = (n) => {
+                            const { top, bottom, left, right, width, height } = n.getBoundingClientRect();
+                            return { top, bottom, left, right, width, height };
+                        };
+                        const contrast = (n) => ratio(parse(getComputedStyle(n).color), backdrop(n));
+                        // The close button is a see-through disc on the header.
+                        const [r, g, b, a = 1] = parse(getComputedStyle(close).backgroundColor);
+                        const under = backdrop(close.parentElement);
+                        const disc = [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
+                        return {
+                            banner: box(banner),
+                            close: box(close),
+                            title: contrast(banner.querySelector(".message-header p")),
+                            message: contrast(body),
+                            cross: ratio(parse(getComputedStyle(close, "::before").backgroundColor), disc),
+                            scrolls: body.scrollHeight > body.clientHeight,
+                            sideways: document.documentElement.scrollWidth > innerWidth,
+                        };
+                    })()`);
+                    const said = JSON.stringify(seen);
+                    assert.ok(seen.title >= 4.5, said);
+                    assert.ok(seen.message >= 4.5, said);
+                    assert.ok(seen.cross >= 3, said);
+                    assert.ok(
+                        seen.banner.height <= viewport.height * 0.4 + 1,
+                        said
+                    );
+                    assert.ok(seen.banner.left >= 0, said);
+                    assert.ok(seen.banner.right <= viewport.width, said);
+                    assert.equal(seen.sideways, false, said);
+                    assert.ok(
+                        seen.close.width >= 24 && seen.close.height >= 24,
+                        said
+                    );
+
+                    // The end of the message is reachable, and the close
+                    // button stays where it was while it is read.
+                    if (viewport === PHONE) assert.ok(seen.scrolls, said);
+                    await banner
+                        .locator(".message-body")
+                        .evaluate((n) => n.scrollTo(0, n.scrollHeight));
+                    const close = banner.locator(".delete");
+                    assert.equal(
+                        (await close.boundingBox()).y,
+                        seen.close.top,
+                        "the close button scrolled away"
+                    );
+
+                    // The last line of the page can be read above the error.
+                    const last = await page.evaluate(() => {
+                        scrollTo(0, document.documentElement.scrollHeight);
+                        return document
+                            .querySelector(".vinunft-footer__inner")
+                            .getBoundingClientRect().bottom;
+                    });
+                    assert.ok(
+                        last <= seen.banner.top,
+                        `the page ends at ${last}, under ${said}`
+                    );
+                    await page.evaluate(() => scrollTo(0, 0));
+
+                    await close.click();
+                    await banner.waitFor({ state: "detached" });
+                    assert.deepEqual(await places(), settled, "it closed");
+                } finally {
+                    fail();
+                    await context.close();
+                }
+            }
+        );
+    }
+}
+
+// 1119px is just below the width where a toast fits beside the error.
+for (const viewport of [
+    PHONE,
+    { width: 1119, height: 800 },
+    { width: 1280, height: 800 },
+]) {
+    test(
+        `an error on /mint/ moves nothing and leaves dialogs and toasts usable at ${viewport.width}px`,
+        { skip: !hasBuild },
+        async () => {
+            const context = await browser.newContext();
+            const page = await context.newPage();
+            // What lies on top of a node, or null for itself. It looks at the
+            // middle, or at the given share of the way down.
+            const coveredBy = (locator, down = 0.5) =>
+                locator.evaluate((node, down) => {
+                    const { left, top, width, height } =
+                        node.getBoundingClientRect();
+                    const hit = document.elementFromPoint(
+                        left + width / 2,
+                        top + height * down
+                    );
+                    return node.contains(hit)
+                        ? null
+                        : hit?.outerHTML.slice(0, 160) ?? "off screen";
+                }, down);
+            try {
+                await installMockWallet(page, {
+                    reject: ["eth_sendTransaction"],
+                });
+                await routeOffline(page, origin);
+                await page.goto(`${origin}/mint/`);
+                await connectWallet(page);
+                await page.setViewportSize(viewport);
+                await page.locator("select#content").selectOption("text/plain");
+                await page.locator('input[name="title"]').fill("Declined");
+                await page.locator("textarea.textarea").fill("Hello");
+                // The form's own last change, a line above the button.
+                await page.getByText("Estimated network fee").waitFor();
+                const places = () =>
+                    page.evaluate(() =>
+                        ["h1", "footer"].map(
+                            (s) =>
+                                document
+                                    .querySelector(s)
+                                    .getBoundingClientRect().top + scrollY
+                        )
+                    );
+                const settled = await places();
+                // Where the library puts toasts while no error is open.
+                const toastPlace = await page.evaluate(() => {
+                    const probe = document.createElement("div");
+                    probe.className =
+                        "Toastify__toast-container Toastify__toast-container--bottom-right";
+                    document.body.append(probe);
+                    const { bottom } = getComputedStyle(probe);
+                    probe.remove();
+                    return bottom;
+                });
+                const mint = page.locator("button", { hasText: /^Mint$/ });
+                const yes = page.locator(".modal button", { hasText: "Yes" });
+
+                // No description, so minting asks first. The wallet then says
+                // no, which raises the error and a toast together.
+                await mint.click();
+                await yes.click();
+                await page
+                    .locator(ERROR_BANNER)
+                    .waitFor({ timeout: CONDITION_TIMEOUT });
+                await mint.waitFor();
+                assert.deepEqual(await places(), settled, "it opened");
+                const toast = page.locator(".Toastify__toast").first();
+                await waitForTextMatch(toast, /failed/i);
+                const error = page.locator(ERROR_BANNER);
+                const dismissToast = toast.getByRole("button", {
+                    name: "Dismiss notification",
+                });
+                // The toast slides in. Then both are whole and apart.
+                let boxes;
+                await waitUntil(
+                    async () => {
+                        const a = await error.boundingBox();
+                        const b = await toast.boundingBox();
+                        boxes = JSON.stringify({ error: a, toast: b });
+                        const whole = [a, b].every(
+                            (box) =>
+                                box.x >= 0 &&
+                                box.y >= 0 &&
+                                box.x + box.width <= viewport.width &&
+                                box.y + box.height <= viewport.height
+                        );
+                        const apart =
+                            b.y + b.height <= a.y || a.x + a.width <= b.x;
+                        return whole && apart;
+                    },
+                    {
+                        timeout: 10000,
+                        label: "the error and the toast to be apart",
+                    }
+                ).catch((cause) => {
+                    throw new Error(`not whole and apart: ${boxes}`, { cause });
+                });
+                for (const part of [
+                    error.locator(".delete"),
+                    error.locator(".message-body"),
+                    toast,
+                    dismissToast,
+                ]) {
+                    assert.equal(await coveredBy(part), null);
+                }
+
+                await mint.click();
+                await yes.waitFor();
+                assert.match(
+                    // Near its top: the toast may lie on the rest.
+                    await coveredBy(error, 0.05),
+                    /modal-background/,
+                    "the dialog is not on top of the error"
+                );
+                for (const name of ["Yes", "No"]) {
+                    const button = page.locator(".modal button", {
+                        hasText: name,
+                    });
+                    assert.equal(await coveredBy(button), null, name);
+                }
+
+                // Each can be dismissed, and the toast goes back to its place.
+                await page.locator(".modal button", { hasText: "No" }).click();
+                await error.locator(".delete").click();
+                await error.waitFor({ state: "detached" });
+                assert.deepEqual(await places(), settled, "it closed");
+                assert.equal(
+                    await page
+                        .locator(".Toastify__toast-container")
+                        .evaluate((node) => getComputedStyle(node).bottom),
+                    toastPlace
+                );
+                await dismissToast.click();
+                await toast.waitFor({ state: "detached" });
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}

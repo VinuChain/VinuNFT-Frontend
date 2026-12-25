@@ -1179,6 +1179,61 @@ input[type="radio"] {
     background-color: #c8203f;
 }
 
+/* The page-level error (StandardErrorDisplay). It opens at any moment, often
+ * when a chain read is refused, so it lies over the bottom of the window
+ * instead of pushing the page down: above the header (30), under a dialog (40).
+ * `body` makes these outrank Bulma's own rules in any order. */
+body .message.is-danger {
+    bottom: 0.75rem;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-direction: column;
+    left: 0.75rem;
+    margin: 0;
+    max-height: 40vh;
+    max-width: 48rem;
+    position: fixed;
+    right: 0.75rem;
+    z-index: 35;
+}
+
+/* A long message scrolls here, so the close button stays in view. White is
+ * 5.6:1 on this red, where Bulma's own dark red text was 1:1. */
+body .message.is-danger .message-body {
+    color: #fff;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+/* WCAG 2.5.8 again: Bulma fixes this at 20px. */
+body .message.is-danger .delete {
+    height: 24px;
+    max-height: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    min-width: 24px;
+    width: 24px;
+}
+
+/* Room for the end of the page, and for a control reached by keyboard, to
+ * scroll clear of the open error. */
+body:has(.standard-error-body) .vinunft-footer {
+    padding-bottom: calc(40vh + 1.5rem);
+}
+
+html:has(.standard-error-body) {
+    scroll-padding-bottom: calc(40vh + 1.5rem);
+}
+
+/* Transaction toasts use the bottom right corner. Where the two would meet, the
+ * toasts move above the error, but not onto the buttons of an open dialog. */
+@media (max-width: 1120px) {
+    body:has(.standard-error-body):not(:has(.modal.is-active))
+        .Toastify__toast-container {
+        bottom: calc(40vh + 1.5rem);
+    }
+}
+
 /* Replaces Bulma's .has-text-grey (#7a7a7a), which measured 4.29:1 against the
    off-white panels this app uses — under the 4.5:1 AA floor, on the provenance
    and content-disclosure copy a buyer most needs to read. Its own class rather
