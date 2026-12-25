@@ -12,9 +12,13 @@ const {
     readStoredIndex,
     scanInTurn,
     storeIndex,
+    _resetStores,
     SECOND_SILENCE_LIMIT_MS,
     SILENCE_LIMIT_MS,
 } = await import("../src/common/indexCache.js");
+const { _resetIndex, loadIndex } = await import("../src/common/indexLoader.js");
+const { _resetLogCache } = await import("../src/common/eventScan.js");
+const { paceProvider } = await import("../src/common/rpcPacer.js");
 
 const NAME = "vinunft-index";
 const fixture = JSON.parse(
@@ -139,14 +143,27 @@ function fakeLocks() {
         };
         queueMicrotask(() =>
             Promise.resolve()
-                .then(request.run)
+                .then(() => request.run({ name: NAME }))
                 .then(settle(request.resolve), settle(request.reject))
         );
     };
     return {
-        request: (name, { signal, steal = false }, run) =>
+        /** The browser lets go of every lock and request, as Safari may. */
+        dropAll() {
+            const dropped = holder ? [holder, ...queue] : [...queue];
+            holder = null;
+            queue.length = 0;
+            dropped.forEach(({ reject }) => reject(abortError()));
+        },
+        request: (name, options, run) =>
             new Promise((resolve, reject) => {
+                const { signal, steal, ifAvailable } = options;
                 const request = { run, resolve, reject };
+                if (ifAvailable) {
+                    if (holder) resolve(run(null));
+                    else grant(request);
+                    return;
+                }
                 if (steal) {
                     holder?.reject(abortError());
                     grant(request);
@@ -225,6 +242,7 @@ let idb;
 let local;
 
 beforeEach(() => {
+    _resetStores();
     idb = fakeIndexedDb();
     local = fakeLocalStorage();
     define("indexedDB", { value: idb });
@@ -273,6 +291,8 @@ test("an IndexedDB that never answers is given up on after 2 s", async (t) => {
     t.mock.timers.tick(2000);
     await stored;
     assert.equal(local.data.size, 1);
+    // The clock stands still now, so this ends only if nothing waits again.
+    assert.ok(await readStoredIndex(HEAD, true));
 });
 
 test("with every store full or blocked, nothing throws and nothing is found", async () => {
@@ -775,7 +795,7 @@ test("two visible tabs on an RPC that never answers both end in the error", asyn
     assert.ok(jobs[0].scans + jobs[1].scans <= 3);
 });
 
-test("two visible tabs on a slow RPC that refuses most calls both end in data", async (t) => {
+test("two visible tabs on an RPC that takes 12 s a call both end in data", async (t) => {
     mockClock(t);
     // Five answers, 12 s apart: each gap is long enough to be taken over. A tab
     // whose turn comes after a finished scan reads what that one stored.
@@ -802,12 +822,130 @@ test("two visible tabs on a slow RPC that refuses most calls both end in data", 
     );
 });
 
+/**
+ * Our own RPC over the recorded chain. Log ranges come at once, and every other
+ * read takes `ms` and then ends as `read` does.
+ */
+function slowRpc(ms, read) {
+    const slowly = () =>
+        new Promise((resolve) => setTimeout(resolve, ms)).then(read);
+    const provider = {
+        _isProvider: true,
+        scans: 0,
+        formatter: new ethers.providers.Formatter(),
+        getNetwork: async () => ({ chainId: 207, name: "vinu" }),
+        resolveName: async (name) => name,
+        getBlockNumber: async () => HEAD,
+        call: slowly,
+        getTransactionReceipt: slowly,
+        send: async (method, [{ fromBlock, toBlock }]) => {
+            if (Number(fromBlock) === config.firstBlocks.v1.image) {
+                provider.scans += 1;
+            }
+            return Object.values(fixture.logs)
+                .flat()
+                .filter(
+                    ({ blockNumber }) =>
+                        blockNumber >= Number(fromBlock) &&
+                        blockNumber <= Number(toBlock)
+                );
+        },
+    };
+    return paceProvider(provider, (send) => send());
+}
+
+for (const [what, ms, read] of [
+    // One word: a creator, or a fee of 0, or too little for a royalty.
+    ["are slow", 31000, () => `0x${"0".repeat(63)}1`],
+    [
+        "never get an answer",
+        45900,
+        () => {
+            throw new Error("timeout");
+        },
+    ],
+]) {
+    test(`two visible tabs whose creator and sale reads ${what} both end in data`, async (t) => {
+        mockClock(t);
+        _resetIndex();
+        _resetLogCache();
+        const rpc = slowRpc(ms, read);
+        const results = [];
+        for (const tab of [openTab(), openTab()]) {
+            tab.run(() => loadIndex(rpc)).then(
+                ({ state }) => results.push(state),
+                (error) => results.push(error)
+            );
+            // Both share these modules, so forget the load: a new tab has none.
+            _resetIndex();
+        }
+        // All of it takes far longer than the 60 s of silence allowed.
+        await advance(t, 900000);
+        assert.equal(results.length, 2, "neither tab may go on forever");
+        for (const state of results) {
+            assert.equal(state.lastIndexedBlock, HEAD);
+            assert.equal(state.sales.length, 2);
+            assert.ok(state.sales.every(({ settlement }) => !settlement));
+        }
+        assert.ok(rpc.scans <= 2, `${rpc.scans} scans from the first block`);
+        // Nothing is held any more.
+        const next = load(openTab());
+        await settle();
+        assert.equal(next.runs.length, 1);
+        next.runs[0].finish();
+        await settle();
+    });
+}
+
+test("a browser that drops the locks of a suspended page costs no scan and no turn", async (t) => {
+    mockClock(t);
+    const [first, second] = [openTab(), openTab()].map(load);
+    await settle();
+    // Safari does this when a page goes into the back/forward cache.
+    navigator.locks.dropAll();
+    await settle();
+    first.runs[0].answer();
+    assert.equal(first.runs.length, 1, "the scan goes on");
+    assert.equal(second.runs.length, 0, "the other tab is back in the queue");
+    first.runs[0].finish("a");
+    await settle();
+    assert.deepEqual(first.result, { value: "a" });
+    second.runs[0].finish("b");
+    await settle();
+    assert.deepEqual(second.result, { value: "b" });
+});
+
+test("a browser that keeps dropping a request does not loop forever", async (t) => {
+    mockClock(t);
+    let requests = 0;
+    define("navigator", {
+        value: {
+            locks: {
+                request: async () => {
+                    requests += 1;
+                    throw abortError();
+                },
+            },
+        },
+    });
+    const tab = load(openTab());
+    await settle();
+    assert.equal(requests, 4);
+    tab.runs[0].finish("ok");
+    await settle();
+    assert.deepEqual(tab.result, { value: "ok" });
+});
+
 for (const [what, remove] of Object.entries({
     "Web Locks": () => define("navigator", { value: {} }),
     BroadcastChannel: () => define("BroadcastChannel", { value: undefined }),
     storage: () => {
         delete globalThis.localStorage;
         delete globalThis.indexedDB;
+    },
+    "room in storage": () => {
+        idb.fail = "put";
+        local.full = true;
     },
     "a browser that allows locks here": () =>
         define("navigator", {

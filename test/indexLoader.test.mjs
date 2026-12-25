@@ -1184,25 +1184,75 @@ test("an empty creator is asked for again after a reload", async (t) => {
     assert.equal(state.tokens["text:1"].creator, ALICE);
 });
 
+test("our RPC does not share a load that runs through a wallet", async (t) => {
+    const data = withStorage(t);
+    const fake = listedAt(HEAD - 50, 669);
+    const wallet = fakeProvider({ logs: [...ALL_LOGS, fake] });
+    // The wallet is disconnected while its load waits for the head block.
+    let answer;
+    wallet.getBlockNumber = () => new Promise((resolve) => (answer = resolve));
+    const through = loadIndex(wallet);
+    const own = ownRpc();
+    const before = await loadIndex(own);
+    assert.equal(before.state.listings["text:1:669"], undefined);
+    assert.equal(own.counts.getLogs, RANGES);
+
+    // What the wallet still answers does not replace this tab's index.
+    answer(HEAD);
+    assert.ok((await through).state.listings["text:1:669"]);
+    const { state } = await loadIndex(own);
+    assert.equal(state.listings["text:1:669"], undefined);
+    assert.equal(own.counts.getLogs, RANGES + 1);
+    assert.equal(storedBlock(data), HEAD);
+});
+
+test("connecting a wallet during a load shares that load", async (t) => {
+    withStorage(t);
+    const own = loadIndex(ownRpc());
+    const wallet = fakeProvider();
+    assert.equal(await loadIndex(wallet), await own);
+    assert.equal(wallet.counts.getLogs, 0);
+});
+
+test("item history read through a wallet does not make the next load scan from the start", async (t) => {
+    withStorage(t);
+    const own = ownRpc();
+    await loadIndex(own);
+    const { address, firstBlock } = fixture.contracts.text;
+    const wallet = fakeProvider({ head: HEAD + 10 });
+    const text = new ethers.Contract(address, textIface, wallet);
+    await queryFilterChunked(text, {}, firstBlock, HEAD + 10);
+    own.head = HEAD + 20;
+    await loadIndex(own);
+    assert.equal(own.counts.getLogs, RANGES + 1);
+});
+
 /** Web Locks for one tab whose lock a test can take away. */
 function withTurns(t) {
-    const turns = { granted: 0, rob: null };
+    const turns = { granted: 0, rob: null, heardAt: [] };
     const define = (name, value) => setGlobal(t, name, value);
     define("navigator", {
         locks: {
             request: (name, options, run) =>
                 new Promise((resolve, reject) => {
+                    if (options.ifAvailable) {
+                        // The tab that robbed this one has it.
+                        resolve(run(null));
+                        return;
+                    }
                     turns.granted += 1;
                     turns.rob = () =>
                         reject(new DOMException("stolen", "AbortError"));
-                    run().then(resolve, reject);
+                    run({ name }).then(resolve, reject);
                 }),
         },
     });
     define(
         "BroadcastChannel",
         class {
-            postMessage() {}
+            postMessage() {
+                turns.heardAt.push(Date.now());
+            }
             close() {}
         }
     );
@@ -1223,7 +1273,7 @@ test("only a long scan through our own RPC waits for a turn", async (t) => {
     await loadIndex(ownRpc({ head: HEAD + 300000 }));
     assert.equal(turns.granted, 1, "four ranges");
     reset();
-    await loadIndex(ownRpc({ head: HEAD + 800000 }));
+    await loadIndex(ownRpc({ head: HEAD + 700000 }));
     assert.equal(turns.granted, 2, "five ranges");
 
     withStorage(t);
@@ -1278,3 +1328,30 @@ for (const thiefStored of [true, false]) {
         assert.equal(data.get(STORED), kept);
     });
 }
+
+test("a scanning tab is never silent for longer than one call takes to fail", async (t) => {
+    withStorage(t);
+    const turns = withTurns(t);
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    // Every read except the log scan takes 45 s, just under what it takes to
+    // fail. Silence for 60 s would let two visible tabs take over in turns.
+    const provider = ownRpc();
+    for (const read of ["call", "getTransactionReceipt"]) {
+        const answer = provider[read];
+        provider[read] = async (...args) => {
+            await new Promise((resolve) => setTimeout(resolve, 45000));
+            return answer(...args);
+        };
+    }
+    let ended = null;
+    loadIndex(provider).then((value) => (ended = value));
+    for (let i = 0; i < 2000 && !ended; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+        t.mock.timers.tick(500);
+    }
+    assert.equal(ended.state.lastIndexedBlock, HEAD);
+    const gaps = turns.heardAt.slice(1).map((at, i) => at - turns.heardAt[i]);
+    // 3 creators, then 3 reads for each of 2 sales.
+    assert.equal(gaps.filter((gap) => gap > 40000).length, 9);
+    assert.ok(Math.max(...gaps) < 50000, `silent for ${Math.max(...gaps)} ms`);
+});

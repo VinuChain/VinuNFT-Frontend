@@ -14,7 +14,10 @@ import { deserialize, INDEX_SCHEMA_VERSION, serialize } from "./indexer";
  */
 const NAME = "vinunft-index";
 
-/** Some browsers never answer an IndexedDB request. The page does not wait. */
+/**
+ * Some browsers never answer an IndexedDB request. The page waits this long
+ * once, and then does without that store.
+ */
 const STORAGE_TIMEOUT_MS = 2000;
 
 /** What a stored index must have been built from to be used by this build. */
@@ -141,11 +144,24 @@ async function changeLocalStorage(change) {
     }
 }
 
+const STORES = [changeIndexedDb, changeLocalStorage];
+const silentStores = new Set();
+
+export function _resetStores() {
+    silentStores.clear();
+}
+
 /** Whether `change` was applied to `store`. */
 async function apply(store, change) {
+    if (silentStores.has(store)) {
+        return false;
+    }
     let timer;
     const timeout = new Promise((resolve, reject) => {
-        timer = setTimeout(reject, STORAGE_TIMEOUT_MS);
+        timer = setTimeout(() => {
+            silentStores.add(store);
+            reject();
+        }, STORAGE_TIMEOUT_MS);
     });
     try {
         await Promise.race([store(change), timeout]);
@@ -156,8 +172,6 @@ async function apply(store, change) {
         clearTimeout(timer);
     }
 }
-
-const STORES = [changeIndexedDb, changeLocalStorage];
 
 /**
  * The stored index with the most blocks, or null.
@@ -206,9 +220,15 @@ export async function storeIndex(state) {
     }
 }
 
-async function hasStorage() {
+/**
+ * Whether an index can be stored, found by storing something its size: a full
+ * store can still be read. The filler does not decode, so it is replaced or
+ * deleted like any other doubtful index.
+ */
+async function canStore() {
+    const filler = " ".repeat(20000);
     for (const store of STORES) {
-        if (await apply(store, () => undefined)) {
+        if (await apply(store, (text) => text ?? filler)) {
             return true;
         }
     }
@@ -266,7 +286,7 @@ export async function scanInTurn(scan) {
         typeof navigator === "undefined" ||
         !navigator.locks ||
         typeof BroadcastChannel === "undefined" ||
-        !(await hasStorage())
+        !(await canStore())
     ) {
         return alone();
     }
@@ -276,65 +296,95 @@ export async function scanInTurn(scan) {
     channel.onmessage = () => {
         heardAt = Date.now();
     };
+
+    /** Start `scan` as this tab's `turn`. */
+    const begin = async (turn) => {
+        let toldAt = -Infinity;
+        const progress = () => {
+            if (turn.lost) {
+                throw new Error(
+                    "Another VinuNFT tab took over loading the index. Try again in a moment."
+                );
+            }
+            if (Date.now() - toldAt >= PROGRESS_EVERY_MS) {
+                toldAt = Date.now();
+                channel.postMessage(null);
+            }
+        };
+        progress();
+        try {
+            return await scan(progress);
+        } catch (error) {
+            turn.failed = true;
+            throw error;
+        }
+    };
+
+    let turn = { scan: null, lost: false, failed: false };
     let silenceLimit = SILENCE_LIMIT_MS;
     let steal = false;
+    let dropped = 0;
 
     try {
         for (;;) {
-            const turn = { started: false, lost: false, failed: false };
             const waiting = new AbortController();
-            const stopWatching = steal
-                ? () => {}
-                : watchForSilence(
-                      () => Date.now() - heardAt >= silenceLimit,
-                      () => waiting.abort()
-                  );
-            const run = async () => {
-                turn.started = true;
-                stopWatching();
-                let toldAt = -Infinity;
-                const progress = () => {
-                    if (turn.lost) {
-                        throw new Error(
-                            "Another VinuNFT tab took over loading the index. Try again in a moment."
-                        );
-                    }
-                    if (Date.now() - toldAt >= PROGRESS_EVERY_MS) {
-                        toldAt = Date.now();
-                        channel.postMessage(null);
-                    }
-                };
-                progress();
-                try {
-                    return await scan(progress);
-                } catch (error) {
-                    turn.failed = true;
-                    throw error;
-                }
-            };
+            const stopWatching =
+                steal || turn.scan
+                    ? () => {}
+                    : watchForSilence(
+                          () => Date.now() - heardAt >= silenceLimit,
+                          () => waiting.abort()
+                      );
+            let options = { signal: waiting.signal };
+            if (turn.scan) {
+                options = { ifAvailable: true };
+            } else if (steal) {
+                options = { steal: true };
+            }
 
             try {
-                return await navigator.locks.request(
+                const result = await navigator.locks.request(
                     NAME,
-                    steal ? { steal: true } : { signal: waiting.signal },
-                    run
+                    options,
+                    (lock) => {
+                        stopWatching();
+                        if (lock === null) {
+                            turn.lost = true;
+                            return undefined;
+                        }
+                        turn.scan ??= begin(turn);
+                        return turn.scan;
+                    }
                 );
+                if (!turn.lost) {
+                    return result;
+                }
+                // Another tab has the lock. Wait for it like the rest.
+                turn.scan.catch(() => {});
+                turn = { scan: null, lost: false, failed: false };
+                silenceLimit = SECOND_SILENCE_LIMIT_MS;
+                heardAt = Date.now();
+                steal = false;
             } catch (error) {
                 if (turn.failed) {
                     throw error;
                 }
-                if (turn.started) {
-                    // Another tab took the lock. Wait for it like the rest.
-                    turn.lost = true;
-                    silenceLimit = SECOND_SILENCE_LIMIT_MS;
-                    heardAt = Date.now();
-                    steal = false;
-                } else if (!steal && waiting.signal.aborted) {
+                if (turn.scan) {
+                    // This tab lost the lock in the middle of its scan. Either
+                    // another tab took it, or the browser dropped it: Safari
+                    // does when it suspends a page. If it is free, go on.
+                    continue;
+                }
+                if (!steal && waiting.signal.aborted) {
                     steal = true;
-                } else {
+                    continue;
+                }
+                dropped += 1;
+                if (error?.name !== "AbortError" || dropped > 3) {
                     // The browser refuses locks to this page.
                     return alone();
                 }
+                // Safari also drops a suspended page from the queue. Rejoin it.
             } finally {
                 stopWatching();
             }

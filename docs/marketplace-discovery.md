@@ -100,7 +100,8 @@ Measured in `test/indexLoader.test.mjs` against the complete chain-207 log
 fixture at head 14724734:
 
 - Cold load: **125** `eth_getLogs` (one per range of 100,001 blocks, each asking
-  for all three contracts), 1 `eth_blockNumber`, **8** `eth_call` and **2**
+  for all three contracts), 1 `eth_blockNumber` (2 in a browser with Web Locks,
+  which reads it again when its turn comes), **8** `eth_call` and **2**
   `eth_getTransactionReceipt`. The calls are 3 `authorOf` (one per token ever
   sighted), 2 `platformFeePercentage` and 2 `royaltyInfo` (one pair per sale, at
   that sale's block), and 1 `textURI` (one per listed text token).
@@ -132,7 +133,8 @@ identical data.
 
 `src/common/indexCache.js` keeps the serialized state in this browser after each
 successful load: in IndexedDB, or in localStorage if that fails, or only in the
-tab's memory. The next load folds the last 128 blocks and everything since on top
+tab's memory. A store that does not answer within 2 s is not asked again until the
+page is reloaded. The next load folds the last 128 blocks and everything since on top
 of it. There is still no shared server-side store and no ingestion independent of
 a page load.
 
@@ -163,11 +165,14 @@ other tabs wait, then read the stored index and the last blocks. The scanning ta
 reports progress on a BroadcastChannel. If a visible tab hears nothing for 10 s,
 it takes the lock, and the other tab stops scanning and waits for its next turn. A
 tab that already had a turn waits 60 s, longer than an unanswered call takes to
-fail, so two tabs cannot take over from each other forever. Without Web Locks,
-BroadcastChannel or storage, each tab scans on its own.
+fail, so two tabs cannot take over from each other forever. That holds only while
+progress is reported between any two calls. Without Web Locks, BroadcastChannel or
+storage that can be written, each tab scans on its own.
 
 **A reorg deeper than 128 blocks is not detected.** What it orphaned stays in the
-stored index over later visits, until the index is deleted for another reason.
+stored index over later visits, until the index is deleted for another reason. The
+same goes for logs left out by a node that is more than 128 blocks behind and
+answers a range as if it were complete.
 
 ## Search, Filters, Sort And Paging
 

@@ -8,9 +8,9 @@ import { settlementBreakdown } from "./settlement";
  *
  * This is the indexer CORE only. It owns no network, no storage and no
  * schedule: callers supply logs (eventScan.js is the one fetch seam) and own
- * where `serialize` output is kept (indexCache.js). There is no shared server-side store,
- * no always-on ingestion and no deployed query API, and nothing here should be
- * read as claiming them.
+ * where `serialize` output is kept (indexCache.js). There is no shared
+ * server-side store, no always-on ingestion and no deployed query API, and
+ * nothing here should be read as claiming them.
  *
  * Coverage is carried explicitly on the state rather than assumed: a fold over
  * a bounded scan must never be presented as authoritative global state.
