@@ -1996,16 +1996,17 @@ test(
     "a field reached by keyboard is in the clear in a short window with an open error",
     { skip: !hasBuild },
     async () => {
-        const context = await browser.newContext({
-            viewport: { width: 568, height: 320 },
-        });
+        const context = await browser.newContext();
         const page = await context.newPage();
         try {
+            await installMockWallet(page, { reject: ["eth_sendTransaction"] });
             await routeOffline(page, origin);
             await page.goto(`${origin}/mint/`);
-            await waitForHydration(page);
+            await connectWallet(page);
+            await page.setViewportSize({ width: 568, height: 320 });
             await page.locator("select#content").selectOption("text/plain");
-            await page.locator('input[name="title"]').fill("No wallet");
+            await page.locator('input[name="title"]').fill("Declined");
+            await page.locator('input[name="description"]').fill("No dialog");
             await page.locator("textarea.textarea").fill("Hello");
             await page.locator("button", { hasText: /^Mint$/ }).click();
             await page
@@ -2240,6 +2241,8 @@ for (const { toasts = 1, ...viewport } of [
 
                 // The wallet picker is above both.
                 await page.locator(".modal button", { hasText: "No" }).click();
+                // Further down, the page's end pushes a header this tall away.
+                await page.evaluate(() => scrollTo(0, 0));
                 const inMenu = await burger.isVisible();
                 if (inMenu) await burger.click();
                 if (viewport.width < 560) {
