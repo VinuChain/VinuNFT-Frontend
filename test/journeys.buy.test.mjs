@@ -915,10 +915,26 @@ test(
         try {
             await openBuyModal(page);
             await footerReads(page, /^Buy$/);
+            // A new price, so the listings on screen are known to be re-read.
+            await setChainAnswers(
+                page,
+                buyFixture({
+                    allowance: PLENTY,
+                    listings: [
+                        {
+                            paymentToken: "wvc",
+                            price: "4.5",
+                            seller: SELLER,
+                            amount: 4,
+                        },
+                    ],
+                })
+            );
             await moveWallet(page, next, { announce: true });
-            // The page reads its listings again, which closes the dialog.
-            await modalBody(page).waitFor({ state: "detached" });
-            await openBuyModal(page);
+            await waitForTextMatch(page.locator("body"), /4\.5 WVC/);
+            // Reading them again closes the dialog, unless the answer comes
+            // before React has drawn the page without them.
+            if ((await modalBody(page).count()) === 0) await openBuyModal(page);
             await waitForTextMatch(modalBody(page), /Your balance: 1\.0 WVC/);
             assert.equal(await footerButton(page).isDisabled(), true);
         } finally {
