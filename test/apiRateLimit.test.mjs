@@ -161,11 +161,18 @@ for (const [what, env, headers, socket, key] of [
         "vercel:198.51.100.1",
     ],
     [
-        "a header that is there twice",
+        "a repeated header on Vercel",
         VERCEL,
         { "x-forwarded-for": ["198.51.100.1", "198.51.100.2"] },
         "10.0.0.1",
         "vercel:198.51.100.1",
+    ],
+    [
+        "a repeated header behind a private address",
+        {},
+        { "x-forwarded-for": ["198.51.100.1", "198.51.100.2"] },
+        "10.0.0.1",
+        "proxy:10.0.0.1:198.51.100.2",
     ],
     [
         "nothing forwarded on Vercel",

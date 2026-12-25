@@ -22,6 +22,7 @@ const { default: handler } = await import("../src/api/upload-ipfs.js");
  */
 function fakeStore() {
     const keys = new Map();
+    const expiries = new Map();
     const store = {
         keys,
         calls: 0,
@@ -38,11 +39,13 @@ function fakeStore() {
             // undercounts, while INCR cannot.
             for (const [name, key, value] of commands) {
                 if (name === "INCR") {
+                    if (expiries.get(key) <= Date.now()) keys.delete(key);
                     const count = (keys.get(key) || 0) + 1;
                     keys.set(key, count);
                     results.push({ result: count });
                 } else if (name === "PEXPIRE") {
                     assert.ok(Number(value) > 0);
+                    expiries.set(key, Date.now() + Number(value));
                     results.push({ result: 1 });
                 } else {
                     throw new Error(`unexpected command ${name}`);
