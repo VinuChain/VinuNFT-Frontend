@@ -128,11 +128,13 @@ async function getTokenContent(nftType, tokenData) {
  *     tried without reading a Content-Type header. Lost with the fetch: its
  *     status check. A gateway that sends an error status with a real image as
  *     the body has that image shown, because an `<img>` hides the status.
- * (c) `mediaFetchTimeoutMs`: kept, as a timer that cancels the download and
- *     moves to the next gateway when the image has not loaded in that time.
+ * (c) `mediaFetchTimeoutMs` and `mediaFallbackAfterMs`: kept, as timers that
+ *     cancel the download and move to the next gateway when the image has not
+ *     loaded, or has not started to arrive, in that time.
  *     Leaving the item cancels it too. WebKit (Safari) moves on just the same
  *     but lets the abandoned download run to its end: only window.stop() ends
- *     it there, and that would stop the page's chain reads as well.
+ *     it there, and that would stop the page's chain reads as well. The image
+ *     shown is still the right one; only bandwidth is wasted.
  * (d) `maxMediaFetchBytes`: retired for the hero only. It stops
  *     `response.blob()` from buffering an unbounded body in JS memory. An
  *     `<img>` streams into the browser's image decoder with no JS buffer.
@@ -162,9 +164,30 @@ function heroImageSources(tokenData) {
     throw new UnsupportedMediaSource(url);
 }
 
+/**
+ * Decide when to stop waiting for one hero source, with the limits the scripted
+ * fetch uses: `mediaFallbackAfterMs` for a gateway that has sent nothing, and
+ * `mediaFetchTimeoutMs` for the whole download. The last source gets the whole
+ * limit either way, because nothing is left to try. Returns a function that
+ * ends the watch.
+ */
+function watchHeroDownload({ isLast, hasStarted, giveUp }) {
+    const limit = setTimeout(giveUp, config.mediaFetchTimeoutMs);
+    const silence = isLast
+        ? null
+        : setTimeout(() => {
+              if (!hasStarted()) giveUp();
+          }, config.mediaFallbackAfterMs);
+    return () => {
+        clearTimeout(limit);
+        clearTimeout(silence);
+    };
+}
+
 export {
     deriveTokenType,
     fetchTokenMetadata,
     getTokenContent,
     heroImageSources,
+    watchHeroDownload,
 };

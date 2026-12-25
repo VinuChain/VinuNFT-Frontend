@@ -1003,6 +1003,7 @@ async function openHero({
     viewport = PHONE,
     clock,
     wallet,
+    started,
 }) {
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
@@ -1011,6 +1012,21 @@ async function openHero({
     const cancelled = [];
     page.on("requestfailed", (request) => cancelled.push(request.url()));
     if (clock) await page.clock.install();
+    if (started) {
+        // A mocked answer arrives all at once, so this stands in for the size
+        // a browser reports while the rest is still downloading.
+        await page.addInitScript((url) => {
+            const real = Object.getOwnPropertyDescriptor(
+                HTMLImageElement.prototype,
+                "naturalWidth"
+            );
+            Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+                get() {
+                    return this.src === url ? 640 : real.get.call(this);
+                },
+            });
+        }, started);
+    }
     const answers = nftPageAnswers({
         nftType: "image",
         id: 1,
@@ -1140,7 +1156,7 @@ for (const [label, answer] of [
 }
 
 test(
-    "the item image moves to the next gateway when the first times out",
+    "the item image moves to the next gateway when the first stays silent",
     { skip: !hasBuild },
     async () => {
         const hero = await openHero({
@@ -1154,14 +1170,14 @@ test(
         try {
             assert.equal(await hero.src(), `${FIRST_GATEWAY}/${HERO_CID}`);
             await hero.page.clock.fastForward(
-                appConfig.mediaFetchTimeoutMs / 2
+                appConfig.mediaFallbackAfterMs / 2
             );
             assert.equal(
                 await hero.src(),
                 `${FIRST_GATEWAY}/${HERO_CID}`,
-                "a slow gateway keeps its full timeout"
+                "a slow gateway keeps its time to answer"
             );
-            await hero.page.clock.fastForward(appConfig.mediaFetchTimeoutMs);
+            await hero.page.clock.fastForward(appConfig.mediaFallbackAfterMs);
             await hero.loaded();
             assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
             // Given up on means stopped, not left downloading out of sight.
@@ -1173,6 +1189,38 @@ test(
             await hero.page.clock.fastForward(
                 appConfig.mediaFetchTimeoutMs * 2
             );
+            assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+test(
+    "an item image that has started to arrive keeps its gateway for the whole limit",
+    { skip: !hasBuild },
+    async () => {
+        const first = `${FIRST_GATEWAY}/${HERO_CID}`;
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: {
+                [FIRST_GATEWAY]: () => {},
+                [SECOND_GATEWAY]: servePixel,
+            },
+            clock: true,
+            started: first,
+        });
+        try {
+            assert.equal(await hero.src(), first);
+            const past = appConfig.mediaFallbackAfterMs + 1000;
+            await hero.page.clock.fastForward(past);
+            // Long enough for a switch to have been painted.
+            await hero.page.waitForTimeout(500);
+            assert.equal(await hero.src(), first);
+            await hero.page.clock.fastForward(
+                appConfig.mediaFetchTimeoutMs - past
+            );
+            await hero.loaded();
             assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
         } finally {
             await hero.context.close();

@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import Skeleton from "react-loading-skeleton";
-import config from "../config";
+import { watchHeroDownload } from "../common/nftInfo";
 
 /**
  * One attempt at the image. Mounted afresh for every source, so its state, its
  * timer and its events can only ever be about that source.
  */
-function HeroSource({ src, alt, onGiveUp }) {
+function HeroSource({ src, isLast, alt, onGiveUp }) {
     const ref = useRef(null);
     const [loaded, setLoaded] = useState(false);
 
@@ -19,8 +19,14 @@ function HeroSource({ src, alt, onGiveUp }) {
 
     useEffect(() => {
         if (loaded) return;
-        const timer = setTimeout(onGiveUp, config.mediaFetchTimeoutMs);
-        return () => clearTimeout(timer);
+        return watchHeroDownload({
+            isLast,
+            // The browser knows an image's size as soon as its first bytes are
+            // in, long before it has loaded. (Not an SVG's, which counts as
+            // silent until it is complete.)
+            hasStarted: () => ref.current.naturalWidth > 0,
+            giveUp: onGiveUp,
+        });
         // The parent keys this on the source, so onGiveUp never goes stale.
     }, [loaded]);
 
@@ -49,6 +55,7 @@ function HeroSources({ sources, alt, onUnavailable }) {
         <HeroSource
             key={index}
             src={sources[index]}
+            isLast={index === sources.length - 1}
             alt={alt}
             onGiveUp={() =>
                 index + 1 < sources.length
@@ -67,7 +74,7 @@ function HeroSources({ sources, alt, onUnavailable }) {
  * replaces each protection of the scripted fetch. Null means the source is not
  * known yet, and holds the same box the image will fill.
  *
- * A source that fails, or has not loaded within `mediaFetchTimeoutMs`, is
+ * A source that fails, or takes longer than watchHeroDownload allows, is
  * cancelled and gives way to the next one. `onUnavailable` runs once none is
  * left.
  */

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const unwrap = (mod) => mod.default || mod;
-const { heroImageSources } = unwrap(await import("../src/common/nftInfo.js"));
+const { heroImageSources, watchHeroDownload } = unwrap(
+    await import("../src/common/nftInfo.js")
+);
 const config = unwrap(await import("../src/config.js"));
 
 const CID = "bafybeicrijzk4m3mv5se6yh2wdugqyhoml45kxjwlqrnnduazjmcq6srrm";
@@ -99,5 +101,63 @@ test("any other source throws instead of naming a URL", () => {
 test("metadata that names no image has no sources, which is not a refusal", () => {
     for (const tokenData of [null, undefined, {}, { image: "" }]) {
         assert.equal(heroImageSources(tokenData), null);
+    }
+});
+
+/**
+ * The times, in ms, at which a source would be given up on, up to twice the
+ * whole limit. `startsAt` is when its first bytes arrive.
+ */
+function givenUpAt(
+    t,
+    { isLast = false, startsAt = Infinity, endsAt = Infinity }
+) {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const times = [];
+    let now = 0;
+    const stop = watchHeroDownload({
+        isLast,
+        hasStarted: () => now >= startsAt,
+        giveUp: () => {
+            times.push(now);
+            stop(); // what taking the <img> off the page does
+        },
+    });
+    for (const end = 2 * config.mediaFetchTimeoutMs; now < end; ) {
+        now += 100;
+        if (now === endsAt) stop(); // loaded
+        t.mock.timers.tick(100);
+    }
+    t.mock.timers.reset();
+    return times;
+}
+
+test("a gateway that has sent nothing gives way early", (t) => {
+    assert.ok(config.mediaFallbackAfterMs < config.mediaFetchTimeoutMs / 2);
+    assert.deepEqual(givenUpAt(t, {}), [config.mediaFallbackAfterMs]);
+});
+
+test("a download that has started keeps the whole limit, and no more", (t) => {
+    const startsAt = config.mediaFallbackAfterMs - 100;
+    assert.deepEqual(givenUpAt(t, { startsAt }), [config.mediaFetchTimeoutMs]);
+    // One byte too late is silence.
+    assert.deepEqual(
+        givenUpAt(t, { startsAt: config.mediaFallbackAfterMs + 100 }),
+        [config.mediaFallbackAfterMs]
+    );
+});
+
+test("the last gateway keeps the whole limit even while silent", (t) => {
+    assert.deepEqual(givenUpAt(t, { isLast: true }), [
+        config.mediaFetchTimeoutMs,
+    ]);
+});
+
+test("a loaded image is never given up on", (t) => {
+    for (const isLast of [false, true]) {
+        assert.deepEqual(
+            givenUpAt(t, { isLast, startsAt: 100, endsAt: 200 }),
+            []
+        );
     }
 });
