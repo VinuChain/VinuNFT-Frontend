@@ -211,8 +211,15 @@ function NFTDetail({ location }) {
         }
     };
 
+    // Reads of the creator so far. Two overlap whenever the wallet changes, and
+    // only the newest may decide: an older failure would withhold a token the
+    // newer one cleared, and an older success would show one it could not check.
+    const authorReads = useRef(0);
+
     const queryTokenAuthor = async () => {
         if (!id) return;
+        const read = ++authorReads.current;
+        const isStale = () => authorReads.current !== read;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -221,6 +228,7 @@ function NFTDetail({ location }) {
         );
         try {
             const author = await getNftAuthor(nftContract, id);
+            if (isStale()) return author;
             setTokenAuthor(author);
             // This read answered the same question a concurrent one may have
             // just failed. Clearing only that error: a metadata or media
@@ -237,6 +245,7 @@ function NFTDetail({ location }) {
             setAuthorRead(true);
             return author;
         } catch (e) {
+            if (isStale()) return null;
             if (!isTokenExistenceError(e)) {
                 console.log(e);
                 setStandardError(formatError(e));

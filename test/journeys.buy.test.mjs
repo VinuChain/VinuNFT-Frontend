@@ -1449,3 +1449,150 @@ test(
         }
     }
 );
+
+// A wallet change reads the creator twice: through the old provider, then the
+// new one. `older` and `newer` say how each ends; the older one ends last.
+async function overlapCreatorReads(page, older, newer) {
+    await setChainAnswers(
+        page,
+        buyFixture({
+            listings: [
+                { paymentToken: "wvc", price: "4.5", seller: SELLER, amount: 4 },
+            ],
+        })
+    );
+    await page.evaluate(
+        ([selector, account, ends]) => {
+            const wallet = window.ethereum;
+            const original = wallet.request.bind(wallet);
+            const released = new Promise((r) => (window.__release = r));
+            window.__creatorReads = [];
+            wallet.request = async (args) => {
+                const data = args.params?.[0]?.data ?? "";
+                const read = window.__creatorReads.length;
+                if (!data.startsWith(selector) || read >= ends.length) {
+                    return original(args);
+                }
+                window.__creatorReads.push("sent");
+                if (read === 0) await released;
+                // Marked once the page has had time to act on the answer.
+                setTimeout(() => (window.__creatorReads[read] = "ended"), 500);
+                if (ends[read] === "succeeds") return original(args);
+                throw Object.assign(new Error("Internal JSON-RPC error."), {
+                    code: -32603,
+                });
+            };
+            for (const handler of wallet._events.accountsChanged) {
+                handler([account]);
+            }
+        },
+        [
+            ethers.utils.id("authorOf(uint256)").slice(0, 10),
+            TEST_ACCOUNT,
+            [older, newer],
+        ]
+    );
+    await page.waitForFunction(() => window.__creatorReads[1] === "ended");
+    assert.equal(
+        await page.evaluate(() => window.__creatorReads[0]),
+        "sent",
+        "the older read must still be out"
+    );
+}
+const endOlderCreatorRead = async (page) => {
+    await page.evaluate(() => window.__release());
+    await page.waitForFunction(() => window.__creatorReads[0] === "ended");
+};
+
+test(
+    "a late failure of an older creator read does not withhold the listing",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft({
+            ...buyFixture(),
+            ...paymentBalance("0"),
+        });
+        const body = page.locator("body");
+        try {
+            await buyButton(page).waitFor();
+            await overlapCreatorReads(page, "fails", "succeeds");
+            await waitForTextMatch(body, /4\.5 WVC/);
+            await endOlderCreatorRead(page);
+            assert.match(await body.textContent(), /4\.5 WVC/);
+            assert.doesNotMatch(
+                await body.textContent(),
+                /creator could not be read/
+            );
+            assert.equal(await page.locator(".standard-error-body").count(), 0);
+            await openBuyModal(page);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a late success of an older creator read does not show what the newest could not check",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft({
+            ...buyFixture(),
+            ...paymentBalance("0"),
+        });
+        const body = page.locator("body");
+        try {
+            await buyButton(page).waitFor();
+            await overlapCreatorReads(page, "succeeds", "fails");
+            const withheld = async () => {
+                await waitForTextMatch(body, /creator could not be read/);
+                assert.equal(await buyButton(page).count(), 0);
+            };
+            await withheld();
+            await endOlderCreatorRead(page);
+            await withheld();
+
+            await page.getByRole("button", { name: "Retry" }).first().click();
+            await waitForTextMatch(body, /4\.5 WVC/);
+            await openBuyModal(page);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a reset withholds the listing until the creator is read again",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft({
+            ...buyFixture(),
+            ...paymentBalance("0"),
+        });
+        const body = page.locator("body");
+        try {
+            await buyButton(page).waitFor();
+            await page.evaluate((selector) => {
+                const wallet = window.ethereum;
+                const original = wallet.request.bind(wallet);
+                const released = new Promise((r) => (window.__release = r));
+                wallet.request = async (args) => {
+                    const data = args.params?.[0]?.data ?? "";
+                    if (data.startsWith(selector)) {
+                        window.__held = true;
+                        await released;
+                    }
+                    return original(args);
+                };
+            }, ethers.utils.id("authorOf(uint256)").slice(0, 10));
+            await page.getByRole("button", { name: "Retry" }).first().click();
+            await page.waitForFunction(() => window.__held);
+            await waitForTextMatch(body, /No listings\./);
+            assert.equal(await buyButton(page).count(), 0);
+
+            await page.evaluate(() => window.__release());
+            await openBuyModal(page);
+        } finally {
+            await context.close();
+        }
+    }
+);
