@@ -38,7 +38,12 @@ const PNG = Buffer.from(
 
 useBrowser();
 
-async function openMint({ chain = {}, reject = [], uploads = null } = {}) {
+async function openMint({
+    chain = {},
+    reject = [],
+    uploads = null,
+    rpc = {},
+} = {}) {
     const context = await browser.newContext();
     const page = await context.newPage();
 
@@ -53,7 +58,9 @@ async function openMint({ chain = {}, reject = [], uploads = null } = {}) {
             ...chain,
         },
     });
-    await routeOffline(page, origin, { rpc: { eth_blockNumber: BLOCK } });
+    await routeOffline(page, origin, {
+        rpc: { eth_blockNumber: BLOCK, ...rpc },
+    });
     if (uploads) {
         // config.ipfsUploadEndpoint is same-origin, so routeOffline would let
         // it through to the static server and 404. Registered last, because
@@ -206,7 +213,7 @@ test(
             await mintButton(page).click();
             await waitForTextMatch(
                 page.locator(".standard-error-body"),
-                /User rejected the request/
+                /You rejected the request in your wallet/
             );
 
             const banner = await page.textContent(".standard-error-body");
@@ -261,7 +268,7 @@ test(
             });
             await waitForTextMatch(
                 page.locator(".standard-error-body"),
-                /larger than the 10 MiB upload limit/
+                /larger than the 3 MiB upload limit/
             );
             assert.equal(
                 await page.locator('img[src^="blob:"]').count(),
@@ -311,7 +318,7 @@ test(
             // the recorder, so the wallet call log cannot be the anchor here.)
             await waitForTextMatch(
                 page.locator(".standard-error-body"),
-                /User rejected the request/
+                /You rejected the request in your wallet/
             );
             assert.equal(uploads.count, 2, "image and metadata, once each");
             assert.equal((await signatures(page)).length, 2);
@@ -334,6 +341,96 @@ test(
                 2,
                 "and must not spend a second signature on either payload"
             );
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a mint that was sent but not read says not to send it again",
+    { skip: !hasBuild },
+    async () => {
+        let answer;
+        const answered = new Promise((resolve) => (answer = resolve));
+        const { page, context } = await openMint({
+            rpc: {
+                eth_getTransactionReceipt: async (body) => {
+                    await answered;
+                    return {
+                        ...chainReceipt({ blockNumber: RECEIPT_BLOCK }),
+                        transactionHash: body.params[0],
+                    };
+                },
+            },
+        });
+        try {
+            await page.locator("select#content").selectOption("text/plain");
+            await fillCommon(page, { title: "Sent", description: "Unread" });
+            await page.locator("textarea.textarea").fill("Hello");
+            await waitForQuote(page);
+            await page.evaluate(() => {
+                window.__walletErrors = { eth_getTransactionReceipt: true };
+            });
+            await mintButton(page).click();
+            await waitForTextMatch(
+                page.locator(".standard-error-body"),
+                /was sent.*Do not send it again/is
+            );
+            assert.equal((await sends(page)).length, 1);
+
+            // The form has nothing to refresh, so the toast does not ask.
+            answer();
+            const toast = await waitForTextMatch(
+                page.locator(".Toastify__toast").first(),
+                /mined/i
+            );
+            assert.doesNotMatch(toast, /Reload the page/);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an ENS lookup that fails is not blamed on VinuChain's RPC",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint();
+        try {
+            // Ethereum answers which resolver holds the name, and then nothing.
+            await page.route("**://**", (route) => {
+                const { method, id, params } = JSON.parse(
+                    route.request().postData() || "{}"
+                );
+                const isRegistryRead =
+                    method === "eth_call" &&
+                    String(params[0].data).startsWith("0x0178b8bf");
+                if (!isRegistryRead) return route.fallback();
+                return route.fulfill({
+                    status: 200,
+                    contentType: "application/json",
+                    body: JSON.stringify({
+                        jsonrpc: "2.0",
+                        id,
+                        result: ethers.utils.hexZeroPad(TEST_ACCOUNT, 32),
+                    }),
+                });
+            });
+            await page.locator("select#content").selectOption("text/plain");
+            await fillCommon(page, { title: "Named", description: "ENS" });
+            await page.locator("textarea.textarea").fill("Hello");
+            await page.locator('input[name="useCustomRecipient"]').check();
+            await page.locator('input[name="customRecipient"]').fill("alice.eth");
+            await mintButton(page).click();
+
+            // ethers reports a read that failed as a name with no address.
+            const shown = await waitForTextMatch(
+                page.locator(".standard-error-body"),
+                /ENS name/
+            );
+            assert.doesNotMatch(shown, /public RPC/);
+            assert.deepEqual(await sends(page), []);
         } finally {
             await context.close();
         }

@@ -249,7 +249,7 @@ export default function Mint() {
             }
         } catch (e) {
             console.log(e);
-            setStandardError(e.message);
+            setStandardError(formatError(e));
             setIsUploading(false);
         }
     };
