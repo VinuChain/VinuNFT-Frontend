@@ -18,7 +18,7 @@ import {
  * The one place in this app where a contract address chosen by someone else
  * reaches a signing prompt.
  *
- * Everything else reads three configured contracts. The bridge asks the wallet
+ * Everything else uses contracts from src/config.js. The bridge asks the wallet
  * to approve an ERC-20 whose token AND spender arrive in the WanBridge API
  * response, so the user must be told which spender they are trusting before
  * they sign, not after.

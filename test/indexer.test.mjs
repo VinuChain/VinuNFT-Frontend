@@ -174,10 +174,8 @@ test("a batch mint folds into balances for every id it carries", () => {
 test("re-ingesting an overlapping tail after a rewind matches a clean ingest", () => {
     const clean = fullIndex();
 
-    // The rewind eventScan's REORG_RESCAN_DEPTH performs, then the re-ingest of
-    // the rescanned range. The purchase fold DECREMENTS, so an implementation
-    // that appended the overlap instead of keying it would report a lower
-    // amount here, not an equal one.
+    // The rewind that eventScan's REORG_RESCAN_DEPTH performs, then the
+    // re-ingest of the rescanned range. The result must equal a clean ingest.
     const rewindFrom = 3698029 - 128;
     const rewound = rewind(clean, rewindFrom);
     assert.ok(
@@ -273,7 +271,7 @@ test("a rewind that orphans a token's mint forgets the creator read for it", asy
 
 test("a rewind past a purchase restores the pre-purchase listed amount", () => {
     const state = fullIndex();
-    // Anti-vacuity for the test above: the rewind boundary must actually move
+    // Anti-vacuity for the replay test: the rewind boundary must actually move
     // derived state, or 'deep-equal after replay' proves nothing.
     const before = rewind(state, 3698029);
     assert.equal(before.listings[TEXT_1_1].amount, 4);
@@ -351,9 +349,11 @@ test("paging the index concatenates to the unpaged result with no gap or repeat"
 
 test("a record arriving at the head does not shift an earlier page", () => {
     const state = fullIndex();
-    const first = queryEvents(state, { limit: 5 });
+    // Newest first, so a new record lands on page one.
+    const first = queryEvents(state, { limit: 5, descending: true });
     const secondBefore = queryEvents(state, {
         limit: 5,
+        descending: true,
         cursor: first.nextCursor,
     });
 
@@ -377,6 +377,7 @@ test("a record arriving at the head does not shift an earlier page", () => {
 
     const secondAfter = queryEvents(grown, {
         limit: 5,
+        descending: true,
         cursor: first.nextCursor,
     });
     // limit/offset would slide here; a cursor on the sort key cannot.
@@ -498,7 +499,7 @@ function saleIdFor(state, transactionHash) {
     return sale.id;
 }
 
-/** royaltyInfo on the deployed generation: 10% of the post-platform-fee remainder. */
+/** Text token 1's royalty: 10% of what is left after the platform fee. */
 const royaltyOf = (total, bps) => {
     const value = ethers.BigNumber.from(total);
     const remainder = value.sub(value.mul(bps).div(10000));

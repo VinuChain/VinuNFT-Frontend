@@ -52,7 +52,7 @@ const src = (path) => readFileSync(resolve(root, path), "utf8");
  * The committed claim about this release. `reads` is what a visitor with no
  * wallet can do; `writes` is what sending a transaction would need.
  *
- *   ok          — proven by this run against chain 207
+ *   ok          — this run's check passed; the header says what each one reads
  *   blocked     — needs a funded chain-207 account; none is configured
  *   exercisable — a funded account IS configured, so the write half is testable
  *   n/a         — the journey has no write half
@@ -128,8 +128,8 @@ const marketplace = at("marketplace");
 const marketplaceIface = new ethers.utils.Interface(abis.marketplace);
 const textIface = new ethers.utils.Interface(abis.text);
 
-// The full marketplace history, folded once and shared by discovery, commerce,
-// profiles and activity — the same scan the app performs on a cold load.
+// The full marketplace history, scanned once and shared by discovery, profiles
+// and activity — the same scan the app performs on a cold load.
 const marketplaceLogs = await scanLogs(
     config.contractAddresses.v1.marketplace,
     Number(config.firstBlocks.v1.marketplace),
