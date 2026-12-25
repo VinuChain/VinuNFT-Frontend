@@ -88,10 +88,10 @@ nested input through recursive `link()` schemas. `query-string` pulled
 **Compatibility evidence for the upgrade:** `yarn lint`, `yarn clean && yarn
 build`, `yarn test` (578), `yarn verify:rendered` (145 in Chromium against the
 built `public/`), `yarn verify:csp` (13) and `yarn verify:deployed` (every
-frontend ABI function `eth_call`ed against deployed bytecode) all pass. The
-rendered and deployed gates are the ones that would catch an `ethers` behaviour
-change; the 145 browser tests drive buy, list, transfer, burn, mint and bridge
-against the real build.
+frontend ABI view without arguments `eth_call`ed against deployed bytecode) all
+pass. The rendered and deployed gates are the ones that would catch an `ethers`
+behaviour change; the 145 browser tests drive buy, list, transfer, burn, mint
+and bridge against the real build.
 
 ## The 71 that remain, and why each class is not exploitable here
 

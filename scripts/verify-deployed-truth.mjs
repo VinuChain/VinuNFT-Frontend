@@ -9,9 +9,10 @@
  *   1. code is present at the configured address on the configured chain;
  *   2. config.firstBlocks is the real creation block (code absent at N-1,
  *      present at N) — a wrong value silently truncates or bloats every scan;
- *   3. every function in the frontend ABI is callable on the deployed
- *      bytecode, probed with eth_call rather than bytecode string matching,
- *      which produces false negatives;
+ *   3. every view without arguments in the frontend ABI answers on the
+ *      deployed bytecode, probed with eth_call rather than bytecode string
+ *      matching, which produces false negatives. Other functions are not
+ *      probed;
  *   4. the mutable state every admin lever can move — pause, platform fee,
  *      commission account, owner, pending fee change, fee timelock — and the
  *      deployed bytecode hash still match scripts/deployed-invariants.json;
@@ -73,14 +74,31 @@ const fail = (m) => failures.push(m);
 
 const provider = new ethers.providers.JsonRpcProvider(rpc, chainId);
 
-const net = await provider.getNetwork();
-if (Number(net.chainId) !== chainId) {
-    fail(`chain id: config says ${chainId}, ${rpc} reports ${net.chainId}`);
+/** Ends the run: nothing read from this node would mean anything. */
+const stop = (m) => {
+    console.error(`FAIL: ${m}`);
+    process.exit(1);
+};
+
+// Asked directly: every other provider call throws on a wrong chain, without
+// saying which chain config expects.
+const liveChainId = Number(await provider.send("eth_chainId", []));
+if (liveChainId !== chainId) {
+    stop(`chain id: config says ${chainId}, ${rpc} reports ${liveChainId}`);
+}
+
+// A node that is stuck or still syncing answers from old state. Blocks normally
+// come seconds apart.
+const MAX_HEAD_AGE_MINUTES = 60;
+const latest = await provider.send("eth_getBlockByNumber", ["latest", false]);
+const head = Number(latest.number);
+const headAgeMinutes = Math.floor((Date.now() / 1000 - Number(latest.timestamp)) / 60);
+if (headAgeMinutes > MAX_HEAD_AGE_MINUTES) {
+    stop(`${rpc} is out of date: its latest block, ${head}, is ${headAgeMinutes} minutes old`);
 }
 
 // The block-range limit is deployment truth too: every historical scan depends
 // on it, and a silent node-side change breaks history exactly as before.
-const head = await provider.getBlockNumber();
 // The node says "too wide blocks range" when it refuses one; anything else is an
 // outage. Match no less: ethers puts response headers and bodies in the message.
 const tooWide = (e) => /too wide/i.test(e.message);
@@ -125,15 +143,15 @@ try {
     if (!tooWide(e)) failProbe(`maxUnfilteredLogBlockRange=${maxUnfilteredLogBlockRange} plus one`, e);
 }
 
-for (const [name, address] of Object.entries(addresses)) {
+async function checkContract(name, address) {
     if (!ethers.utils.isAddress(address)) {
         fail(`${name}: '${address}' is not a valid address`);
-        continue;
+        return;
     }
     const code = await provider.getCode(address);
     if (code === "0x") {
         fail(`${name}: no contract code at ${address} on chain ${chainId}`);
-        continue;
+        return;
     }
     // Hash rather than store the bytecode: a pin file nobody can read is a pin
     // file nobody maintains.
@@ -161,7 +179,7 @@ for (const [name, address] of Object.entries(addresses)) {
     const abiPath = resolve(root, `src/abis/${ABI_FILE[name]}.json`);
     if (!existsSync(abiPath)) {
         fail(`${name}: missing frontend ABI at src/abis/${ABI_FILE[name]}.json`);
-        continue;
+        return;
     }
     const raw = JSON.parse(readFileSync(abiPath, "utf8"));
     const abi = raw.abi ?? raw;
@@ -175,14 +193,16 @@ for (const [name, address] of Object.entries(addresses)) {
         (x) => x.type === "function" && x.inputs.length === 0 &&
                (x.stateMutability === "view" || x.stateMutability === "pure")
     )) {
+        // The full signature: a bare name is ambiguous when the ABI overloads it.
+        const signature = `${f.name}()`;
         let result;
         try {
             result = await provider.call({
                 to: address,
-                data: iface.encodeFunctionData(f.name, []),
+                data: iface.encodeFunctionData(signature, []),
             });
             // Keep it in a JSON-comparable shape.
-            const decoded = iface.decodeFunctionResult(f.name, result);
+            const decoded = iface.decodeFunctionResult(signature, result);
             state.views[f.name] = decoded
                 .map((v) => (v?._isBigNumber ? v.toString() : String(v)))
                 .join(",");
@@ -193,10 +213,10 @@ for (const [name, address] of Object.entries(addresses)) {
             const cause = e.error?.message ?? e.message;
             fail(
                 result === "0x" || /execution reverted/.test(cause)
-                    ? `${name}: frontend ABI declares ${f.name}() but it is absent from the deployed contract at ${address}`
+                    ? `${name}: frontend ABI declares ${signature} but it is absent from the deployed contract at ${address}`
                     : result === undefined
-                      ? `${name}: could not read ${f.name}() at ${address}, re-run first: ${cause}`
-                      : `${name}: ${f.name}() at ${address} answered ${result}, which the frontend ABI cannot decode: ${cause}`
+                      ? `${name}: could not read ${signature} at ${address}, re-run first: ${cause}`
+                      : `${name}: ${signature} at ${address} answered or reverted with ${result}, which the frontend ABI cannot decode: ${cause}`
             );
         }
     }
@@ -208,7 +228,7 @@ for (const [name, address] of Object.entries(addresses)) {
         );
         if (!existsSync(artifact)) {
             notes.push(`${name}: no backend artifact at ${artifact} (run 'hardhat compile' to enable source drift comparison)`);
-            continue;
+            return;
         }
         const srcAbi = JSON.parse(readFileSync(artifact, "utf8")).abi;
         const sig = (x) => `${x.name}(${x.inputs.map((i) => i.type).join(",")})`;
@@ -222,6 +242,15 @@ for (const [name, address] of Object.entries(addresses)) {
         if (onlySrc.length) {
             notes.push(`${name}: backend source is ahead of the deployed generation by ${onlySrc.join(", ")} — these are NOT live at ${address}`);
         }
+    }
+}
+
+for (const [name, address] of Object.entries(addresses)) {
+    // Caught per contract, so an outage here cannot hide drift already found.
+    try {
+        await checkContract(name, address);
+    } catch (e) {
+        fail(`${name}: could not finish checking ${address}, re-run first if this is an outage: ${e.message}`);
     }
 }
 
@@ -251,7 +280,7 @@ if (failures.length) {
     process.exit(1);
 }
 console.log(
-    `\nOK: ${Object.keys(addresses).length} contracts — addresses, first blocks, ABI/deployment agreement and pinned live state verified.\n` +
+    `\nOK: ${Object.keys(addresses).length} contracts — addresses, first blocks, every ABI view without arguments and pinned live state verified.\n` +
         "NOT monitored here: deployed frontend SHA and production uptime (scripts/check-production.mjs), " +
         "production frontend errors (posted to /api/client-error, readable only in the Vercel runtime log), " +
         "IPFS gateway reachability (scripts/check-gateways.mjs)."

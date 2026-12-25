@@ -13,7 +13,7 @@ const fakeChain = pathToFileURL(resolve(root, "test/helpers/fakeChain.mjs")).hre
 const marketplaceAbi = JSON.parse(readFileSync(resolve(root, "src/abis/Marketplace.json"), "utf8"));
 const iface = new ethers.utils.Interface(marketplaceAbi.abi ?? marketplaceAbi);
 
-const { marketplace } = config.contractAddresses.v1;
+const { marketplace, image } = config.contractAddresses.v1;
 const head = Math.max(...Object.values(config.firstBlocks.v1).map(Number)) + 10;
 
 /** Runs a monitor script against the fake chain and resolves to all it printed. */
@@ -48,7 +48,8 @@ const purchase = {
 // The form ethers gives an HTTP error, with the response's headers and body.
 const OUTAGE =
     'bad response (status=503, headers={"accept-ranges":"bytes"}, body="<h1>orange</h1>", code=SERVER_ERROR)';
-const nameSelector = ethers.utils.id("name()").slice(0, 10);
+const selector = (signature) => ethers.utils.id(signature).slice(0, 10);
+const badName = { [selector("name()")]: ethers.utils.hexZeroPad("0x01", 32) };
 
 describe("monitor scripts", { concurrency: true }, () => {
     test("verify-deployed-truth tells an RPC error from a missing function", async () => {
@@ -58,7 +59,7 @@ describe("monitor scripts", { concurrency: true }, () => {
                     'processing response error (body="{\\"error\\":{\\"message\\":\\"execution reverted\\"}}")',
                 [iface.getSighash("commissionAccount")]: OUTAGE,
             },
-            callResults: { [nameSelector]: ethers.utils.hexZeroPad("0x01", 32) },
+            callResults: badName,
         });
         assert.match(output, /marketplace: frontend ABI declares paused\(\) but it is absent/);
         assert.match(output, /marketplace: could not read commissionAccount\(\).*re-run first: bad response/);
@@ -66,7 +67,7 @@ describe("monitor scripts", { concurrency: true }, () => {
         // Answered "0x": no code behind the selector, and no error from the node.
         assert.match(output, /marketplace: frontend ABI declares owner\(\) but it is absent/);
         // Answered, but not with what the ABI says: drift, which a re-run repeats.
-        assert.match(output, /text: name\(\) at \S+ answered 0x0+1, which the frontend ABI cannot decode/);
+        assert.match(output, /text: name\(\) at \S+ answered or reverted with 0x0+1, which the frontend ABI cannot decode/);
         assert.doesNotMatch(output, /could not read name\(\)/);
     });
 
@@ -84,6 +85,41 @@ describe("monitor scripts", { concurrency: true }, () => {
         }
         assert.doesNotMatch(outage, /is too wide/);
         assert.match(lastProbeOut, /could not probe config\.maxUnfilteredLogBlockRange=100 plus one/);
+    });
+
+    test("verify-deployed-truth reports drift even when a later contract cannot be read", async () => {
+        const output = await run("verify-deployed-truth.mjs", {
+            callResults: badName,
+            codeErrors: { [image.toLowerCase()]: OUTAGE },
+        });
+        assert.match(output, /text: name\(\) at \S+ answered or reverted with/);
+        assert.match(output, /image: could not finish checking \S+, re-run first if this is an outage: bad response/);
+    });
+
+    test("verify-deployed-truth reads a view whose name the ABI overloads", async () => {
+        const output = await run("verify-deployed-truth.mjs", {
+            callResults: { [selector("totalSupply()")]: ethers.utils.hexZeroPad("0x64", 32) },
+            extraTextAbi: [
+                {
+                    type: "function",
+                    name: "totalSupply",
+                    inputs: [],
+                    outputs: [{ type: "uint256", name: "" }],
+                    stateMutability: "view",
+                },
+            ],
+        });
+        assert.match(output, /text: frontend ABI declares name\(\) but it is absent/);
+        assert.doesNotMatch(output, /totalSupply/);
+    });
+
+    test("verify-deployed-truth stops at a wrong chain or an out-of-date node", async () => {
+        const [wrongChain, stale] = await Promise.all([
+            run("verify-deployed-truth.mjs", { chainId: 206 }),
+            run("verify-deployed-truth.mjs", { headAge: 2 * 60 * 60 }),
+        ]);
+        assert.match(wrongChain, /FAIL: chain id: config says 207, \S+ reports 206/);
+        assert.match(stale, /FAIL: \S+ is out of date: its latest block, \d+, is 1(19|20) minutes old/);
     });
 
     test("production-readiness counts a purchase as marketplace activity", async () => {

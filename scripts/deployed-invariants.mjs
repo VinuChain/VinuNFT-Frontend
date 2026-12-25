@@ -102,7 +102,7 @@ export function diffInvariants(actual, pinned) {
         for (const [fn, want] of Object.entries(pin.views ?? {})) {
             const got = live.views?.[fn];
             if (got === undefined) {
-                diffs.push(`${name}.${fn}: pinned ${want}, but the call no longer answers`);
+                diffs.push(`${name}.${fn}: pinned ${want}, but it was not read`);
             } else if (String(got) !== String(want)) {
                 diffs.push(`${name}.${fn}: pinned ${want}, chain reports ${got}`);
             }

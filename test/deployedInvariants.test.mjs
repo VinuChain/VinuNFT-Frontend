@@ -68,11 +68,11 @@ test("every admin lever moving is reported, one line each", () => {
     ]));
 });
 
-test("a pinned view that stops answering is drift, not silence", () => {
+test("a pinned view that was not read is drift, not silence", () => {
     const actual = stateMatching(pinned);
     delete actual.marketplace.views.owner;
     assert.deepEqual(diffInvariants(actual, pinned), [
-        `marketplace.owner: pinned ${views.owner}, but the call no longer answers`,
+        `marketplace.owner: pinned ${views.owner}, but it was not read`,
     ]);
 });
 
