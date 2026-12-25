@@ -70,12 +70,14 @@ useBrowser();
 /**
  * `rpc` is given the working RPC handlers and returns the ones to replace. They
  * run while the page is still loading, before this function has returned it.
+ * `beforeConnect` runs once the page is open and no wallet is connected yet.
  */
 async function openNft(
     answers,
     chainOverrides = {},
     rpc = () => ({}),
-    contextOptions = {}
+    contextOptions = {},
+    beforeConnect = async () => {}
 ) {
     const context = await browser.newContext(contextOptions);
     const page = await context.newPage();
@@ -97,6 +99,7 @@ async function openNft(
     await page.goto(`${origin}/nft/?type=text&id=1`, {
         waitUntil: "domcontentloaded",
     });
+    await beforeConnect(page);
     await connectWallet(page);
     return { page, context, errors };
 }
@@ -1079,6 +1082,68 @@ test(
             await page.getByRole("button", { name: "Retry" }).first().click();
             await owned(5).waitFor();
             await waitForTextMatch(page.locator("body"), /4\.5 WVC/);
+            await openBuyModal(page);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a first connect whose wallet names its network late keeps Buy, List and the owned amount",
+    { skip: !hasBuild },
+    async () => {
+        const state = (price, amount) =>
+            buyFixture({
+                listings: [
+                    { paymentToken: "wvc", price, seller: SELLER, amount: 4 },
+                ],
+                balances: { [SELLER]: 10, [TEST_ACCOUNT]: amount },
+                approvals: { [SELLER]: true, [TEST_ACCOUNT]: true },
+            });
+        let lastRead = 0;
+        const { page, context } = await openNft(
+            { ...state(PRICE, 3), ...paymentBalance("0") },
+            {},
+            (chainRpc) => ({
+                eth_call: (body) => {
+                    lastRead = Date.now();
+                    return chainRpc.eth_call(body);
+                },
+            }),
+            {},
+            // The page moves its reads to the wallet only once it knows the
+            // wallet's network, so this holds that move back.
+            (page) =>
+                page.evaluate(() => {
+                    const wallet = window.ethereum;
+                    const original = wallet.request.bind(wallet);
+                    const released = new Promise(
+                        (r) => (window.__nameNetwork = r)
+                    );
+                    wallet.request = async (args) => {
+                        if (args.method === "eth_chainId") await released;
+                        return original(args);
+                    };
+                })
+        );
+        const owned = (amount) =>
+            page.getByText(`Owned: ${amount}`, { exact: true });
+        const listButton = page.locator("button", { hasText: /^List$/ });
+        try {
+            await buyButton(page).waitFor();
+            await owned(3).waitFor();
+            await listButton.first().waitFor();
+            // Every read through the public RPC has to be over: one that is
+            // still out could refill the page after the move.
+            await waitUntil(() => Date.now() - lastRead > 2000);
+
+            // New answers, so what was on screen before can't pass for them.
+            await setChainAnswers(page, state("4.5", 5));
+            await page.evaluate(() => window.__nameNetwork());
+            await owned(5).waitFor();
+            await waitForTextMatch(page.locator("body"), /4\.5 WVC/);
+            await listButton.first().waitFor();
             await openBuyModal(page);
         } finally {
             await context.close();
