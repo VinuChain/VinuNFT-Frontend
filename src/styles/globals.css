@@ -1196,10 +1196,10 @@ input[type="radio"] {
 }
 
 /* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
- * error (25), the header with its menu (30), dialogs (40), toasts (9999), the
- * wallet picker while an error is open (10000), the Markdown editor when it
- * fills the screen (99999). `body` makes these outrank Bulma's own rules in
- * any order. */
+ * error (25), the header with its menu (30), dialogs (40), tooltips (999),
+ * toasts (9999), the wallet picker while an error is open (10000), the Markdown
+ * editor when it fills the screen (99999). `body` makes these outrank Bulma's
+ * own rules in any order. */
 body .message.is-danger {
     bottom: 0.75rem;
     box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.35);
@@ -1265,9 +1265,18 @@ div:has(> .message.is-danger)::after {
 
 /* The same room for a control reached by keyboard, and 3rem more: Firefox does
  * not scroll to one that is partly in view, so its height has to fit as well.
- * The tallest link in the footer is 50px. */
-html:has(.standard-error-body) {
+ * The tallest link in the footer is 50px. The open menu needs none of this: it
+ * lies over the error. */
+html:has(.standard-error-body):not(:has(.vinunft-header__menu.is-active)) {
     scroll-padding-bottom: calc(var(--page-error-height) + 4.5rem);
+}
+
+/* Browsers centre the control in what is left, which in a short window is
+ * under the header. */
+@media (max-height: 30rem) {
+    html:has(.standard-error-body):not(:has(.vinunft-header__menu.is-active)) {
+        scroll-padding-top: 5.25rem;
+    }
 }
 
 /* Transaction toasts use the bottom right corner, 21rem of it with their gap.
@@ -1279,10 +1288,11 @@ html:has(.standard-error-body) {
 }
 
 /* Too narrow for that: the toasts move above the error, but not onto the
- * buttons of an open dialog. They scroll rather than reach the header: the
- * window less the error, its gaps and 5.25rem for the header. */
-@media (max-width: 559.98px) {
-    body:has(.standard-error-body):not(:has(.modal.is-active))
+ * buttons of an open dialog or the links of the open menu. They scroll rather
+ * than reach the header: the window less the error, its gaps and 5.25rem for
+ * the header. That leaves room for one toast from 23rem. */
+@media (max-width: 559.98px) and (min-height: 23rem) {
+    body:has(.standard-error-body):not(:has(.modal.is-active, .vinunft-header__menu.is-active))
         .Toastify__toast-container {
         bottom: calc(var(--page-error-height) + 1.5rem);
         max-height: calc(var(--page-error-height) * 1.5 - 6.75rem);

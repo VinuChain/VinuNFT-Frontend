@@ -1962,6 +1962,22 @@ test(
                 if (link) reached.push(link);
                 else if (reached.length > 0) break;
             }
+            // Firefox leaves a link where it is when any of it is in view, so
+            // the room for scrolling has to include the tallest one.
+            const lowest = await page.evaluate(
+                () =>
+                    innerHeight -
+                    parseFloat(
+                        getComputedStyle(document.documentElement)
+                            .scrollPaddingBottom
+                    ) +
+                    Math.max(
+                        ...[
+                            ...document.querySelectorAll(".vinunft-footer a"),
+                        ].map((node) => node.getBoundingClientRect().height)
+                    )
+            );
+            assert.ok(lowest <= y, `a link can end at ${lowest}, under ${y}`);
             const links = await page.locator(".vinunft-footer a").count();
             assert.equal(reached.length, links, JSON.stringify(reached));
             assert.deepEqual(
@@ -1971,6 +1987,64 @@ test(
             );
         } finally {
             fail();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a field reached by keyboard is in the clear in a short window with an open error",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext({
+            viewport: { width: 568, height: 320 },
+        });
+        const page = await context.newPage();
+        try {
+            await routeOffline(page, origin);
+            await page.goto(`${origin}/mint/`);
+            await waitForHydration(page);
+            await page.locator("select#content").selectOption("text/plain");
+            await page.locator('input[name="title"]').fill("No wallet");
+            await page.locator("textarea.textarea").fill("Hello");
+            await page.locator("button", { hasText: /^Mint$/ }).click();
+            await page
+                .locator(ERROR_BANNER)
+                .waitFor({ timeout: CONDITION_TIMEOUT });
+
+            await page.evaluate(() => scrollTo(0, 0));
+            await page.locator(".vinunft-header__home").focus();
+            const reached = [];
+            for (let i = 0; i < 60; i++) {
+                await page.keyboard.press("Tab");
+                const field = await page.evaluate(() => {
+                    const node = document.activeElement;
+                    if (node.closest(".vinunft-footer")) return null;
+                    const { top, bottom } = node.getBoundingClientRect();
+                    return {
+                        what: node.name || node.id || node.textContent,
+                        inPage: Boolean(node.closest(".columns")),
+                        top,
+                        bottom,
+                        header: document
+                            .querySelector(".vinunft-header-shell")
+                            .getBoundingClientRect().bottom,
+                    };
+                });
+                if (!field) break;
+                if (field.inPage) reached.push(field);
+            }
+            // The text area is taller than what is left of the window.
+            const fields = reached.filter((f) => f.bottom - f.top <= 60);
+            assert.ok(fields.length >= 5, JSON.stringify(reached));
+            // This message is short. The tallest takes 40% and a gap.
+            assert.deepEqual(
+                fields.filter(
+                    (f) => f.top < f.header || f.bottom > 320 * 0.6 - 12
+                ),
+                []
+            );
+        } finally {
             await context.close();
         }
     }
@@ -2096,6 +2170,18 @@ for (const { toasts = 1, ...viewport } of [
                     assert.equal(await coveredBy(part), null);
                 }
 
+                // Where not even one toast fits above the error, they stay put.
+                const placeOfToasts = () =>
+                    page
+                        .locator(".Toastify__toast-container")
+                        .evaluate((node) => getComputedStyle(node).bottom);
+                if (viewport.width < 560) {
+                    await page.setViewportSize({ width: 320, height: 256 });
+                    assert.equal(await placeOfToasts(), toastPlace);
+                    await page.setViewportSize(viewport);
+                    assert.notEqual(await placeOfToasts(), toastPlace);
+                }
+
                 // This message is short. The end of the page also clears the
                 // tallest error there can be, 40% of the window and its gap.
                 const last = await page.evaluate(() => {
@@ -2156,6 +2242,13 @@ for (const { toasts = 1, ...viewport } of [
                 await page.locator(".modal button", { hasText: "No" }).click();
                 const inMenu = await burger.isVisible();
                 if (inMenu) await burger.click();
+                if (viewport.width < 560) {
+                    const links = page.locator(".vinunft-header__menu a");
+                    assert.ok((await links.count()) > 0);
+                    for (const link of await links.all()) {
+                        assert.equal(await coveredBy(link), null);
+                    }
+                }
                 await page
                     .locator("button", { hasText: "Change Wallet" })
                     .first()
@@ -2169,12 +2262,7 @@ for (const { toasts = 1, ...viewport } of [
                 await error.locator(".delete").click();
                 await error.waitFor({ state: "detached" });
                 assert.deepEqual(await places(), settled, "it closed");
-                assert.equal(
-                    await page
-                        .locator(".Toastify__toast-container")
-                        .evaluate((node) => getComputedStyle(node).bottom),
-                    toastPlace
-                );
+                assert.equal(await placeOfToasts(), toastPlace);
                 for (let left = shown - 1; left >= 0; left--) {
                     await dismissToast.click();
                     await countToasts(left);
