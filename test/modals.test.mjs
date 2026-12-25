@@ -157,6 +157,20 @@ const focusIsInDialog = (page) =>
         );
     });
 
+/** Where focus is among the open dialog's enabled controls, or "card". */
+const focusedControl = (page) =>
+    activeCard(page).evaluate((card) => {
+        if (document.activeElement === card) return "card";
+        const controls = [
+            ...card.querySelectorAll(
+                "a[href], button:enabled, input:enabled, select:enabled, textarea:enabled"
+            ),
+        ];
+        const at = controls.indexOf(document.activeElement);
+        if (at === 0) return "first";
+        return at === controls.length - 1 ? "last" : at;
+    });
+
 for (const modal of MODALS) {
     test(
         `${modal.label}: the dialog is announced and takes focus`,
@@ -250,18 +264,35 @@ for (const modal of MODALS) {
 
                 // Clicking plain text focuses the card itself, which is not one
                 // of its own controls.
-                await activeCard(page).locator(".modal-card-title").click();
-                assert.ok(
-                    await activeCard(page).evaluate(
-                        (card) => card === document.activeElement
-                    ),
-                    "a click on the title must focus the card"
-                );
+                const title = activeCard(page).locator(".modal-card-title");
+                await title.click();
+                assert.equal(await focusedControl(page), "card");
                 await page.keyboard.press("Shift+Tab");
-                assert.ok(
-                    await focusIsInDialog(page),
-                    "focus escaped the dialog backwards from its own card"
+                assert.equal(
+                    await focusedControl(page),
+                    "last",
+                    "Shift+Tab from the card must go to the last control"
                 );
+
+                // Chromium goes to the first control by itself and Safari may
+                // not, so check that the page handled the key.
+                await page.evaluate(() =>
+                    document.addEventListener("keydown", (event) => {
+                        window.tabHandled = event.defaultPrevented;
+                    })
+                );
+                await title.click();
+                await page.keyboard.press("Tab");
+                assert.equal(await focusedControl(page), "first");
+                assert.equal(
+                    await page.evaluate(() => window.tabHandled),
+                    true,
+                    "Tab from the card must not be left to the browser"
+                );
+
+                // Focus that still lands behind the dialog is brought back.
+                await trigger.evaluate((node) => node.focus());
+                assert.equal(await focusedControl(page), "card");
 
                 await page.keyboard.press("Escape");
                 // Escape must close the dialog. It was open a moment ago, so

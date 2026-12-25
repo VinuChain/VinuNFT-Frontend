@@ -48,15 +48,19 @@ export default function useModalFocus(onDismiss) {
             const last = nodes[nodes.length - 1];
             // Wrapping only at the ends leaves the browser's own tab order
             // intact in between, so nothing here has to model focus semantics.
-            // The card itself has focus after a click on its plain text.
+            // The card itself has focus after a click on its plain text, and
+            // from there Safari can Tab straight past its controls.
+            const onCard = document.activeElement === card;
             if (
                 event.shiftKey &&
-                (document.activeElement === first ||
-                    document.activeElement === card)
+                (onCard || document.activeElement === first)
             ) {
                 event.preventDefault();
                 last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
+            } else if (
+                !event.shiftKey &&
+                (onCard || document.activeElement === last)
+            ) {
                 event.preventDefault();
                 first.focus();
             } else if (!card.contains(document.activeElement)) {
@@ -65,9 +69,17 @@ export default function useModalFocus(onDismiss) {
             }
         };
 
+        // Safari skips buttons and links on Tab by default, so focus can leave
+        // without passing the first or last control.
+        const onFocusIn = (event) => {
+            if (!card.contains(event.target)) card.focus();
+        };
+
         document.addEventListener("keydown", onKeyDown, true);
+        document.addEventListener("focusin", onFocusIn);
         return () => {
             document.removeEventListener("keydown", onKeyDown, true);
+            document.removeEventListener("focusin", onFocusIn);
             // The modals unmount on close, so restoring here covers every exit
             // — Escape, the close button, the backdrop and the action buttons.
             if (opener && document.contains(opener)) {
