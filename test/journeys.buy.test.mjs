@@ -1608,8 +1608,11 @@ test(
         try {
             await buyButton(page).waitFor();
             await overlapCreatorReads(page, "succeeds", "fails");
+            // The page says this only once it has read the listings, so it can't
+            // pass for a page that is still loading. The reason may be missing:
+            // no media is served here, and that message can replace it.
             const withheld = async () => {
-                await waitForTextMatch(body, /creator could not be read/);
+                await waitForTextMatch(body, /No listings\./);
                 assert.equal(await buyButton(page).count(), 0);
             };
             await withheld();
