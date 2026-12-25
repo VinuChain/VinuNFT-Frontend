@@ -25,8 +25,9 @@
  *   dead          it never connected, twice: the origin is not the project the
  *                 allowlist claims it is
  *
- * Anything else is "degraded": a 5xx, or too slow. While enough others serve,
- * that is a third party's bad afternoon, so it is logged and does not fail.
+ * Anything else is "degraded": a 5xx, a dropped connection, or too slow. While
+ * enough others serve, that is a third party's bad afternoon, so it is logged
+ * and does not fail.
  *
  * Deliberately NOT wired into verify:deployed: that gate blocks every pull
  * request and must not take a hard dependency on third-party availability.
@@ -65,7 +66,7 @@ export const CONTENT = [
     },
 ];
 
-function readConfig() {
+export function readConfig() {
     const source = readFileSync(resolve(root, "src/config.js"), "utf8");
     const read = (name, pattern) => {
         const found = source.match(pattern);
@@ -80,6 +81,10 @@ function readConfig() {
         fallbackAfterMs: Number(read("mediaFallbackAfterMs", /mediaFallbackAfterMs:\s*(\d+)/)),
     };
 }
+
+// Codes for a connection that was made and then lost: the host is there. Any
+// other code means there was no connection (DNS, refused, timed out, bad TLS).
+const DROPPED = /^(ECONNRESET|EPIPE|HPE_\w+|UND_ERR_(?!CONNECT_TIMEOUT)\w+)$/;
 
 /** One request for one file, judged the way the app's browser would. */
 async function probe(gateway, { cid, sha256 }, { answerWithinMs, limitMs, probeTimeoutMs }) {
@@ -119,12 +124,13 @@ async function probe(gateway, { cid, sha256 }, { answerWithinMs, limitMs, probeT
         }
         return verdict("served", `HTTP ${res.status}`);
     } catch (e) {
-        // Our own abort proves slowness, not death; a connect-stage failure
-        // (no A record, refused, hijack IP that never completes) proves death.
-        const slow = e.name === "TimeoutError";
+        // Our own abort carries no code. It proves slowness, not death; a
+        // connect-stage failure (no A record, refused, hijack IP that never
+        // completes) proves death.
+        const code = e.cause?.code;
         return verdict(
-            answered || slow ? "degraded" : "dead",
-            slow ? "not finished" : e.cause?.code ?? e.name ?? String(e)
+            answered || !code || DROPPED.test(code) ? "degraded" : "dead",
+            code ?? e.cause?.message ?? String(e)
         );
     }
 }
@@ -160,6 +166,17 @@ export async function checkGateway(gateway, limits, content = CONTENT) {
     return { gateway, files, state };
 }
 
+/** Probe every gateway, each under the limits the app gives it in that place. */
+export function checkGateways({ gateways, limitMs, fallbackAfterMs }, content) {
+    return Promise.all(
+        gateways.map((gateway, i) => {
+            // The app moves on early from every gateway but the last.
+            const answerWithinMs = i < gateways.length - 1 ? fallbackAfterMs : limitMs;
+            return checkGateway(gateway, { limitMs, answerWithinMs }, content);
+        })
+    );
+}
+
 /** Everything that must fail the run, as messages. Empty means healthy. */
 export function findProblems(results) {
     const problems = [];
@@ -191,16 +208,7 @@ export function findProblems(results) {
 }
 
 async function main() {
-    const { gateways, limitMs, fallbackAfterMs } = readConfig();
-    // Every gateway but the last must answer before the app moves on from it.
-    const results = await Promise.all(
-        gateways.map((gateway, i) =>
-            checkGateway(gateway, {
-                limitMs,
-                answerWithinMs: i < gateways.length - 1 ? fallbackAfterMs : limitMs,
-            })
-        )
-    );
+    const results = await checkGateways(readConfig());
 
     for (const { gateway, state, files } of results) {
         const detail = files.map((f) => `${f.name}: ${f.detail}`).join("; ");

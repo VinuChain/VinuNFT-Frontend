@@ -11,9 +11,8 @@ const { maybeFetchIpfs, isAllowedHttpsUrl, UnsupportedMediaSource, MediaTooLarge
     ipfs.default || ipfs;
 const cfg = await import("../src/config.js");
 const config = cfg.default || cfg;
-const { checkGateway, findProblems, CONTENT, PROBE_TIMEOUT_MS } = await import(
-    "../scripts/check-gateways.mjs"
-);
+const { checkGateway, checkGateways, findProblems, readConfig, CONTENT, PROBE_TIMEOUT_MS } =
+    await import("../scripts/check-gateways.mjs");
 
 const realFetch = globalThis.fetch;
 function stubFetch(handler) {
@@ -154,8 +153,23 @@ test("a silent gateway is given up early, but the last one gets the full limit",
             init.signal.throwIfAborted();
             return okResponse("slow but there");
         });
+        const started = Date.now();
         assert.equal(await (await maybeFetchIpfs("ipfs://QmHangs")).text(), "slow but there");
         assert.equal(calls.length, config.ipfsGateways.length);
+        // The full limit is 5 s, so a single gateway given that long fails here.
+        assert.ok(Date.now() - started < 4000, "the silent gateways were not given up early");
+    });
+});
+
+test("a direct gateway link has no fallback, so it gets the full limit", async () => {
+    await withLimits({ mediaFallbackAfterMs: 20, mediaFetchTimeoutMs: 5000 }, async () => {
+        stubFetch(async (_url, init) => {
+            await new Promise((done) => setTimeout(done, 100));
+            init.signal.throwIfAborted();
+            return okResponse("slow but there");
+        });
+        const response = await maybeFetchIpfs(`${config.ipfsGateways[0]}/QmDirect`);
+        assert.equal(await response.text(), "slow but there");
     });
 });
 
@@ -407,8 +421,9 @@ const limits = { answerWithinMs: 1000, limitMs: 1000 };
 const cors = { "access-control-allow-origin": "*" };
 const check = (content = metadataOnly, override = {}) =>
     checkGateway(GATEWAY, { ...limits, ...override }, content);
-const noConnection = (code) => {
-    throw Object.assign(new TypeError("fetch failed"), { cause: { code } });
+/** Fail the way Node's fetch does when there is no answer. */
+const fail = (code, message) => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: { code, message } });
 };
 
 test("the monitor's pinned metadata is the real document, and it names the pinned image", async () => {
@@ -445,19 +460,25 @@ test("an answer a browser on the site could not use, twice, makes a gateway unus
     }
 });
 
-test("a gateway serves only if it has every file, not just the first", async () => {
-    for (const [status, state] of [[504, "degraded"], [404, "unusable"]]) {
-        stubFetch((url) =>
-            url.endsWith(CONTENT[0].cid) ? okResponse(METADATA_1, cors) : new Response("", { status })
-        );
+test("a gateway serves only if it has every file, and is dead only if none connects", async () => {
+    for (const [image, state] of [
+        [() => new Response("", { status: 504 }), "degraded"],
+        [() => new Response("", { status: 404 }), "unusable"],
+        [() => fail("ECONNREFUSED"), "degraded"],
+    ]) {
+        stubFetch((url) => (url.endsWith(CONTENT[0].cid) ? okResponse(METADATA_1, cors) : image()));
         assert.equal((await check(CONTENT)).state, state);
     }
 });
 
 test("one blip is retried, but a 429 is final", async () => {
-    const answers = [() => noConnection("ECONNRESET"), () => okResponse(METADATA_1, cors)];
-    stubFetch(() => answers.shift()());
-    assert.equal((await check()).state, "served");
+    const then = (second) => {
+        const answers = [() => fail("ECONNREFUSED"), second];
+        stubFetch(() => answers.shift()());
+        return check();
+    };
+    assert.equal((await then(() => okResponse(METADATA_1, cors))).state, "served");
+    assert.equal((await then(() => new Response("", { status: 429 }))).state, "rate-limited");
 
     const limited = stubFetch(() => new Response("slow down", { status: 429 }));
     assert.equal((await check(CONTENT)).state, "rate-limited");
@@ -466,20 +487,39 @@ test("one blip is retried, but a 429 is final", async () => {
 
 test("dead and unusable need both attempts to agree, and the log keeps both", async () => {
     for (const pair of [
-        [() => new Response("", { status: 504 }), () => noConnection("ECONNRESET")],
-        [() => noConnection("ECONNRESET"), () => okResponse("<html>", cors)],
+        [() => new Response("", { status: 504 }), () => fail("ECONNREFUSED")],
+        [() => fail("ECONNREFUSED"), () => okResponse("<html>", cors)],
     ]) {
         stubFetch(() => pair.shift()());
         const { state, files } = await check();
         assert.equal(state, "degraded");
-        assert.match(files[0].detail, /ECONNRESET/);
+        assert.match(files[0].detail, /ECONNREFUSED/);
         assert.match(files[0].detail, /HTTP (504|200)/);
     }
 });
 
-test("a host that never connects is dead, one that is only slow is not", async () => {
-    stubFetch(() => noConnection("UND_ERR_CONNECT_TIMEOUT"));
-    assert.equal((await check()).state, "dead");
+test("a host that never connects is dead, one that drops the connection or is slow is not", async () => {
+    const codes = ["ENOTFOUND", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT", "CERT_HAS_EXPIRED"];
+    for (const code of codes) {
+        stubFetch(() => fail(code));
+        assert.equal((await check()).state, "dead", code);
+    }
+    const dropsMidway = () => {
+        const body = new ReadableStream({
+            start: (controller) =>
+                controller.error(Object.assign(new TypeError("terminated"), { cause: { code: "ENOTFOUND" } })),
+        });
+        return new Response(body, { headers: cors });
+    };
+    for (const [why, answer] of [
+        ["reset", () => fail("ECONNRESET")],
+        ["closed without an answer", () => fail("UND_ERR_SOCKET")],
+        ["a redirect loop", () => fail(undefined, "redirect count exceeded")],
+        ["lost during the download", dropsMidway],
+    ]) {
+        stubFetch(answer);
+        assert.equal((await check()).state, "degraded", why);
+    }
     // Node gives up on connecting after 10 s (undici's default, checked about
     // every half second). Aborting before that would report it as slow.
     assert.ok(PROBE_TIMEOUT_MS >= 12000);
@@ -505,6 +545,29 @@ test("the right bytes too late for the app do not count as serving", async () =>
         assert.equal(state, "degraded");
         assert.match(files[0].detail, /too slow for the app/);
     }
+});
+
+test("the monitor holds each gateway to the limits the app gives it in that place", async () => {
+    assert.deepEqual(readConfig(), {
+        gateways: config.ipfsGateways,
+        limitMs: config.mediaFetchTimeoutMs,
+        fallbackAfterMs: config.mediaFallbackAfterMs,
+    });
+
+    const answerAfter = (ms) =>
+        stubFetch(async () => {
+            await new Promise((done) => setTimeout(done, ms));
+            return okResponse(METADATA_1, cors);
+        });
+    const states = async (limitMs, fallbackAfterMs) => {
+        const gateways = ["a", "b", "c"].map((name) => `https://${name}.example/ipfs`);
+        const results = await checkGateways({ gateways, limitMs, fallbackAfterMs }, metadataOnly);
+        return results.map((r) => r.state);
+    };
+    answerAfter(100);
+    assert.deepEqual(await states(5000, 20), ["degraded", "degraded", "served"]);
+    assert.deepEqual(await states(5000, 4000), ["served", "served", "served"]);
+    assert.deepEqual(await states(20, 20), ["degraded", "degraded", "degraded"]);
 });
 
 test("the monitor fails on fewer than two serving, and on any single bad gateway", () => {
