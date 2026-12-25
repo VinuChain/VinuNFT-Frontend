@@ -129,7 +129,7 @@ from uploading repeatedly.
     cannot overwrite.
 -   Buckets are namespaced by `VERCEL_ENV`. Preview deployments share the store
     with production, and without the namespace a wallet testing an upload on a
-    pull request would spend production's global window.
+    preview would spend production's global window.
 -   Error messages are safe to show to users and do not include secrets.
 -   Upload attempts emit one structured `vinunft.ipfs_upload` audit event with
     fixed `outcome`, `reason`, `uploadType`, and status fields.

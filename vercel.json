@@ -3,6 +3,12 @@
     "framework": "gatsby",
     "installCommand": "yarn install --frozen-lockfile",
     "buildCommand": "yarn build",
+    "git": {
+        "deploymentEnabled": {
+            "**": false,
+            "main": true
+        }
+    },
     "headers": [
         {
             "source": "/(.*)",
