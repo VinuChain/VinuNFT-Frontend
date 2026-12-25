@@ -151,19 +151,28 @@ const isApprovalRead = (data) =>
     data?.startsWith(nftIface.getSighash("isApprovedForAll"));
 
 /**
- * Let React draw only once the wallet has gone 20 timer turns without a call, so
- * it has always answered before the next drawing. The page then clears and
- * refills the owned amount in one go, and the List dialog stays mounted instead
- * of starting over. Turns and not milliseconds, because ethers waits a turn
- * between calls, and on a busy machine that has taken longer than any fixed wait.
+ * Make the page clear and refill the owned amount in one drawing, so the List
+ * dialog stays mounted instead of starting over. Otherwise the machine's speed
+ * decides. React works through this channel, and here it
+ * - takes one task per message. On a fast machine it would run the reads and the
+ *   next drawing in one go, before the wallet can answer anything;
+ * - gets the next message once the wallet has gone 20 timer turns without a
+ *   call. ethers waits a turn between calls, so they are all answered by then.
  */
 const drawLate = (page) =>
     page.addInitScript(() => {
+        // React stops after a task that seems to have used up its 5 ms. It reads
+        // the clock twice before the first one.
+        const now = performance.now.bind(performance);
+        let reads = null;
+        performance.now = () =>
+            now() + (reads !== null && ++reads > 2 ? 6 : 0);
+
         const Channel = window.MessageChannel;
         window.MessageChannel = function () {
-            const channel = new Channel();
-            const post = channel.port2.postMessage.bind(channel.port2);
-            channel.port2.postMessage = (message) => {
+            const { port1, port2 } = new Channel();
+            const post = port2.postMessage.bind(port2);
+            port2.postMessage = (message) => {
                 let calls = -1;
                 let quiet = 0;
                 const turn = () => {
@@ -175,7 +184,20 @@ const drawLate = (page) =>
                 };
                 turn();
             };
-            return channel;
+            Object.defineProperty(port1, "onmessage", {
+                set(handler) {
+                    port1.addEventListener("message", (event) => {
+                        reads = 0;
+                        try {
+                            handler(event);
+                        } finally {
+                            reads = null;
+                        }
+                    });
+                    port1.start();
+                },
+            });
+            return { port1, port2 };
         };
     });
 
