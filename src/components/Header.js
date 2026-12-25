@@ -68,17 +68,19 @@ export default function Header() {
 
     // Only Tab closes the menu: that moves the page, which a press or a tap
     // would miss. The first frame has the new focus, the second the new layout.
+    // A control can keep Tab, as an editor does to indent: then nothing happens.
     const shell = useRef(null);
     useEffect(() => {
-        const afterTab = () => {
+        const afterTab = (from) => {
             const node = document.activeElement;
+            if (node === from) return;
             if (node !== document.body && !shell.current?.contains(node)) {
                 flushSync(() => setActive(false));
             }
             requestAnimationFrame(() => keepInView(document.activeElement));
         };
-        const onKeyDown = ({ key }) => {
-            if (key === "Tab") requestAnimationFrame(afterTab);
+        const onKeyDown = ({ key, target }) => {
+            if (key === "Tab") requestAnimationFrame(() => afterTab(target));
         };
         document.addEventListener("keydown", onKeyDown);
         return () => document.removeEventListener("keydown", onKeyDown);

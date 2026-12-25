@@ -2074,8 +2074,8 @@ test(
     }
 );
 
-/** /mint/ filled in, with a wallet that has just failed to mint. */
-async function openMintWithError({ network, long = false, ...viewport }) {
+/** /mint/ filled in, with a wallet that has just failed to mint if `fails`. */
+async function openMint({ network, long, fails = true, ...viewport }) {
     const context = await browser.newContext();
     const page = await context.newPage();
     await installMockWallet(page, {
@@ -2100,10 +2100,12 @@ async function openMintWithError({ network, long = false, ...viewport }) {
     await page.locator('input[name="description"]').fill("No dialog");
     await page.locator("textarea.textarea").fill("Hello");
     const mint = page.locator("button", { hasText: /^Mint$/ });
-    await mint.click();
     const error = page.locator(ERROR_BANNER);
-    await error.waitFor({ timeout: CONDITION_TIMEOUT });
-    await mint.waitFor();
+    if (fails) {
+        await mint.click();
+        await error.waitFor({ timeout: CONDITION_TIMEOUT });
+        await mint.waitFor();
+    }
     await page.evaluate(() => scrollTo(0, 0));
     return { page, context, mint, error };
 }
@@ -2111,6 +2113,7 @@ async function openMintWithError({ network, long = false, ...viewport }) {
 // The header lies over the top of the window from 540px high. It is 80px, 181px
 // with the alert for a wallet on another network, and more with the menu open.
 for (const { how, menu, ...options } of [
+    { how: "with no open error", width: 375, height: 540, fails: false },
     { how: "in a short window", width: 568, height: 320 },
     { how: "at 400% zoom", width: 320, height: 256 },
     {
@@ -2131,12 +2134,10 @@ for (const { how, menu, ...options } of [
     { how: "with the menu open", width: 414, height: 896, menu: true },
 ]) {
     test(
-        `a control reached by keyboard is clear of an open error and the header ${how}`,
+        `a control reached by keyboard is clear of the header and an error ${how}`,
         { skip: !hasBuild },
         async () => {
-            const { page, context, mint, error } = await openMintWithError(
-                options
-            );
+            const { page, context, mint, error } = await openMint(options);
             const toggle = error.locator("[aria-expanded]");
             const burger = page.locator(".vinunft-header__burger");
             try {
@@ -2199,11 +2200,11 @@ for (const { how, menu, ...options } of [
                                             )
                                         ).bottom
                                     ),
-                                    to: box(
-                                        document.querySelector(
-                                            ".message.is-danger"
-                                        )
-                                    ).top,
+                                    to:
+                                        document
+                                            .querySelector(".message.is-danger")
+                                            ?.getBoundingClientRect().top ??
+                                        innerHeight,
                                     scrolled: scrollY,
                                     menu: Boolean(
                                         document.querySelector(
@@ -2303,6 +2304,115 @@ for (const { how, menu, ...options } of [
     );
 }
 
+/** How far the page is scrolled, once a key has had time to move it. */
+const scrolledTo = (page) =>
+    page.evaluate(async () => {
+        for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+        return scrollY;
+    });
+
+for (const [what, type, selector] of [
+    ["the Markdown editor", "text/markdown", ".w-md-editor-text-input"],
+    ["any text box", "text/plain", "textarea.textarea"],
+]) {
+    test(
+        `Tab that stays in ${what} does not move the page`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openMint({
+                width: 1280,
+                height: 650,
+                fails: false,
+            });
+            try {
+                await page.locator("select#content").selectOption(type);
+                const box = page.locator(selector);
+                await box.fill("One\nTwo\nThree");
+                if (type === "text/plain") {
+                    // The editor also hides the key from the page. This does
+                    // not, and keeps the focus in the same way.
+                    await box.evaluate((node) =>
+                        node.addEventListener("keydown", (event) =>
+                            event.preventDefault()
+                        )
+                    );
+                }
+                // Its top goes under the header, 80px high.
+                await box.evaluate((node) => {
+                    node.focus({ preventScroll: true });
+                    scrollBy(0, node.getBoundingClientRect().top - 40);
+                });
+                const before = await scrolledTo(page);
+                assert.ok(before > 0);
+                assert.ok(
+                    (await box.boundingBox()).y < 80,
+                    "it is not under the header"
+                );
+                await page.keyboard.press("Tab");
+                assert.equal(await scrolledTo(page), before);
+                assert.ok(
+                    await box.evaluate(
+                        (node) => node === document.activeElement
+                    )
+                );
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "Tab in an open dialog does not move the page behind it",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, mint } = await openMint({
+            width: 568,
+            height: 320,
+        });
+        try {
+            // With no description, minting asks first.
+            await page.locator('input[name="description"]').fill("");
+            await mint.evaluate((node) => node.click());
+            await page.locator(".modal button", { hasText: "Yes" }).waitFor();
+            await page.evaluate(() => scrollTo(0, 200));
+            const before = await scrolledTo(page);
+            assert.equal(before, 200);
+            for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab"]) {
+                await page.keyboard.press(key);
+                assert.equal(await scrolledTo(page), before, key);
+                assert.ok(
+                    await page.evaluate(() =>
+                        Boolean(document.activeElement.closest(".modal"))
+                    )
+                );
+            }
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "Tab out of the page's last link does not move the page",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint({
+            width: 1280,
+            height: 650,
+            fails: false,
+        });
+        try {
+            await page.locator(".vinunft-footer a").last().focus();
+            const before = await scrolledTo(page);
+            await page.keyboard.press("Tab");
+            assert.equal(await scrolledTo(page), before);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
 for (const { how, menu, ...options } of [
     { how: "with the alert", width: 1280, height: 650, network: "0x1" },
     { how: "in a short window", width: 568, height: 320 },
@@ -2312,7 +2422,7 @@ for (const { how, menu, ...options } of [
         `a mouse press moves nothing under an open error ${how}`,
         { skip: !hasBuild },
         async () => {
-            const { page, context, mint } = await openMintWithError(options);
+            const { page, context, mint } = await openMint(options);
             try {
                 if (menu) await page.locator(".vinunft-header__burger").click();
                 const frames = () =>
