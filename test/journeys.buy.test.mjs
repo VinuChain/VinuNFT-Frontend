@@ -1383,3 +1383,46 @@ test(
         }
     }
 );
+
+test(
+    "a late balance from before a Retry does not replace the newer one",
+    { skip: !hasBuild },
+    async () => {
+        const holding = (amount) =>
+            buyFixture({ balances: { [SELLER]: 10, [TEST_ACCOUNT]: amount } });
+        const { page, context } = await openNft({
+            ...holding(3),
+            ...paymentBalance("0"),
+        });
+        const owned = (amount) =>
+            page.getByText(`Owned: ${amount}`, { exact: true });
+        const retry = page.getByRole("button", { name: "Retry" }).first();
+        try {
+            await owned(3).waitFor();
+            await page.evaluate((read) => {
+                const wallet = window.ethereum;
+                const original = wallet.request.bind(wallet);
+                const released = new Promise((r) => (window.__release = r));
+                wallet.request = async (args) => {
+                    const answer = await original(args);
+                    const data = args.params?.[0]?.data ?? "";
+                    if (window.__held || !data.startsWith(read)) return answer;
+                    window.__held = true;
+                    await released;
+                    return answer;
+                };
+            }, `0x00fdd58e${TEST_ACCOUNT.slice(2).toLowerCase().padStart(64, "0")}`);
+            await retry.click();
+            await page.waitForFunction(() => window.__held);
+
+            await setChainAnswers(page, holding(5));
+            await retry.click();
+            await owned(5).waitFor();
+            await page.evaluate(() => window.__release());
+            await page.waitForTimeout(500);
+            assert.equal(await owned(5).count(), 1);
+        } finally {
+            await context.close();
+        }
+    }
+);

@@ -1,5 +1,5 @@
 import React from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
 import {
     defaultReadProvider,
@@ -422,6 +422,8 @@ function NFTDetail({ location }) {
     // === Listing info ===
 
     const [listingSellerBalances, setListingSellerBalances] = useState({});
+    // Reads of each address's balance so far, so only the newest one counts.
+    const balanceReads = useRef({});
 
     const activeListings = () => {
         return listings
@@ -574,13 +576,18 @@ function NFTDetail({ location }) {
             nftABI,
             readProvider
         );
+        const read = (balanceReads.current[sellerAddress] ?? 0) + 1;
+        balanceReads.current[sellerAddress] = read;
+        const isStale = () => balanceReads.current[sellerAddress] !== read;
         try {
             const balance = await nftContract.balanceOf(sellerAddress, id);
+            if (isStale()) return;
             setListingSellerBalances((currentBalance) => ({
                 ...currentBalance,
                 [sellerAddress]: balance.toNumber(),
             }));
         } catch (e) {
+            if (isStale()) return;
             setStandardError(formatError(e));
         }
     };
