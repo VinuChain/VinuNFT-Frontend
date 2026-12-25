@@ -177,7 +177,10 @@ const isPlain = (text) =>
 const plainText = (e) =>
     causesOf(e)
         .flatMap(textsOf)
-        .flatMap((text) => [text, text.match(/"message":\s*"([^"]+)"/)?.[1]])
+        .flatMap((text) => [
+            text,
+            text.match(/"(?:message|error)":\s*"([^"]+)"/)?.[1],
+        ])
         .find(isPlain);
 
 /** What happened, for a person to read. The raw error goes to the console only. */

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { ethers } from "ethers";
 
@@ -174,7 +175,8 @@ function fakeLogProvider(logs, head) {
         asked,
         getNetwork: async () => ({ chainId: 207 }),
         resolveName: async (name) => name,
-        getBlockNumber: async () => head,
+        // The chain moves on between two reads of the head.
+        getBlockNumber: async () => head++,
         formatter: { filterLog: (log) => log },
         getLogs,
         send: async (method, [filter]) => {
@@ -272,7 +274,7 @@ test("getEvents: a batch transfer is fetched at all", async () => {
 // The rows the scan per contract gave before it was replaced, on the same logs:
 // [type, token, block, amount, price].
 const ROWS = {
-    text: [
+    "text 1": [
         ["mint", 1, 3694261, 100, null],
         ["list", 1, 3694276, 1, "50.0"],
         ["list", 1, 3694923, 5, "50.0"],
@@ -285,9 +287,8 @@ const ROWS = {
         ["list", 1, 3698007, 4, "50.0"],
         ["purchase", 1, 3698029, 1, "50.0"],
     ],
-    image: [
-        ["mint", 1, 2406212, 10, null],
-    ],
+    "image 1": [["mint", 1, 2406212, 10, null]],
+    "image 2": [["mint", 2, 7010813, 1, null]],
     activity: [
         ["mint", 1, 2406212, 10, null],
         ["mint", 1, 3694261, 100, null],
@@ -344,12 +345,32 @@ const rowsOf = (events) =>
         row.price ?? null,
     ]);
 
-for (const type of ["text", "image"]) {
-    test(`getEvents: the history of ${type} 1 costs one scan, and its rows are unchanged`, async () => {
+/** Every field of every row, addresses and hashes included. */
+const digestOf = (events) =>
+    createHash("sha256")
+        .update(JSON.stringify(parseHistory(events)))
+        .digest("hex");
+const DIGESTS = {
+    "text 1":
+        "63ba57882b2ee176b9d0dff20f5e6e609678fe5d229be33ec2199dc7ad1bd7ab",
+    "image 1":
+        "312283bf35516b9eb4bb2425c4230671294e4784be993432ea4dda2384b71a92",
+    "image 2":
+        "902d54b4b653d599cf65b9c89459780e0695d3749131d66fa39a3d7f99243b1a",
+    activity:
+        "303f619f7dadb9a6dd461b1db938679b31ca317a24a23d244f99ee8a949e3732",
+};
+
+for (const [type, id] of [
+    ["text", 1],
+    ["image", 1],
+    ["image", 2],
+]) {
+    test(`getEvents: the history of ${type} ${id} costs one scan, and its rows are unchanged`, async () => {
         _resetLogCache();
         const { provider, marketplace, ...nfts } = deployed();
         const events = await getEvents(
-            1,
+            id,
             nfts[type],
             marketplace,
             null,
@@ -357,7 +378,8 @@ for (const type of ["text", "image"]) {
             FIRST.marketplace
         );
 
-        assert.deepEqual(rowsOf(events), ROWS[type]);
+        assert.deepEqual(rowsOf(events), ROWS[`${type} ${id}`]);
+        assert.equal(digestOf(events), DIGESTS[`${type} ${id}`]);
         assert.equal(provider.asked.length, RANGES);
     });
 }
@@ -389,5 +411,6 @@ test("getAllEvents: both collections answer from one scan, and the rows are unch
 
     assert.equal(head, fixture.capturedAtBlock);
     assert.deepEqual(rowsOf(events), ROWS.activity);
+    assert.equal(digestOf(events), DIGESTS.activity);
     assert.equal(provider.asked.length, RANGES);
 });

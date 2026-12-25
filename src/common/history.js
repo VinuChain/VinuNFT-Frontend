@@ -2,7 +2,7 @@ import { ethers } from "ethers";
 import { atom } from "recoil";
 import { formatTokenAmount } from "./utils";
 import { tokenAddressToId } from "./user";
-import { queryFilterChunked, readWithRetry, scanContracts } from "./eventScan";
+import { queryFilterChunked, scanContracts } from "./eventScan";
 
 const blockToDateState = atom({
     key: "blockToDateState",
@@ -196,8 +196,7 @@ const getTransferEvents = async (
  * block answers from the cache.
  */
 const scanToHead = async (targets) => {
-    const { provider } = targets[0].contract;
-    const head = await readWithRetry(provider, () => provider.getBlockNumber());
+    const head = await targets[0].contract.provider.getBlockNumber();
     await scanContracts(targets, head);
     return head;
 };

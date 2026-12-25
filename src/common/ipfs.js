@@ -51,6 +51,9 @@ async function uploadToIpfs(payload, auth) {
             "Content-Type": "application/json",
         },
         body: JSON.stringify({ ...payload, auth }),
+    }).catch((error) => {
+        console.error(error);
+        throw new Error("The upload service could not be reached. Try again.");
     });
 
     if (!response.ok) {

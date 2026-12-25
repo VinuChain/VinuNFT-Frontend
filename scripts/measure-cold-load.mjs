@@ -78,6 +78,7 @@ function readState() {
     const error =
         text(".notification.is-danger") ||
         text(".nft-scan-error") ||
+        text(".nft-history-error") ||
         text(".standard-error-body") ||
         null;
 
@@ -121,7 +122,9 @@ async function recordRpc(page) {
             method: event.request.method,
             preflight: event.type === "Preflight",
             calls: event.request.postData
-                ? [JSON.parse(event.request.postData)].flat().map((c) => c.method)
+                ? [JSON.parse(event.request.postData)]
+                      .flat()
+                      .map((c) => c.method)
                 : [],
             status: null,
         });
@@ -160,7 +163,8 @@ async function loadTab({ page, requests }, url, timeoutMs) {
         }
         if (state?.data) seen.dataMs ??= now;
         if (state?.history) seen.historyMs ??= now;
-        const loaded = seen.dataMs !== null && (!isNft || seen.historyMs !== null);
+        const loaded =
+            seen.dataMs !== null && (!isNft || seen.historyMs !== null);
         // /nft can show an error and still finish; the other pages replace
         // their data with it.
         if (loaded || (seen.errorMs !== null && !isNft)) break;
@@ -218,7 +222,9 @@ async function measure(url, tabs, timeoutMs) {
 
 /** This machine's open connections to the RPC's addresses. */
 async function rpcConnections() {
-    const addresses = (await lookup(RPC_HOST, { all: true })).map((a) => a.address);
+    const addresses = (await lookup(RPC_HOST, { all: true })).map(
+        (a) => a.address
+    );
     const table = execFileSync("netstat", ["-n"], { encoding: "utf8" });
     return table
         .split(/\r?\n/)
@@ -231,15 +237,23 @@ async function headBlock() {
     const response = await fetch(RPC, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
+        body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "eth_blockNumber",
+            params: [],
+        }),
     });
-    if (!response.ok) throw new Error(`eth_blockNumber: HTTP ${response.status}`);
+    if (!response.ok)
+        throw new Error(`eth_blockNumber: HTTP ${response.status}`);
     return parseInt((await response.json()).result, 16);
 }
 
 const connections = await rpcConnections();
 console.log(
-    `${args.label || "run"} against ${args.origin}, ${new Date().toISOString()}\n` +
+    `${args.label || "run"} against ${
+        args.origin
+    }, ${new Date().toISOString()}\n` +
         `netstat -n, connections to ${RPC_HOST} before the runs: ` +
         (connections.length ? `\n${connections.join("\n")}` : "none")
 );
@@ -291,7 +305,13 @@ if (args.out) {
     writeFileSync(
         args.out,
         JSON.stringify(
-            { label: args.label, origin: args.origin, head, connections, results },
+            {
+                label: args.label,
+                origin: args.origin,
+                head,
+                connections,
+                results,
+            },
             null,
             2
         )

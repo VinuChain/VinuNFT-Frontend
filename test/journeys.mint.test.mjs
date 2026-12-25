@@ -339,3 +339,28 @@ test(
         }
     }
 );
+
+test(
+    "a mint that was sent but not read says not to send it again",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint();
+        try {
+            await page.locator("select#content").selectOption("text/plain");
+            await fillCommon(page, { title: "Sent", description: "Unread" });
+            await page.locator("textarea.textarea").fill("Hello");
+            await waitForQuote(page);
+            await page.evaluate(() => {
+                window.__walletErrors = { eth_getTransactionReceipt: true };
+            });
+            await mintButton(page).click();
+            await waitForTextMatch(
+                page.locator(".standard-error-body"),
+                /was sent.*Do not send it again/is
+            );
+            assert.equal((await sends(page)).length, 1);
+        } finally {
+            await context.close();
+        }
+    }
+);

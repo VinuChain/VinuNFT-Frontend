@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Header } from "../components";
 
 import config from "../config";
 import { v1 } from "../common/abi";
 
-import { defaultReadProvider, useReadProvider } from "../common/provider";
+import { defaultReadProvider } from "../common/provider";
 import { ethers } from "ethers";
 import { getAllEvents, parseHistory, scanToHead } from "../common/history";
 import { formatError } from "../common/error";
@@ -21,8 +21,6 @@ export default function Activity() {
     // time it renders. Both blocks are read, so the lag shown is measured
     // rather than assumed to be zero.
     const [coverage, setCoverage] = useState(null);
-
-    const [readProvider] = useReadProvider();
 
     const queryEvents = async () => {
         setError(null);
@@ -104,7 +102,10 @@ export default function Activity() {
 
     useEffect(() => {
         queryEvents();
-    }, [readProvider]);
+    }, []);
+
+    // One array per scan: NFTHistory reads its block times when it changes.
+    const history = useMemo(() => parseHistory(events), [events]);
 
     return (
         <>
@@ -137,7 +138,7 @@ export default function Activity() {
                             </button>
                         </div>
                     ) : (
-                        <NFTHistory history={parseHistory(events)} />
+                        <NFTHistory history={history} />
                     )}
                 </div>
             </div>

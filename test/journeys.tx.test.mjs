@@ -347,7 +347,27 @@ test(
             );
 
             answer();
-            await waitForTextMatch(toast, /mined/i);
+            await waitForTextMatch(toast, /mined.*Reload the page/is);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a toast shows the whole reason, however long",
+    { skip: !hasBuild },
+    async () => {
+        const reason =
+            "The seller no longer holds as many editions as this listing offers";
+        const { page, context } = await openNft({
+            chain: { estimateGasError: `execution reverted: ${reason}` },
+        });
+        try {
+            await clickBuy(page);
+            const toast = toasts(page).first();
+            await waitForTextMatch(toast, /failed/i);
+            assert.ok((await toast.textContent()).includes(reason));
         } finally {
             await context.close();
         }

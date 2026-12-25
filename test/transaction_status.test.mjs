@@ -284,11 +284,12 @@ test("an unread transaction is still there after a reload", () => {
     const entries = nextStoredTransactions(
         {},
         4,
-        { status, hash, name: "Mint" },
+        { status, hash, unread: true, name: "Mint" },
         NOW
     );
 
     assert.equal(entries[4].hash, SENT.hash);
+    assert.equal(entries[4].unread, true);
 });
 
 test("a watch asks again when the RPC does not answer", async () => {
@@ -305,10 +306,49 @@ test("a watch asks again when the RPC does not answer", async () => {
     await restoreUnresolved(
         [{ id: 1, status: "approved", hash: SENT.hash }],
         provider,
-        (id, status) => updates.push([id, status.status]),
+        (id, status) => updates.push([id, status.status, status.watched]),
         1
     );
 
     assert.equal(asked, 3);
-    assert.deepEqual(updates, [[1, "success"]]);
+    assert.deepEqual(updates, [[1, "success", true]]);
+});
+
+test("an error after the receipt arrived is not reported as a failure", () => {
+    // Building the success message can throw. The watch then finds the receipt.
+    const result = classifyTransactionError(
+        new Error("Could not find token ID in transaction receipt."),
+        SENT
+    );
+
+    assert.equal(result.status, "approved");
+    assert.equal(result.unread, true);
+});
+
+test("a watch never outlives its bound, even if its timer fires late", async (t) => {
+    let now = NOW;
+    t.mock.method(Date, "now", () => now);
+    const waits = [];
+    const provider = {
+        waitForTransaction: async (hash, confirmations, wait) => {
+            waits.push(wait);
+            if (waits.length === 1) {
+                now += 60000;
+            } else {
+                // Close to the end, and past it before the retry fires.
+                now = NOW + RESTORE_WATCH_MS - 100;
+                setTimeout(() => (now += 60000), 0);
+            }
+            throw unanswered();
+        },
+    };
+
+    await restoreUnresolved(
+        [{ id: 1, status: "approved", hash: SENT.hash }],
+        provider,
+        () => assert.fail("nothing is known, so nothing is reported"),
+        5
+    );
+
+    assert.deepEqual(waits, [RESTORE_WATCH_MS, RESTORE_WATCH_MS - 60000]);
 });

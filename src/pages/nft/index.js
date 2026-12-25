@@ -1,5 +1,5 @@
 import React from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRecoilState, useSetRecoilState } from "recoil";
 import {
     defaultReadProvider,
@@ -628,22 +628,14 @@ function NFTDetail({ location }) {
         if (!id) {
             return;
         }
-        let current = true;
         setHistoryError(null);
-        queryEvents().then(
-            (events) => {
-                if (current) setEvents(events);
-            },
-            (e) => {
-                if (!current) return;
-                // Events from before this read no longer describe the token.
-                setEvents(null);
-                setHistoryError(formatError(e));
-            }
-        );
-        return () => {
-            current = false;
-        };
+        // Answers arrive in order: a later scan of the same contracts waits for
+        // the one before it.
+        queryEvents().then(setEvents, (e) => {
+            // Events from before this read no longer describe the token.
+            setEvents(null);
+            setHistoryError(formatError(e));
+        });
     }, [updateTracker, id, reload, historyReload]);
 
     useEffect(() => {
@@ -672,7 +664,7 @@ function NFTDetail({ location }) {
     // parseHistory already runs for the History tab; the mint row inside it is
     // the transaction this token came into existence in, so provenance costs no
     // extra read. Undefined until the event scan resolves.
-    const historyRows = parseHistory(events);
+    const historyRows = useMemo(() => parseHistory(events), [events]);
     const mintRow = historyRows?.find((row) => row.type === "mint") ?? null;
 
     // Derived only from validated route parameters, never from token metadata.

@@ -66,6 +66,7 @@ const transactionListenersState = atom({
     hash: string,
     errorMessage [only if status == 'error']: string
     unread [only if status == 'approved']: true once its result could not be read
+    watched [only if finished]: true if its page did not see it finish
 }
 */
 // Pending = not approved yet
@@ -140,6 +141,7 @@ const nextStoredTransactions = (stored, transactionId, status, now) => {
         status: status.status,
         hash: status.hash,
         errorMessage: status.errorMessage,
+        unread: status.unread,
         // Age is measured from the last real change, not from the last
         // write. Restoring rewrites every entry, so a `now` here
         // would keep a transaction that never mines alive forever.
@@ -193,23 +195,19 @@ const writeStoredTransaction = (transactionId, status) => {
 const RESTORE_WATCH_MS = 10 * 60 * 1000;
 const RESTORE_RETRY_MS = 15 * 1000;
 
-/** The receipt, asked for again when the RPC does not answer, within the bound. */
+/** The receipt, asked for again when the RPC does not answer, or null. */
 const watchReceipt = async (hash, provider, retryMs) => {
     const deadline = Date.now() + RESTORE_WATCH_MS;
-    for (;;) {
+    // ethers takes a wait of 0 or less as "for ever", so none is ever passed.
+    for (let left; (left = deadline - Date.now()) > 0; ) {
         try {
-            return await provider.waitForTransaction(
-                hash,
-                1,
-                deadline - Date.now()
-            );
+            return await provider.waitForTransaction(hash, 1, left);
         } catch (e) {
-            if (Date.now() + retryMs >= deadline) {
-                throw e;
-            }
+            console.log(e);
             await new Promise((resolve) => setTimeout(resolve, retryMs));
         }
     }
+    return null;
 };
 
 const restoreUnresolved = (
@@ -225,19 +223,12 @@ const restoreUnresolved = (
                     entry.status === "pending" || entry.status === "approved"
             )
             .map(async (entry) => {
-                try {
-                    const resolved = statusFromReceipt(
-                        entry,
-                        await watchReceipt(entry.hash, provider, retryMs)
-                    );
-                    if (resolved) {
-                        update(entry.id, resolved);
-                    }
-                } catch (e) {
-                    // An unreachable RPC or an expired watch leaves the entry
-                    // pending, which is the honest answer: we do not know the
-                    // outcome.
-                    console.log(e);
+                const resolved = statusFromReceipt(
+                    entry,
+                    await watchReceipt(entry.hash, provider, retryMs)
+                );
+                if (resolved) {
+                    update(entry.id, { ...resolved, watched: true });
                 }
             })
     );
@@ -430,6 +421,11 @@ const useTransactionHelper = () => {
 
             console.log(e);
             if (status === "approved") {
+                // As ethers does when its own lookup fails after sending, so
+                // that formatError never tells a caller to send it again.
+                if (Object.isExtensible(e)) {
+                    e.transactionHash = hash;
+                }
                 const entry = {
                     id: transactionId,
                     name: transactionName,

@@ -5,6 +5,8 @@ const { uploadJSONToIpfs, clearUploadCache } = await import(
     "../src/common/ipfs.js"
 );
 
+const { formatError } = await import("../src/common/error.js");
+
 const realFetch = globalThis.fetch;
 
 function harness() {
@@ -65,4 +67,31 @@ test("clearing the cache makes the next upload real again", async () => {
     await uploadJSONToIpfs({ name: "A" }, walletProvider);
 
     assert.equal(calls.uploads, 2);
+});
+
+test("an upload service that cannot be reached is not called a busy RPC", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const { walletProvider } = harness();
+    globalThis.fetch = async () => {
+        throw new TypeError("Failed to fetch");
+    };
+
+    await assert.rejects(uploadJSONToIpfs({ name: "A" }, walletProvider), (e) => {
+        assert.match(formatError(e), /^The upload service could not be reached/);
+        return true;
+    });
+});
+
+test("a refused upload says why", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const { walletProvider } = harness();
+    globalThis.fetch = async () =>
+        new Response(JSON.stringify({ error: "Upload rate limit exceeded." }), {
+            status: 429,
+        });
+
+    await assert.rejects(uploadJSONToIpfs({ name: "A" }, walletProvider), (e) => {
+        assert.equal(formatError(e), "Upload rate limit exceeded.");
+        return true;
+    });
 });
