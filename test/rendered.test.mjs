@@ -1516,16 +1516,21 @@ const ERROR_BANNER = ".message.is-danger";
 async function openWithFailingRead(path, viewport, { wallet = false } = {}) {
     const message = `the node refused this read ${"0x8974168eC4c9".repeat(60)}`;
     const nftType = new URL(path, origin).searchParams.get("type") ?? "text";
-    const answers = nftPageAnswers({
-        nftType,
-        uri: onChain({ name: "A token", description: "Words" }),
-    });
+    const uri = onChain({ name: "A token", description: "Words" });
+    const answers = {
+        ...nftPageAnswers({ nftType, id: 1, uri }),
+        ...nftPageAnswers({ nftType, id: 2, uri }),
+    };
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
     if (wallet) await installMockWallet(page);
     await routeOffline(page, origin, {
-        rpc: { eth_call: (body) => answerCall(answers, body) },
+        rpc: {
+            eth_call: (body) => answerCall(answers, body),
+            eth_blockNumber: EARLY_BLOCK,
+        },
     });
+    let refusing = true;
     let fail;
     const held = new Promise((resolve) => (fail = resolve));
     // A read whose refusal opens the error and changes nothing else. The
@@ -1543,7 +1548,7 @@ async function openWithFailingRead(path, viewport, { wallet = false } = {}) {
         const body = JSON.parse(route.request().postData() || "{}");
         const misses = [];
         if (body.method === "eth_call") answerCall(refused, body, misses);
-        if (body.method !== "eth_call" || misses.length > 0) {
+        if (!refusing || body.method !== "eth_call" || misses.length > 0) {
             return route.fallback();
         }
         holding++;
@@ -1564,6 +1569,9 @@ async function openWithFailingRead(path, viewport, { wallet = false } = {}) {
     await waitForHydration(page);
     if (path.startsWith("/nft/")) {
         await page.locator("h1", { hasText: "A token" }).waitFor();
+        // The scan for its events shows nothing until it is over, and then
+        // makes the page shorter.
+        await page.getByText("No mint event found").waitFor();
     }
     // Everything else on the page has its answer once two looks half a second
     // apart agree. The network never goes idle: the test holds one read.
@@ -1579,7 +1587,8 @@ async function openWithFailingRead(path, viewport, { wallet = false } = {}) {
         { label: `${path} to finish loading` }
     );
     assert.ok(holding > 0, `${path} no longer makes the read to refuse`);
-    return { page, context, fail, banner: page.locator(ERROR_BANNER) };
+    const recover = () => (refusing = false);
+    return { page, context, fail, recover, banner: page.locator(ERROR_BANNER) };
 }
 
 /**
@@ -1597,6 +1606,34 @@ const coveredBy = (locator, down = 0.5) =>
             ? null
             : hit?.outerHTML.slice(0, 160) ?? "off screen";
     }, down);
+
+/** Positions to a hundredth of a pixel: Firefox's differ by less when scrolled. */
+const steady = (value) =>
+    JSON.parse(JSON.stringify(value), (_, v) =>
+        typeof v === "number" ? Math.round(v * 100) / 100 : v
+    );
+
+/** The wallets in the open picker, once nothing lies on any of them. */
+async function walletsInReach(page) {
+    const wallets = page.locator(".web3modal-provider-wrapper");
+    await wallets.nth(1).waitFor();
+    for (const wallet of await wallets.all()) {
+        // In a short window the picker scrolls.
+        await wallet.scrollIntoViewIfNeeded();
+        // Near both edges too: something could reach part of a row.
+        for (const down of [0.1, 0.5, 0.9]) {
+            let cover;
+            await waitUntil(
+                async () => (cover = await coveredBy(wallet, down)) === null,
+                { timeout: 5000, label: "the picker to fade in" }
+            ).catch((cause) => {
+                throw new Error(`a wallet is under ${cover}`, { cause });
+            });
+        }
+        await wallet.click({ trial: true });
+    }
+    return wallets;
+}
 
 /** How far the page scrolls past its footer. A scroll height is whole pixels. */
 const roomBelow = (page) =>
@@ -1631,16 +1668,18 @@ for (const [label, viewport] of [
             async () => {
                 const { page, context, fail, banner } =
                     await openWithFailingRead(path, viewport);
-                const places = () =>
-                    page.evaluate(
-                        (selector) =>
-                            [selector, "footer"].map((s) => {
-                                const { top, left, width } = document
-                                    .querySelector(s)
-                                    .getBoundingClientRect();
-                                return [s, top + scrollY, left, width];
-                            }),
-                        content
+                const places = async () =>
+                    steady(
+                        await page.evaluate(
+                            (selector) =>
+                                [selector, "footer"].map((s) => {
+                                    const { top, left, width } = document
+                                        .querySelector(s)
+                                        .getBoundingClientRect();
+                                    return [s, top + scrollY, left, width];
+                                }),
+                            content
+                        )
                     );
                 try {
                     assert.equal(await banner.count(), 0);
@@ -1652,13 +1691,15 @@ for (const [label, viewport] of [
                     assert.deepEqual(await places(), settled, "it opened");
 
                     // The last line of the page can be read above the error.
-                    const end = () =>
-                        page.evaluate(() => ({
-                            scrolled: scrollY,
-                            last: document
-                                .querySelector(".vinunft-footer__inner")
-                                .getBoundingClientRect().bottom,
-                        }));
+                    const end = async () =>
+                        steady(
+                            await page.evaluate(() => ({
+                                scrolled: scrollY,
+                                last: document
+                                    .querySelector(".vinunft-footer__inner")
+                                    .getBoundingClientRect().bottom,
+                            }))
+                        );
                     await page.evaluate(() =>
                         scrollTo(0, document.documentElement.scrollHeight)
                     );
@@ -1775,36 +1816,12 @@ for (const [label, viewport] of [
                 assert.equal(await coveredBy(connect), null);
 
                 await connect.click();
-                const wallets = page.locator(".web3modal-provider-wrapper");
-                await wallets.nth(1).waitFor();
-                // The menu stays open over the picker, with or without an
-                // error, so it is closed to see what the error covers. That is
-                // https://github.com/VinuChain/VinuNFT-Frontend/issues/128
-                if (inMenu) await burger.click();
-                for (const wallet of await wallets.all()) {
-                    // Near both edges too: the error could reach part of a row.
-                    for (const down of [0.1, 0.5, 0.9]) {
-                        let cover;
-                        await waitUntil(
-                            async () =>
-                                (cover = await coveredBy(wallet, down)) ===
-                                null,
-                            { timeout: 5000, label: "the picker to fade in" }
-                        ).catch((cause) => {
-                            throw new Error(`a wallet is under ${cover}`, {
-                                cause,
-                            });
-                        });
-                    }
-                }
-                for (const wallet of await wallets.all()) {
-                    await wallet.click({ trial: true });
-                }
-
+                const wallets = await walletsInReach(page);
                 // Closed by a click beside it, over the error. The error is
                 // still there, and can be closed too.
                 await page.mouse.click(20, viewport.height - 20);
                 await wallets.first().waitFor({ state: "hidden" });
+                if (inMenu) await burger.click();
                 const close = banner.locator(".delete");
                 assert.equal(await coveredBy(close), null);
                 await close.click();
@@ -1851,6 +1868,64 @@ test(
 );
 
 test(
+    "the room for an open error is gone on the next item",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, recover, banner } =
+            await openWithFailingRead("/nft/?type=text&id=1", PHONE);
+        try {
+            fail();
+            await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+            await banner.locator(".delete").click();
+            await banner.waitFor({ state: "detached" });
+            assert.notEqual(await roomBelow(page), 0);
+
+            recover();
+            // What a link to another item does. The address is the same page.
+            await page.evaluate(() => {
+                window.__sameDocument = true;
+                window.___navigate("/nft/?type=text&id=2");
+            });
+            await page
+                .locator(".nft-provenance dd", { hasText: /^2$/ })
+                .waitFor();
+            await page.locator("h1", { hasText: "A token" }).waitFor();
+            assert.ok(await page.evaluate(() => window.__sameDocument));
+            assert.equal(await roomBelow(page), 0);
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+test("an open error prints once, in full", { skip: !hasBuild }, async () => {
+    const { page, context, fail, banner } = await openWithFailingRead("/", {
+        width: 1280,
+        height: 400,
+    });
+    try {
+        fail();
+        await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+        await page.emulateMedia({ media: "print" });
+        assert.deepEqual(
+            await banner.evaluate((node) => {
+                const body = node.querySelector(".message-body");
+                return {
+                    position: getComputedStyle(node).position,
+                    cut: body.scrollHeight - body.clientHeight,
+                };
+            }),
+            { position: "static", cut: 0 }
+        );
+        assert.equal(await roomBelow(page), 0);
+    } finally {
+        fail();
+        await context.close();
+    }
+});
+
+test(
     "a link reached by keyboard is never under an open error",
     { skip: !hasBuild },
     async () => {
@@ -1863,19 +1938,30 @@ test(
             await banner.waitFor({ timeout: CONDITION_TIMEOUT });
             const { y } = await banner.boundingBox();
             const reached = [];
-            for (let i = 0; i < 60; i++) {
-                await page.keyboard.press("Tab");
-                const link = await page.evaluate(() => {
+            const focused = (moving) =>
+                page.evaluate((moving) => {
                     const node = document.activeElement;
+                    // Past the last link some browsers leave the focus there.
+                    if (moving && node === window.__reached) return null;
+                    window.__reached = node;
                     return node.closest(".vinunft-footer")
                         ? {
                               href: node.href,
                               bottom: node.getBoundingClientRect().bottom,
                           }
                         : null;
-                });
-                if (link) reached.push(link);
-                else if (reached.length > 0) break;
+                }, moving);
+            for (let i = 0; i < 60; i++) {
+                await page.keyboard.press("Tab");
+                let link = await focused(true);
+                if (link) {
+                    // Firefox scrolls to it a moment later.
+                    await waitUntil(
+                        async () => (link = await focused(false)).bottom <= y,
+                        { timeout: 1000, label: "the page to scroll" }
+                    ).catch(() => {});
+                    reached.push(link);
+                } else if (reached.length > 0) break;
             }
             const links = await page.locator(".vinunft-footer a").count();
             assert.equal(reached.length, links, JSON.stringify(reached));
@@ -1891,18 +1977,18 @@ test(
     }
 );
 
-// On a phone toasts are as wide as the window. At 1000px they would lie on the
-// error if they did not move, at 1119px they just miss it, and at 1280px they
-// stay in their corner. In a phone on its side only one of two toasts fits.
+// On a phone toasts are as wide as the window, and three do not fit above the
+// error. From 560px, such as a phone on its side, they fit beside it.
 for (const { toasts = 1, ...viewport } of [
     PHONE,
+    { ...PHONE, toasts: 3 },
+    { width: 568, height: 320 },
     { width: 667, height: 375, toasts: 2 },
     { width: 1000, height: 800 },
-    { width: 1119, height: 800 },
     { width: 1280, height: 800 },
 ]) {
     test(
-        `an error on /mint/ moves nothing and leaves dialogs and toasts usable at ${viewport.width}px`,
+        `an error on /mint/ moves nothing and leaves the page usable at ${viewport.width}px, toasts: ${toasts}`,
         { skip: !hasBuild },
         async () => {
             const context = await browser.newContext();
@@ -1920,13 +2006,15 @@ for (const { toasts = 1, ...viewport } of [
                 await page.locator("textarea.textarea").fill("Hello");
                 // The form's own last change, a line above the button.
                 await page.getByText("Estimated network fee").waitFor();
-                const places = () =>
-                    page.evaluate(() =>
-                        ["h1", "footer"].map(
-                            (s) =>
-                                document
-                                    .querySelector(s)
-                                    .getBoundingClientRect().top + scrollY
+                const places = async () =>
+                    steady(
+                        await page.evaluate(() =>
+                            ["h1", "footer"].map(
+                                (s) =>
+                                    document
+                                        .querySelector(s)
+                                        .getBoundingClientRect().top + scrollY
+                            )
                         )
                     );
                 const settled = await places();
@@ -1943,6 +2031,7 @@ for (const { toasts = 1, ...viewport } of [
                 const mint = page.locator("button", { hasText: /^Mint$/ });
                 const yes = page.locator(".modal button", { hasText: "Yes" });
                 const error = page.locator(ERROR_BANNER);
+                const burger = page.locator(".vinunft-header__burger");
                 const allToasts = page.locator(".Toastify__toast");
                 const countToasts = (n) =>
                     waitUntil(async () => (await allToasts.count()) === n, {
@@ -1951,9 +2040,11 @@ for (const { toasts = 1, ...viewport } of [
 
                 // No description, so minting asks first. The wallet then says
                 // no, which raises the error and a toast together.
+                // Pressed from script: the last toast can lie on them.
                 for (let n = 1; n <= toasts; n++) {
-                    await mint.click();
-                    await yes.click();
+                    for (const button of [mint, yes]) {
+                        await button.evaluate((node) => node.click());
+                    }
                     await countToasts(n);
                     await error.waitFor({ timeout: CONDITION_TIMEOUT });
                     await mint.waitFor();
@@ -1993,6 +2084,7 @@ for (const { toasts = 1, ...viewport } of [
                     error.locator(".message-body"),
                     toast,
                     dismissToast,
+                    ...((await burger.isVisible()) ? [burger] : []),
                 ]) {
                     assert.equal(await coveredBy(part), null);
                 }
@@ -2010,6 +2102,13 @@ for (const { toasts = 1, ...viewport } of [
                     `the page ends at ${last}`
                 );
 
+                // With an error or without, more than one toast reaches the
+                // buttons of a dialog on a phone.
+                let shown = toasts;
+                while (viewport.width < 560 && shown > 1) {
+                    await dismissToast.click();
+                    await countToasts(--shown);
+                }
                 await mint.click();
                 await yes.waitFor();
                 assert.ok(
@@ -2046,8 +2145,20 @@ for (const { toasts = 1, ...viewport } of [
                     }
                 }
 
-                // Each can be dismissed, and the toasts go back to their place.
+                // The wallet picker is above both.
                 await page.locator(".modal button", { hasText: "No" }).click();
+                const inMenu = await burger.isVisible();
+                if (inMenu) await burger.click();
+                await page
+                    .locator("button", { hasText: "Change Wallet" })
+                    .first()
+                    .click();
+                const wallets = await walletsInReach(page);
+                await page.mouse.click(5, viewport.height - 5);
+                await wallets.first().waitFor({ state: "hidden" });
+                if (inMenu) await burger.click();
+
+                // Each can be dismissed, and the toasts go back to their place.
                 await error.locator(".delete").click();
                 await error.waitFor({ state: "detached" });
                 assert.deepEqual(await places(), settled, "it closed");
@@ -2057,7 +2168,7 @@ for (const { toasts = 1, ...viewport } of [
                         .evaluate((node) => getComputedStyle(node).bottom),
                     toastPlace
                 );
-                for (let left = toasts - 1; left >= 0; left--) {
+                for (let left = shown - 1; left >= 0; left--) {
                     await dismissToast.click();
                     await countToasts(left);
                 }

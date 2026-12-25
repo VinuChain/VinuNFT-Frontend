@@ -1196,9 +1196,10 @@ input[type="radio"] {
 }
 
 /* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
- * error (25), the wallet picker while an error is open (26), the header with
- * its menu (30), dialogs (40), toasts (9999). `body` makes these outrank
- * Bulma's own rules in any order. */
+ * error (25), the header with its menu (30), dialogs (40), toasts (9999), the
+ * wallet picker while an error is open (10000), the Markdown editor when it
+ * fills the screen (99999). `body` makes these outrank Bulma's own rules in
+ * any order. */
 body .message.is-danger {
     bottom: 0.75rem;
     box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.35);
@@ -1213,9 +1214,10 @@ body .message.is-danger {
     z-index: 25;
 }
 
-/* By itself the wallet picker sits at 2, under the error. */
+/* By itself the wallet picker sits at 2, under the error. A transaction that
+ * fails opens a toast as well, which can lie where the wallets are listed. */
 body:has(.standard-error-body) .web3modal-modal-lightbox {
-    z-index: 26;
+    z-index: 10000;
 }
 
 /* A long message scrolls here, so the close button stays in view. White is
@@ -1266,17 +1268,36 @@ html:has(.standard-error-body) {
     scroll-padding-bottom: calc(var(--page-error-height) + 1.5rem);
 }
 
-/* Transaction toasts use the bottom right corner. Where the two would meet, the
- * toasts move above the error, but not onto the buttons of an open dialog. They
- * fit side by side from 1112px, plus the width of a scrollbar. In a short
- * window the toasts scroll: 60% of it is left, less a gap at either end. */
-@media (max-width: 1150px) {
+/* Transaction toasts use the bottom right corner, 21rem of it with their gap.
+ * The error stays beside them. */
+@media (min-width: 560px) {
+    body .message.is-danger {
+        right: 22rem;
+    }
+}
+
+/* Too narrow for that: the toasts move above the error, but not onto the
+ * buttons of an open dialog. They scroll rather than reach the header: the
+ * window less the error, its gaps and 5.25rem for the header. */
+@media (max-width: 559.98px) {
     body:has(.standard-error-body):not(:has(.modal.is-active))
         .Toastify__toast-container {
         bottom: calc(var(--page-error-height) + 1.5rem);
-        max-height: calc(var(--page-error-height) * 1.5 - 2rem);
+        max-height: calc(var(--page-error-height) * 1.5 - 6.75rem);
         overflow-x: hidden;
         overflow-y: auto;
+    }
+}
+
+/* On paper a fixed box is repeated over every page. */
+@media print {
+    body .message.is-danger {
+        max-height: none;
+        position: static;
+    }
+
+    div:has(> .vinunft-header-shell)::after {
+        display: none;
     }
 }
 
