@@ -1992,88 +1992,174 @@ test(
     }
 );
 
-test(
-    "a field reached by keyboard is in the clear in a short window with an open error",
-    { skip: !hasBuild },
-    async () => {
-        const context = await browser.newContext();
-        const page = await context.newPage();
-        try {
-            await installMockWallet(page, { reject: ["eth_sendTransaction"] });
-            await routeOffline(page, origin);
-            await page.goto(`${origin}/mint/`);
-            await connectWallet(page);
-            await page.setViewportSize({ width: 568, height: 320 });
-            await page.locator("select#content").selectOption("text/plain");
-            await page.locator('input[name="title"]').fill("Declined");
-            await page.locator('input[name="description"]').fill("No dialog");
-            await page.locator("textarea.textarea").fill("Hello");
-            await page.locator("button", { hasText: /^Mint$/ }).click();
-            await page
-                .locator(ERROR_BANNER)
-                .waitFor({ timeout: CONDITION_TIMEOUT });
-
-            await page.evaluate(() => scrollTo(0, 0));
-            await page.locator(".vinunft-header__home").focus();
-            const reached = [];
-            for (let i = 0; i < 60; i++) {
-                await page.keyboard.press("Tab");
-                const field = await page.evaluate(() => {
-                    const node = document.activeElement;
-                    if (node.closest(".vinunft-footer")) return null;
-                    const { top, bottom } = node.getBoundingClientRect();
-                    return {
-                        what: node.name || node.id || node.textContent,
-                        inPage: Boolean(node.closest(".columns")),
-                        top,
-                        bottom,
-                        header: document
-                            .querySelector(".vinunft-header-shell")
-                            .getBoundingClientRect().bottom,
-                    };
-                });
-                if (!field) break;
-                if (field.inPage) reached.push(field);
-            }
-            // The text area is taller than what is left of the window.
-            const fields = reached.filter((f) => f.bottom - f.top <= 60);
-            assert.ok(fields.length >= 5, JSON.stringify(reached));
-            // This message is short. The tallest takes 40% and a gap.
-            assert.deepEqual(
-                fields.filter(
-                    (f) => f.top < f.header || f.bottom > 320 * 0.6 - 12
-                ),
-                []
-            );
-        } finally {
-            await context.close();
-        }
-    }
-);
-
-// On a phone toasts are as wide as the window, and three do not fit above the
-// error. From 560px, such as a phone on its side, they fit beside it.
-for (const { toasts = 1, ...viewport } of [
-    PHONE,
-    { ...PHONE, toasts: 3 },
-    { width: 568, height: 320 },
-    { width: 667, height: 375, toasts: 2 },
-    { width: 1000, height: 800 },
-    { width: 1280, height: 800 },
+// The header lies over the top of the window. It is 80px high, 181px with the
+// alert for a wallet on another network, and taller with the menu left open.
+for (const { how, network, menu, ...viewport } of [
+    { how: "in a short window", width: 568, height: 320 },
+    { how: "at 400% zoom", width: 320, height: 256 },
+    { how: "with the alert", width: 1280, height: 650, network: "0x1" },
+    { how: "with the menu open", width: 414, height: 896, menu: true },
 ]) {
     test(
-        `an error on /mint/ moves nothing and leaves the page usable at ${viewport.width}px, toasts: ${toasts}`,
+        `a field reached by keyboard is clear of an open error and the header ${how}`,
         { skip: !hasBuild },
         async () => {
             const context = await browser.newContext();
             const page = await context.newPage();
             try {
                 await installMockWallet(page, {
+                    chainId: network,
                     reject: ["eth_sendTransaction"],
                 });
                 await routeOffline(page, origin);
                 await page.goto(`${origin}/mint/`);
                 await connectWallet(page);
+                if (network) {
+                    await page
+                        .locator(".vinunft-header__network-alert")
+                        .waitFor();
+                }
+                await page.setViewportSize(viewport);
+                await page.locator("select#content").selectOption("text/plain");
+                await page.locator('input[name="title"]').fill("Declined");
+                await page
+                    .locator('input[name="description"]')
+                    .fill("No dialog");
+                await page.locator("textarea.textarea").fill("Hello");
+                await page.locator("button", { hasText: /^Mint$/ }).click();
+                await page
+                    .locator(ERROR_BANNER)
+                    .waitFor({ timeout: CONDITION_TIMEOUT });
+
+                await page.evaluate(() => scrollTo(0, 0));
+                if (menu) await page.locator(".vinunft-header__burger").click();
+                await page.locator(".vinunft-header__home").focus();
+                const reached = [];
+                const inHeader = [];
+                for (let i = 0; i < 60; i++) {
+                    await page.keyboard.press("Tab");
+                    // WebKit scrolls to a text field a moment later.
+                    const field = await page.evaluate(async () => {
+                        for (let still = 0, last = null; still < 5; ) {
+                            await new Promise(requestAnimationFrame);
+                            still = scrollY === last ? still + 1 : 0;
+                            last = scrollY;
+                        }
+                        const node = document.activeElement;
+                        if (node.closest(".vinunft-footer")) return null;
+                        const { top, bottom } = node.getBoundingClientRect();
+                        return {
+                            what: node.name || node.id || node.textContent,
+                            inPage: Boolean(node.closest(".columns")),
+                            inHeader: Boolean(
+                                node.closest(".vinunft-header-shell")
+                            ),
+                            scrolled: scrollY,
+                            top,
+                            bottom,
+                            header: document
+                                .querySelector(".vinunft-header-shell")
+                                .getBoundingClientRect().bottom,
+                        };
+                    });
+                    if (!field) break;
+                    if (field.inPage) reached.push(field);
+                    if (field.inHeader) inHeader.push(field);
+                }
+                // The page stays put behind the header and its menu.
+                assert.ok(inHeader.length > 0);
+                assert.deepEqual(
+                    inHeader.filter((f) => f.scrolled !== 0),
+                    []
+                );
+                // The text area can be taller than what the error leaves.
+                const fields = reached.filter((f) => f.bottom - f.top <= 60);
+                assert.ok(fields.length >= 5, JSON.stringify(reached));
+                // This message is short. The tallest takes 40% and a gap.
+                const lowest = viewport.height * 0.6 - 12;
+                assert.deepEqual(
+                    fields.filter(
+                        (f) =>
+                            f.top < Math.max(f.header, 0) || f.bottom > lowest
+                    ),
+                    []
+                );
+                if (!network) return;
+
+                // Clicking into a field scrolls the alert away as well. Its
+                // button is back at the top of the page, and by keyboard.
+                const button = page.locator(
+                    ".vinunft-header__network-alert button"
+                );
+                const title = page.locator('input[name="title"]');
+                const inView = async () => {
+                    await waitUntil(
+                        async () => (await coveredBy(button)) === null,
+                        { timeout: 5000, label: "the button to be in view" }
+                    );
+                    await button.click({ trial: true });
+                };
+                await page.locator('input[name="royaltyPercentage"]').click();
+                await page.evaluate(() => scrollTo(0, 300));
+                assert.equal(await coveredBy(button), "off screen");
+                await page.evaluate(() => scrollTo(0, 0));
+                await inView();
+                await title.focus();
+                await page.evaluate(() => scrollTo(0, 300));
+                await page.keyboard.press("Shift+Tab");
+                assert.ok(
+                    await button.evaluate((n) => n === document.activeElement)
+                );
+                await inView();
+
+                // Far down the page, the header comes back where it is.
+                await page.locator('input[name="royaltyPercentage"]').click();
+                const far = await page.evaluate(() => {
+                    scrollTo(0, 400);
+                    return scrollY;
+                });
+                assert.ok(far > 200, `only ${far}px down`);
+                await button.focus();
+                await inView();
+                assert.equal(await page.evaluate(() => scrollY), far);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+// On a phone toasts are as wide as the window, and three do not fit above the
+// error. From 560px, such as a phone on its side, they fit beside it. A wallet
+// on another network adds an alert to the header.
+for (const { toasts = 1, network, ...viewport } of [
+    PHONE,
+    { ...PHONE, toasts: 3 },
+    { width: 375, height: 553, toasts: 2, network: "0x1" },
+    { width: 568, height: 320 },
+    { width: 667, height: 375, toasts: 2 },
+    { width: 1000, height: 800 },
+    { width: 1280, height: 800 },
+]) {
+    test(
+        `an error on /mint/ moves nothing and leaves the page usable at ${viewport.width}x${viewport.height}, toasts: ${toasts}`,
+        { skip: !hasBuild },
+        async () => {
+            const context = await browser.newContext();
+            const page = await context.newPage();
+            try {
+                await installMockWallet(page, {
+                    chainId: network,
+                    reject: ["eth_sendTransaction"],
+                });
+                await routeOffline(page, origin);
+                await page.goto(`${origin}/mint/`);
+                await connectWallet(page);
+                if (network) {
+                    await page
+                        .locator(".vinunft-header__network-alert")
+                        .waitFor();
+                }
                 await page.setViewportSize(viewport);
                 await page.locator("select#content").selectOption("text/plain");
                 await page.locator('input[name="title"]').fill("Declined");
@@ -2114,7 +2200,9 @@ for (const { toasts = 1, ...viewport } of [
 
                 // No description, so minting asks first. The wallet then says
                 // no, which raises the error and a toast together.
-                // Pressed from script: the last toast can lie on them.
+                // Pressed from script: the last toast can lie on them. A real
+                // click would also take the focus out of the text area.
+                await page.evaluate(() => document.activeElement.blur());
                 for (let n = 1; n <= toasts; n++) {
                     for (const button of [mint, yes]) {
                         await button.evaluate((node) => node.click());
@@ -2177,8 +2265,10 @@ for (const { toasts = 1, ...viewport } of [
                         .locator(".Toastify__toast-container")
                         .evaluate((node) => getComputedStyle(node).bottom);
                 if (viewport.width < 560) {
-                    await page.setViewportSize({ width: 320, height: 256 });
-                    assert.equal(await placeOfToasts(), toastPlace);
+                    for (const height of network ? [256, 450] : [256]) {
+                        await page.setViewportSize({ width: 320, height });
+                        assert.equal(await placeOfToasts(), toastPlace);
+                    }
                     await page.setViewportSize(viewport);
                     assert.notEqual(await placeOfToasts(), toastPlace);
                 }
@@ -2202,6 +2292,19 @@ for (const { toasts = 1, ...viewport } of [
                 while (viewport.width < 560 && shown > 1) {
                     await dismissToast.click();
                     await countToasts(--shown);
+                }
+                // A toast above the error leaves a gap between the two, where a
+                // visitor can scroll the button to press it. Playwright only
+                // tries the edges of the window.
+                if (viewport.width < 560) {
+                    const above = await toast.boundingBox();
+                    const below = await error.boundingBox();
+                    const middle = (above.y + above.height + below.y) / 2;
+                    await mint.evaluate((node, to) => {
+                        const { top, height } = node.getBoundingClientRect();
+                        scrollBy(0, top + height / 2 - to);
+                    }, middle);
+                    assert.equal(await coveredBy(mint), null);
                 }
                 await mint.click();
                 await yes.waitFor();

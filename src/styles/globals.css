@@ -1267,16 +1267,26 @@ div:has(> .message.is-danger)::after {
  * not scroll to one that is partly in view, so its height has to fit as well.
  * The tallest link in the footer is 50px. The open menu needs none of this: it
  * lies over the error. */
-html:has(.standard-error-body):not(:has(.vinunft-header__menu.is-active)) {
+html:has(.standard-error-body):not(:has(.vinunft-header__menu :focus)) {
     scroll-padding-bottom: calc(var(--page-error-height) + 4.5rem);
 }
 
-/* Browsers centre the control in what is left, which in a short window is
- * under the header. */
-@media (max-height: 30rem) {
-    html:has(.standard-error-body):not(:has(.vinunft-header__menu.is-active)) {
-        scroll-padding-top: 5.25rem;
+/* That puts the control in the upper part of the window, where the header can
+ * lie over it: in a short window, with the network alert, or with the menu
+ * left open. There the header scrolls with the page while the focus is in the
+ * page. It takes the same room either way, so nothing moves. */
+@media (max-height: 480px) {
+    body:has(.standard-error-body):has(.vinunft-header-shell ~ * :focus-visible)
+        .vinunft-header-shell {
+        position: relative;
     }
+}
+
+body:has(.standard-error-body):has(.vinunft-header-shell
+        ~ *
+        :focus-visible):has(.vinunft-header__network-alert, .vinunft-header__menu.is-active)
+    .vinunft-header-shell {
+    position: relative;
 }
 
 /* Transaction toasts use the bottom right corner, 21rem of it with their gap.
@@ -1289,13 +1299,24 @@ html:has(.standard-error-body):not(:has(.vinunft-header__menu.is-active)) {
 
 /* Too narrow for that: the toasts move above the error, but not onto the
  * buttons of an open dialog or the links of the open menu. They scroll rather
- * than reach the header: the window less the error, its gaps and 5.25rem for
- * the header. That leaves room for one toast from 23rem. */
-@media (max-width: 559.98px) and (min-height: 23rem) {
-    body:has(.standard-error-body):not(:has(.modal.is-active, .vinunft-header__menu.is-active))
+ * than reach the header: the window less the error, its gaps and the header,
+ * which is 5.25rem, or 11.75rem with the network alert. Each query is where
+ * that leaves room for one toast. */
+@media (max-width: 559.98px) and (min-height: 368px) {
+    body:has(.standard-error-body):not(:has(.modal.is-active, .vinunft-header__menu.is-active, .vinunft-header__network-alert))
         .Toastify__toast-container {
         bottom: calc(var(--page-error-height) + 1.5rem);
         max-height: calc(var(--page-error-height) * 1.5 - 6.75rem);
+        overflow-x: hidden;
+        overflow-y: auto;
+    }
+}
+
+@media (max-width: 559.98px) and (min-height: 532px) {
+    body:has(.standard-error-body):has(.vinunft-header__network-alert):not(:has(.modal.is-active, .vinunft-header__menu.is-active))
+        .Toastify__toast-container {
+        bottom: calc(var(--page-error-height) + 1.5rem);
+        max-height: calc(var(--page-error-height) * 1.5 - 13.25rem);
         overflow-x: hidden;
         overflow-y: auto;
     }
