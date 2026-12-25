@@ -60,7 +60,17 @@ const listingFixture = (overrides = {}) =>
 
 useBrowser();
 
-async function openNft(answers) {
+/**
+ * `eth_call` replaces the public RPC's answers; `beforeConnect` runs once the
+ * page is open and no wallet is connected yet.
+ */
+async function openNft(
+    answers,
+    {
+        eth_call = (body) => answerCall(answers, body),
+        beforeConnect = async () => {},
+    } = {}
+) {
     const context = await browser.newContext();
     const page = await context.newPage();
     const errors = [];
@@ -76,12 +86,13 @@ async function openNft(answers) {
     await routeOffline(page, origin, {
         rpc: {
             eth_blockNumber: BLOCK,
-            eth_call: (body) => answerCall(answers, body),
+            eth_call,
         },
     });
     await page.goto(`${origin}/nft/?type=text&id=1`, {
         waitUntil: "domcontentloaded",
     });
+    await beforeConnect(page);
     await connectWallet(page);
     return { page, context, errors };
 }
@@ -128,6 +139,180 @@ test(
             );
             assert.equal(operator, MARKETPLACE);
             assert.equal(approved, true);
+            await waitForTextMatch(footerButton(page), /^List$/);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+const isApprovalRead = (data) =>
+    data?.startsWith(nftIface.getSighash("isApprovedForAll"));
+
+/** Hold the wallet's approval reads for `account` until __releaseApproval. */
+const holdWalletApproval = (page, account) =>
+    page.evaluate(
+        ([selector, owner]) => {
+            const wallet = window.ethereum;
+            const original = wallet.request.bind(wallet);
+            const released = new Promise(
+                (r) => (window.__releaseApproval = r)
+            );
+            wallet.request = async (args) => {
+                const data = args.params?.[0]?.data ?? "";
+                if (!data.startsWith(selector) || !data.includes(owner)) {
+                    return original(args);
+                }
+                window.__approvalHeld = true;
+                await released;
+                const answer = await original(args);
+                setTimeout(() => (window.__approvalAnswered = true), 500);
+                return answer;
+            };
+        },
+        [
+            nftIface.getSighash("isApprovedForAll"),
+            account.slice(2).toLowerCase(),
+        ]
+    );
+
+for (const [late, answer] of [
+    ["says not approved", () => ethers.constants.HashZero],
+    [
+        "fails",
+        () => {
+            throw new Error("node is down");
+        },
+    ],
+]) {
+    test(
+        `an approved seller gets List from the wallet, and a slower public read that ${late} changes nothing`,
+        { skip: !hasBuild },
+        async () => {
+            const answers = listingFixture();
+            let asked = false;
+            let answered = false;
+            let release;
+            const released = new Promise((r) => (release = r));
+            const { page, context } = await openNft(answers, {
+                eth_call: async (body) => {
+                    if (!isApprovalRead(body.params[0].data)) {
+                        return answerCall(answers, body);
+                    }
+                    asked = true;
+                    await released;
+                    answered = true;
+                    return answer();
+                },
+                beforeConnect: (page) =>
+                    page.evaluate(() => {
+                        const wallet = window.ethereum;
+                        const original = wallet.request.bind(wallet);
+                        const named = new Promise(
+                            (r) => (window.__nameNetwork = r)
+                        );
+                        wallet.request = async (args) => {
+                            if (args.method === "eth_chainId") await named;
+                            return original(args);
+                        };
+                    }),
+            });
+            try {
+                // The dialog asks the public RPC first: the page moves its
+                // reads to the wallet once it knows the wallet's network.
+                await waitUntil(() => asked, {
+                    label: "the public approval read",
+                });
+                await page.evaluate(() => window.__nameNetwork());
+                await openModal(page, /^List$/);
+                await waitForTextMatch(footerButton(page), /^List$/);
+                assert.equal(answered, false);
+
+                release();
+                await waitUntil(() => answered, {
+                    label: "the late public answer",
+                });
+                await page.waitForTimeout(1000);
+                assert.equal(await footerButton(page).textContent(), "List");
+                assert.equal(
+                    await page.locator(".standard-error-body").count(),
+                    0
+                );
+                assert.equal((await sends(page)).length, 0);
+            } finally {
+                release();
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "an approval that mined is not undone by a read from before it",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            listingFixture({ approvals: { [TEST_ACCOUNT]: false } }),
+            { beforeConnect: (page) => holdWalletApproval(page, TEST_ACCOUNT) }
+        );
+        try {
+            await page.waitForFunction(() => window.__approvalHeld);
+            await openModal(page, /^List$/);
+            await waitForTextMatch(footerButton(page), /Approve Marketplace/);
+            await footerButton(page).click();
+            await waitForTextMatch(footerButton(page), /^List$/);
+
+            await page.evaluate(() => window.__releaseApproval());
+            await page.waitForFunction(() => window.__approvalAnswered);
+            assert.equal(await footerButton(page).textContent(), "List");
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "after an account switch the previous account's approval does not count",
+    { skip: !hasBuild },
+    async () => {
+        const next = ethers.utils.getAddress(
+            "0x000000000000000000000000000000000000beef"
+        );
+        const { page, context } = await openNft(
+            listingFixture({
+                balances: { [TEST_ACCOUNT]: 5, [next]: 4 },
+                approvals: { [TEST_ACCOUNT]: true, [next]: true },
+            })
+        );
+        try {
+            await openModal(page, /^List$/);
+            await waitForTextMatch(footerButton(page), /^List$/);
+            await holdWalletApproval(page, next);
+            await page.evaluate((account) => {
+                const wallet = window.ethereum;
+                const original = wallet.request.bind(wallet);
+                wallet.request = async (args) =>
+                    args.method === "eth_accounts" ? [account] : original(args);
+                for (const handler of wallet._events.accountsChanged) {
+                    handler([account]);
+                }
+            }, next);
+            await page.waitForFunction(() => window.__approvalHeld);
+            await page.getByText("Owned: 4", { exact: true }).waitFor();
+            // The switch may or may not close the dialog.
+            if ((await footerButton(page).count()) === 0) {
+                await openModal(page, /^List$/);
+            }
+            await waitForTextMatch(
+                page.locator(".modal-card-body"),
+                /Balance: 4/
+            );
+            assert.equal(
+                await footerButton(page).textContent(),
+                "Approve Marketplace"
+            );
+
+            await page.evaluate(() => window.__releaseApproval());
             await waitForTextMatch(footerButton(page), /^List$/);
         } finally {
             await context.close();

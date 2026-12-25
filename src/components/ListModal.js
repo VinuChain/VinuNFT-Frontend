@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
 import ValidatedInput from "./ValidatedInput";
@@ -167,7 +167,11 @@ export default function ListModal({
 
     const handleTransaction = useTransactionHelper();
     const setStandardError = useSetRecoilState(standardErrorState);
-    const [isApproved, setIsApproved] = useState(false);
+    // Kept per account, so one account's approval never counts for the next.
+    const [approvals, setApprovals] = useState({});
+    const isApproved = approvals[walletAddress] === true;
+    // Approvals mined from here, so a read from before one can't undo it.
+    const approvalsMined = useRef({});
     const [walletProvider] = useWalletProvider();
 
     const approveMarketplace = async () => {
@@ -201,14 +205,21 @@ export default function ListModal({
         );
 
         if (success) {
-            setIsApproved(true);
+            approvalsMined.current[walletAddress] =
+                (approvalsMined.current[walletAddress] ?? 0) + 1;
+            setApprovals((current) => ({ ...current, [walletAddress]: true }));
             if (onUpdate) {
                 onUpdate();
             }
         }
     };
-    const checkApproval = async () => {
+    const checkApproval = async (isReplaced) => {
         if (!id || !walletAddress) return;
+
+        const minedBefore = approvalsMined.current[walletAddress];
+        const isStale = () =>
+            isReplaced() ||
+            approvalsMined.current[walletAddress] !== minedBefore;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -221,16 +232,27 @@ export default function ListModal({
                 walletAddress,
                 marketplaceAddress
             );
-            setIsApproved(approved);
+            if (isStale()) return;
+            setApprovals((current) => ({
+                ...current,
+                [walletAddress]: approved,
+            }));
         } catch (e) {
+            if (isStale()) return;
             console.log(e);
             setStandardError(formatError(e));
         }
     };
 
+    // Also on `readProvider`: the dialog can stay mounted while the page moves
+    // its reads to the wallet, and the public RPC may still be out by then.
     useEffect(() => {
-        checkApproval();
-    }, [id, walletAddress]);
+        let replaced = false;
+        checkApproval(() => replaced);
+        return () => {
+            replaced = true;
+        };
+    }, [id, walletAddress, readProvider]);
 
     if (!isOpen) return <></>;
 
