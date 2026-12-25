@@ -114,8 +114,8 @@ const decode = (logs, iface) =>
         }
     });
 
+// On a wrong chain this throws, and the error names both chains.
 const head = await provider.getBlockNumber();
-const netChainId = Number((await provider.getNetwork()).chainId);
 const writes = await writeCapability();
 
 const text = at("text");
@@ -145,9 +145,6 @@ const decodedText = decode(textLogs, textIface);
 
 const probes = {
     async creation() {
-        if (netChainId !== config.networks.main.chainId) {
-            throw new Error(`${config.rpc} reports chain ${netChainId}, config says ${config.networks.main.chainId}`);
-        }
         const [textLast, imageLast, name, symbol] = await Promise.all([
             text.lastTokenId(),
             image.lastTokenId(),
@@ -339,7 +336,7 @@ for (const [journey, probe] of Object.entries(probes)) {
     }
 }
 
-console.log(`chain ${netChainId} via ${config.rpc}, head ${head}\n`);
+console.log(`chain ${config.networks.main.chainId} via ${config.rpc}, head ${head}\n`);
 const pad = Math.max(...Object.keys(results).map((k) => k.length));
 for (const [journey, r] of Object.entries(results)) {
     console.log(`${journey.padEnd(pad)}  reads ${r.reads}  |  writes ${r.writes}${r.detail ? `\n${" ".repeat(pad + 2)}${r.detail}` : ""}`);

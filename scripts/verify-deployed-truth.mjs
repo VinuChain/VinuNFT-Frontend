@@ -80,8 +80,8 @@ const stop = (m) => {
     process.exit(1);
 };
 
-// Asked directly: every other provider call throws on a wrong chain, without
-// saying which chain config expects.
+// Asked directly: getNetwork(), and the calls that use it, throw ethers' own
+// "underlying network changed" on a wrong chain, before this check could run.
 const liveChainId = Number(await provider.send("eth_chainId", []));
 if (liveChainId !== chainId) {
     stop(`chain id: config says ${chainId}, ${rpc} reports ${liveChainId}`);

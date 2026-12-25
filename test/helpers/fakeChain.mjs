@@ -5,8 +5,8 @@
  *
  * FAKE_CHAIN is JSON: { head, headAge, chainId, logs, logsError, codeErrors,
  * callErrors, callResults, extraTextAbi }. `headAge` is in seconds. `codeErrors`
- * maps an address to the message reading its code throws, and `extraTextAbi` is
- * added to src/abis/TextNFT.json as the script reads it.
+ * maps a lower-case address to the message reading its code throws, and
+ * `extraTextAbi` is added to src/abis/TextNFT.json as the script reads it.
  * `logsError` is { message, calls }: log reads with those numbers, counted from
  * 1, throw the message; without `calls` they all do. `callErrors` and
  * `callResults` map a function selector to the message `send` throws or the data
