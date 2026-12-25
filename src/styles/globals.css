@@ -99,7 +99,7 @@ button {
  * Controls that only work once React has hydrated look busy until then
  * (Wrapper.js sets data-hydrated). Delayed, so a fast load never flashes it;
  * opacity and cursor only, so nothing moves. Links work from the HTML alone
- * and are left as they are.
+ * and are left as they are, except one that has no address to go to yet.
  */
 @keyframes vinunft-not-ready {
     to {
@@ -110,10 +110,10 @@ button {
 
 /* Not .file-input: Bulma keeps it invisible under its label. */
 html:not([data-hydrated]) button,
+html:not([data-hydrated]) a.button:not([href]),
 html:not([data-hydrated]) [role="tab"],
 html:not([data-hydrated]) input:not(.file-input),
 html:not([data-hydrated]) select,
-html:not([data-hydrated]) textarea,
 html:not([data-hydrated]) label.file-label {
     animation: vinunft-not-ready 150ms 300ms forwards;
 }
@@ -477,8 +477,9 @@ html:not([data-hydrated]) label.file-label {
  * The item page's media box: one square of the media column, capped so a
  * whole image fits on screen. The server HTML cannot know which kind of token
  * the query names, so the box it paints and the hero image that replaces it
- * reserve the same height, and the same margin below it. Never under 20.5rem: that box's twelve skeleton
- * lines and padding, which would otherwise outgrow it on a narrow phone.
+ * reserve the same height, and the same margin below it. Never under 20.5rem:
+ * that box's twelve skeleton lines and padding, which would otherwise outgrow
+ * it on a narrow phone.
  */
 :root {
     --nft-media-height: max(20.5rem, min(100vw - 3.5rem, 80vh));

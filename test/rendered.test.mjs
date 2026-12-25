@@ -709,6 +709,8 @@ test(
                 ["/mint/", ["label.file-label", "input.input", "select"]],
                 ["/marketplace/", ["input.input", "select", "[type=checkbox]"]],
                 ["/nft/", ["[role=tab]"]],
+                // A link, but one with nowhere to go yet.
+                ["/address/", ["main a.button"]],
             ]) {
                 const page = await context.newPage();
                 await routeOffline(page, origin);
@@ -838,6 +840,59 @@ test(
         } finally {
             await served.close();
             await live.close();
+        }
+    }
+);
+
+test(
+    "a profile never says it is empty before it has been read",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext();
+        let release;
+        const held = new Promise((resolve) => (release = resolve));
+        try {
+            const page = await context.newPage();
+            // Every node ever added, so a state replaced within one frame is
+            // seen as well.
+            await page.addInitScript(() => {
+                window.__claims = 0;
+                new MutationObserver((records) => {
+                    for (const { addedNodes } of records) {
+                        for (const { textContent } of addedNodes) {
+                            if (textContent.includes("None in the index.")) {
+                                window.__claims++;
+                            }
+                        }
+                    }
+                }).observe(document, { childList: true, subtree: true });
+            });
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: EARLY_BLOCK,
+                    eth_getLogs: async () => {
+                        await held;
+                        return [];
+                    },
+                },
+            });
+            await page.goto(`${origin}/address/?address=${TEST_ACCOUNT}`);
+            await waitForTextMatch(
+                page.locator(".address-profile__address"),
+                /^0x12BD/i
+            );
+            // Long enough for the profile's own effects to have run.
+            await page.waitForTimeout(500);
+            const claims = () => page.evaluate(() => window.__claims);
+            assert.equal(await claims(), 0);
+            // Anti-vacuity: once read, an empty profile does say so.
+            release();
+            await waitUntil(async () => (await claims()) > 0, {
+                label: "the empty profile",
+            });
+        } finally {
+            release();
+            await context.close();
         }
     }
 );
@@ -998,6 +1053,7 @@ const servePixel = (route) =>
  * `gateways` maps a gateway to a route handler; the rest stay offline.
  */
 async function openHero({
+    held,
     image,
     gateways = {},
     viewport = PHONE,
@@ -1040,7 +1096,10 @@ async function openHero({
     await routeOffline(page, origin, {
         rpc: {
             eth_blockNumber: EARLY_BLOCK,
-            eth_call: (body) => answerCall(answers, body),
+            eth_call: async (body) => {
+                await held;
+                return answerCall(answers, body);
+            },
         },
     });
     for (const [gateway, handler] of Object.entries(gateways)) {
@@ -1303,6 +1362,81 @@ test(
         }
     }
 );
+
+for (const [label, viewport] of [
+    ["a phone", PHONE],
+    ["a desktop", { width: 1280, height: 800 }],
+]) {
+    test(
+        `the provenance list keeps its height in every state on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const place = (page) =>
+                page.locator(".nft-provenance").evaluate((list) => {
+                    const top = list.getBoundingClientRect().top;
+                    const below =
+                        list.nextElementSibling.getBoundingClientRect().top;
+                    return {
+                        labels: [...list.querySelectorAll("dt")].map((dt) =>
+                            dt.textContent.trim()
+                        ),
+                        skeletons: list.querySelectorAll(
+                            ".react-loading-skeleton"
+                        ).length,
+                        below: Math.round(below + window.scrollY),
+                        height: Math.round(below - top),
+                    };
+                });
+            const staticContext = await browser.newContext({
+                viewport,
+                javaScriptEnabled: false,
+            });
+            let release;
+            const held = new Promise((resolve) => (release = resolve));
+            const item = await openHero({
+                image: `ipfs://${HERO_CID}`,
+                gateways: { [FIRST_GATEWAY]: servePixel },
+                viewport,
+                held,
+            });
+            try {
+                const page = await staticContext.newPage();
+                await routeOffline(page, origin);
+                await page.goto(`${origin}/nft/`);
+                const served = await place(page);
+                assert.equal(served.skeletons, 4, JSON.stringify(served));
+
+                await waitForHydration(item.page);
+                await waitForTextMatch(
+                    item.page.locator(".nft-provenance dd").nth(1),
+                    /^1$/
+                );
+                const loading = await place(item.page);
+                assert.equal(loading.skeletons, 2, JSON.stringify(loading));
+                assert.equal(loading.below, served.below, "hydration moved it");
+
+                release();
+                await waitUntil(
+                    async () => (await place(item.page)).skeletons === 0,
+                    { label: "the provenance list to fill in" }
+                );
+                // From the list's own top: lines above it settle later too.
+                const loaded = await place(item.page);
+                assert.equal(
+                    loaded.height,
+                    served.height,
+                    "the values moved it"
+                );
+                assert.deepEqual(loading.labels, served.labels);
+                assert.deepEqual(loaded.labels, served.labels);
+            } finally {
+                release();
+                await item.context.close();
+                await staticContext.close();
+            }
+        }
+    );
+}
 
 for (const [label, viewport] of [
     ["a phone", PHONE],

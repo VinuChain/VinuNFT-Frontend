@@ -95,7 +95,8 @@ export default function AddressPage({ location }) {
     // own URI and author, so a section that renders a whole profile at once is
     // hundreds of simultaneous RPC and gateway requests.
     const [shown, setShown] = useState({});
-    const [loading, setLoading] = useState(false);
+    // From the start: nothing has been read, so no section may say it is empty.
+    const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
     useEffect(() => {
@@ -183,7 +184,7 @@ export default function AddressPage({ location }) {
 
                         {error ? (
                             <p className="notification is-danger">{error}</p>
-                        ) : loading || !routeKnown ? (
+                        ) : loading ? (
                             <p>Loading indexed address profile...</p>
                         ) : (
                             <>

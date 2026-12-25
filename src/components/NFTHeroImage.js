@@ -14,6 +14,8 @@ function HeroSource({ src, isLast, alt, onGiveUp }) {
     // keeps a loading image alive. Clearing its src does, except in WebKit.
     useEffect(() => {
         const img = ref.current;
+        // Only a hot reload runs this again on an <img> it has cleared.
+        if (!img.hasAttribute("src")) img.src = src;
         return () => img.removeAttribute("src");
     }, []);
 
