@@ -99,7 +99,7 @@ async function writeCapability() {
     }
 }
 
-/** One full-history scan of a contract's logs, in the ranges the app uses. */
+/** One full-history scan of a contract's logs, in ranges as wide as the app's. */
 async function scanLogs(address, fromBlock, head) {
     const out = [];
     for (const [from, to] of blockRanges(fromBlock, head)) {
@@ -129,7 +129,8 @@ const marketplaceIface = new ethers.utils.Interface(abis.marketplace);
 const textIface = new ethers.utils.Interface(abis.text);
 
 // The full marketplace history, scanned once and shared by discovery, profiles
-// and activity — the same scan the app performs on a cold load.
+// and activity. On a cold load the app reads the same logs, in one scan with the
+// other two contracts.
 const marketplaceLogs = await scanLogs(
     config.contractAddresses.v1.marketplace,
     Number(config.firstBlocks.v1.marketplace),

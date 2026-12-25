@@ -70,7 +70,7 @@ test("event scans are bounded and total supply is a direct read", () => {
     const history = read("src/common/history.js");
     const nftPage = read("src/pages/nft/index.js");
 
-    // Every historical scan must go through queryFilterChunked. A raw
+    // Every historical scan must go through eventScan.js, which splits it. A raw
     // queryFilter spans millions of blocks and the node rejects it outright
     // ("too wide blocks range"), which silently emptied all history.
     assert.equal(/\.queryFilter\(/.test(history), false);
