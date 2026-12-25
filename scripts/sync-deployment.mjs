@@ -40,6 +40,8 @@ const checkOnly = argv.includes("--check");
 // to contractAddresses and firstBlocks by hand FIRST — the old generation's
 // entries must survive or the app loses the history of every token minted on
 // it. Running with a v2 record and the default here would overwrite v1.
+// The block alone is not enough: src/ reads only v1, and this script always
+// writes the src/abis files v1 uses, whatever the generation. Change both first.
 const generation = flag("generation") ?? "v1";
 
 const recordPath = flag("record");
@@ -154,7 +156,9 @@ const replaceInSection = (section, key, value, quoted) => {
     if (!re.test(configSrc)) {
         problems.push(
             `could not find ${section}.${generation}.${key} in src/config.js — ` +
-                `add the ${generation} block alongside the existing one before syncing, do not replace it`
+                `add the ${generation} block alongside the existing one before syncing, do not replace it, ` +
+                `and first change this script to write ${generation}'s ABIs to their own files ` +
+                `(it overwrites the ones v1 uses) and make src/ read them`
         );
         return;
     }

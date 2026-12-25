@@ -28,9 +28,9 @@ The app is configured for VinuChain mainnet:
 - Chain ID: `207`
 - Native currency: `VC`
 - RPC: `https://rpc.vinuchain.org`
-- Explorer: `https://vinuexplorer.org`
+- Explorer: `https://mainnet.vinuexplorer.org`
 
-Contract addresses and deployment first blocks live in `src/config.js`. When backend contracts are redeployed, update `src/config.js` and the matching ABI files under `src/abis`.
+Contract addresses and deployment first blocks live in `src/config.js`. `scripts/sync-deployment.mjs` updates them and the ABI files under `src/abis` together from a backend deployment record; its header shows the usage. By default it replaces the `v1` addresses, and the app then loses the history of every token on the old contracts. Keeping both generations needs code first: `src/` reads only `v1`, and the script overwrites the ABI files `v1` uses.
 
 ## Environment
 
@@ -48,6 +48,8 @@ Server-only variables:
 - `PINATA_API_JWT`
 - `PINATA_ALLOWED_UPLOAD_ADDRESSES`, a comma-separated wallet allowlist for image upload signing
 - `PINATA_MAX_UPLOAD_BYTES`
+- `PINATA_ALLOWED_MEDIA_TYPES`, comma-separated, default PNG, JPEG, GIF and WebP
+- `PINATA_MAX_IMAGE_PIXELS`, default 40000000
 - `PINATA_MAX_UPLOADS_PER_WINDOW`
 - `PINATA_MAX_GLOBAL_UPLOADS_PER_WINDOW`
 - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`, the durable rate-limit
@@ -59,6 +61,8 @@ Server-only variables:
   overwrites `x-forwarded-for` and does not forward an external one, so it
   cannot be spoofed to mint a fresh per-IP rate-limit bucket. Set it to
   `x-vercel-forwarded-for` if another proxy is ever put in front of Vercel.
+- `WANBRIDGE_TIMEOUT_MS`, optional, default 20000. How long a bridge route waits
+  for WanBridge.
 
 Do not expose a Pinata JWT with a `GATSBY_` prefix. Gatsby embeds `GATSBY_*` values into the browser bundle.
 
@@ -123,7 +127,7 @@ against the Vercel function duration limit on the plan in use, before raising
 Re-measuring needs a Pinata credential. This repository has none and must never
 contain one; only variable names appear in any file here.
 
-The recommended MVP remains allowlist-only. The upload endpoint is intentionally disabled until `PINATA_ALLOWED_UPLOAD_ADDRESSES` is configured. Public image minting requires durable per-wallet, per-IP, and global rate limiting before widening access; do not fake that with process memory. See `docs/public-image-minting-access.md`.
+The recommended MVP remains allowlist-only. The upload endpoint is intentionally disabled until `PINATA_ALLOWED_UPLOAD_ADDRESSES` is configured. Public image minting requires durable per-wallet, per-IP and global rate limits, which are in place. What still blocks opening uploads to everyone is that one user can use up the global quota, plus moderation response and alerting on upload failures. See `docs/public-image-minting-access.md`.
 
 Rotate any Pinata JWT that was previously deployed as `GATSBY_PINATA_API_JWT`; it should be treated as public.
 
@@ -184,7 +188,7 @@ plus a measured weight in the `WEIGHTS` table of `scripts/rendered-shards.mjs`.
 `test/renderedShards.test.mjs` fails if either is missing. The `frontend` job
 passes only when every other job did.
 
-`yarn test` runs focused audit-regression checks for the Pinata boundary, public upload docs, marketplace bounds, address profiles, WanBridge routing/proxy validation, removed PHP route, purchase-history token mapping, provider listener cleanup, buy-modal balance rendering, config normalization, bounded event scans, markdown rich-text enablement, and HTML sanitization settings.
+`yarn test` runs every `test/*.test.js` and `test/*.test.mjs` file.
 
 `yarn audit:triage` ratchets the current dependency-audit baseline and fails if the vulnerable surface gets worse. See `docs/dependency-audit-triage.md`.
 
@@ -225,13 +229,13 @@ Setting `outputDirectory` risks the deploy being treated as static-only, which
 would drop those functions. `add_csp.js` walks `.vercel/output/static` as well
 as `public/`, because it runs after the builder has already written it.
 
-The four server-side endpoints — `/api/upload-ipfs` and the three WanBridge
-proxies — therefore run as Vercel Functions with no adapter to configure.
+The server-side endpoints in `src/api/` therefore run as Vercel Functions with no
+adapter to configure.
 `PINATA_API_JWT` and the Upstash credentials must exist only in the server
 runtime environment; never give them a `GATSBY_` prefix.
 
-Node: Gatsby 5 needs Node 20 or newer, and `engines` in `package.json` forbids
-23 and above, so Vercel resolves Node 22.
+Node: the pinned `serialize-javascript` 7 needs Node 20 or newer, and `engines`
+in `package.json` forbids 23 and above, so Vercel resolves Node 22.
 
 The builder creates API routes with `Promise.allSettled` and never inspects the
 results, so a route that fails to build is simply absent from an otherwise green
@@ -289,12 +293,13 @@ Not monitored:
    branch to `main`.
 2. Turn on **Automatically expose System Environment Variables**. Without it
    `VERCEL_GIT_COMMIT_SHA` is absent at runtime, `/api/version` answers 503, and
-   the SHA-drift check reports nothing.
-3. Provision Upstash Redis (the Vercel marketplace integration sets both
-   variables) and set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`
-   for production **and** preview. Uploads fail closed until this exists. One
-   store serves both: rate-limit keys are namespaced by `VERCEL_ENV`, so a
-   preview deployment cannot spend production's global window.
+   the daily monitor fails.
+3. Provision Upstash Redis and set `UPSTASH_REDIS_REST_URL` and
+   `UPSTASH_REDIS_REST_TOKEN` for production **and** preview. The Vercel
+   marketplace integration sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`
+   instead, which this app does not read: copy their values. Uploads fail closed
+   until this exists. One store serves both: rate-limit keys are namespaced by
+   `VERCEL_ENV`, so a preview deployment cannot spend production's global window.
 4. Set the server-only Pinata variables, and a fresh `PINATA_API_JWT` — the
    previous one is rotated.
 5. Set the repository variable `VINUNFT_PRODUCTION_URL` to the production origin

@@ -31,9 +31,9 @@ then widen gradually.
 
 ## Durable rate limiting (in place)
 
-The prerequisite this document named is now met. `src/common/uploadRateLimit.js`
-counts per-wallet, per-IP and global fixed windows with Redis `INCR` over
-Upstash's HTTPS REST API, one pipelined round trip per upload.
+`src/common/uploadRateLimit.js` counts per-wallet, per-IP and global fixed
+windows with Redis `INCR` over Upstash's HTTPS REST API, one pipelined round trip
+per upload.
 
 What that buys, precisely:
 
@@ -64,10 +64,8 @@ Two limits are deliberate and must be stated rather than discovered:
 
 ## What an upload actually costs
 
-Measured through the real `src/api/upload-ipfs.js` handler against the live
-Pinata API, on or before 2026-09-02 (the exact run date was not recorded): 1 KB 1951 ms, 256 KB 2233 ms, 2 MB 6123 ms, metadata
-1240 ms. Four uploads, zero errors, all HTTP 200; the four test objects were
-unpinned afterwards.
+Roughly 1 to 6 seconds in Pinata, depending on size. The measurements are under
+"IPFS uploads" in `README.md`.
 
 Two consequences for the decisions on this page. First, an accepted upload
 holds a serverless invocation open for seconds against a service this project
@@ -75,11 +73,7 @@ does not control, so the rate limit is protecting invocation budget as well as
 the Pinata plan. Second, a *refused* upload returns in milliseconds but still
 spends its slot in all three windows (see above) — so the cheap request is the
 one an attacker can issue, and the expensive one is the one a legitimate minter
-issues. Widening the allowlist without changing that ordering is what makes the
-global window trivially exhaustible.
-
-Re-measuring needs a Pinata credential. There is none in this repository and
-there must never be one; only variable names appear in any file here.
+issues.
 
 ## Recommended MVP
 
@@ -88,15 +82,14 @@ no longer the blocker; the remaining blockers for widening access are the global
 quota-burn interaction above, moderation response, and alerting on upload
 failures (today they are audit log lines that nobody is paged for).
 
-Payload-bound upload intents (above) are a prerequisite for widening access and
-are now in place, but they do not replace durable rate limiting: they stop a
+Payload-bound upload intents (see the invariants below) are a prerequisite for
+widening access and are in place, but they do not replace durable rate limiting: they stop a
 captured signature being reused for *different* content, not a permitted wallet
 from uploading repeatedly.
 
 ## Non-negotiable invariants
 
 -   `PINATA_API_JWT` remains server-only and never uses a `GATSBY_` prefix.
-    Plain marker for regression tests: PINATA_API_JWT remains server-only.
 -   Uploads require a recent wallet signature, bound to the payload digest,
     chain, and action (`src/common/uploadIntent.js`, intent version 2). The
     browser and the upload endpoint build the signed message from that one
@@ -140,8 +133,8 @@ from uploading repeatedly.
 
 ## Rollout
 
-The allowlist MVP can run now by configuring `PINATA_ALLOWED_UPLOAD_ADDRESSES`,
-`UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Durable throttling by
+The allowlist MVP can run now by configuring `PINATA_API_JWT`,
+`PINATA_ALLOWED_UPLOAD_ADDRESSES`, `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Durable throttling by
 wallet, IP and global volume across instances is in place. The public model
-should not roll out until the global quota-burn interaction above is addressed
-and upload failures alert someone.
+should not roll out until the global quota-burn interaction above is addressed,
+moderation response is in place and upload failures alert someone.

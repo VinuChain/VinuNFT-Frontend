@@ -1,11 +1,11 @@
 import { ethers } from "ethers";
+import appConfig from "../config";
 import {
     createUploadMessage,
+    UPLOAD_ACTION,
     uploadPayloadDigest,
 } from "../common/uploadIntent";
 import { sniffImage } from "../common/imageSniff";
-// One parseBody, not a private copy: the copy here was unguarded and safe only
-// because its call site happens to sit inside the handler's try.
 import { clientKey, parseBody } from "../common/apiRateLimit";
 import {
     consumeRateLimit,
@@ -40,7 +40,6 @@ const MAX_UPLOADS_PER_WINDOW = Number(
 const MAX_GLOBAL_UPLOADS_PER_WINDOW = Number(
     envValue("PINATA_MAX_GLOBAL_UPLOADS_PER_WINDOW") || 200
 );
-const UPLOAD_CHAIN_ID = Number(envValue("UPLOAD_CHAIN_ID") || 207);
 
 // Raster formats only. SVG is deliberately excluded: it is script bearing, and
 // a gateway serving it as image/svg+xml executes that script on the gateway
@@ -78,7 +77,7 @@ function hashAuditValue(value) {
 }
 
 function walletAuditHash(auth) {
-    if (!auth?.address) {
+    if (!auth.address) {
         return null;
     }
 
@@ -225,17 +224,15 @@ function assertAllowedUploader(address) {
     }
 }
 
-const UPLOAD_ACTION = { file: "mint-image", json: "mint-metadata" };
-
 /** The signed digest must cover the payload the server is about to pin, so
  *  `auth` itself is excluded from the digested object. */
 function digestedPayload(payload) {
-    const { auth, ...rest } = payload ?? {};
+    const { auth, ...rest } = payload;
     return rest;
 }
 
 async function assertUploadAuth(req, payload) {
-    const auth = payload?.auth;
+    const auth = payload.auth;
     if (!auth?.address || !auth?.issuedAt || !auth?.signature) {
         throw new UploadRejection(
             "missing_signature",
@@ -257,7 +254,7 @@ async function assertUploadAuth(req, payload) {
         );
     }
 
-    const action = UPLOAD_ACTION[payload?.type];
+    const action = UPLOAD_ACTION[payload.type];
     if (!action) {
         throw new UploadRejection(
             "unsupported_type",
@@ -272,14 +269,14 @@ async function assertUploadAuth(req, payload) {
         createUploadMessage({
             address,
             issuedAt: auth.issuedAt,
-            chainId: UPLOAD_CHAIN_ID,
+            chainId: appConfig.networks.main.chainId,
             action,
             digest: uploadPayloadDigest(digestedPayload(payload)),
         }),
         auth.signature
     );
 
-    if (ethers.utils.getAddress(recoveredAddress) !== address) {
+    if (recoveredAddress !== address) {
         throw new UploadRejection(
             "invalid_signature",
             "Upload signature does not authorise this payload."
@@ -299,7 +296,7 @@ async function pinJson(metadata) {
         );
     }
 
-    const response = await fetch(PINATA_PIN_JSON_URL, {
+    return fetch(PINATA_PIN_JSON_URL, {
         method: "POST",
         headers: {
             Authorization: `Bearer ${envValue("PINATA_API_JWT")}`,
@@ -307,8 +304,6 @@ async function pinJson(metadata) {
         },
         body: JSON.stringify({ pinataContent: metadata }),
     });
-
-    return response;
 }
 
 async function pinFile(payload) {

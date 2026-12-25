@@ -70,8 +70,8 @@ branch is defensive only.
 
 ## Coverage And Honesty
 
-The page states its coverage in the eyebrow: "Every active listing, indexed from
-all marketplace events through block N (M blocks behind the head)". While the
+The page states its coverage in the eyebrow: "Every active listing, indexed
+through block N (M blocks behind the head)". While the
 scan runs it says it is indexing; if the scan fails it says the scan failed and
 renders no listings at all. A partial index is never presented as complete:
 `loadIndex` rejects unless all three contract scans succeed, because publishing
@@ -126,8 +126,7 @@ call `loadIndex`, and two simultaneous cold scans would double the cost for
 identical data.
 
 `eventScan`'s cache lives for the lifetime of the tab. There is no shared
-server-side store and no ingestion independent of a page load; both need a
-production host neither repository names.
+server-side store and no ingestion independent of a page load.
 
 ## Search, Filters, Sort And Paging
 

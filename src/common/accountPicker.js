@@ -1,25 +1,3 @@
-/**
- * Let the user choose a different account of a wallet that is already
- * connected.
- *
- * Web3Modal v1's injected connector, and ours for SafePal, only call
- * eth_requestAccounts. A wallet that already trusts this site answers that
- * silently with the account it gave last time, so "Change Wallet" followed by
- * the same wallet could never change anything. Requesting the eth_accounts
- * permission (EIP-2255) is what makes MetaMask-family wallets show their
- * account picker again.
- *
- * Resolves, never rejects, with:
- * - "picked": the wallet answered; it reports any new account through
- *   accountsChanged.
- * - "declined": the user closed the picker (4001). Keep the current account.
- * - "unsupported": the wallet has no EIP-2255 (4200 / -32601, or no request
- *   method). It has no picker to offer; the user switches accounts in the
- *   wallet itself, which the page follows through accountsChanged.
- * - "failed": anything else, e.g. MetaMask's -32002 when a request is already
- *   open. The connection the user just approved is still valid, so this is
- *   reported, not thrown.
- */
 const USER_REJECTED = 4001;
 const UNSUPPORTED = new Set([4200, -32601]);
 
@@ -52,6 +30,28 @@ export function pickerResultApplies(current, session, wallet) {
     return current === session || current.provider === wallet;
 }
 
+/**
+ * Let the user choose a different account of a wallet that is already
+ * connected.
+ *
+ * Web3Modal v1's injected connector, and ours for SafePal, only call
+ * eth_requestAccounts. A wallet that already trusts this site answers that
+ * silently with the account it gave last time, so "Change Wallet" followed by
+ * the same wallet could never change anything. Requesting the eth_accounts
+ * permission (EIP-2255) is what makes MetaMask-family wallets show their
+ * account picker again.
+ *
+ * Resolves, never rejects, with:
+ * - "picked": the wallet answered; it reports any new account through
+ *   accountsChanged.
+ * - "declined": the user closed the picker (4001). Keep the current account.
+ * - "unsupported": the wallet has no EIP-2255 (4200 / -32601, or no request
+ *   method). It has no picker to offer; the user switches accounts in the
+ *   wallet itself, which the page follows through accountsChanged.
+ * - "failed": anything else, e.g. MetaMask's -32002 when a request is already
+ *   open. The connection the user just approved is still valid, so this is
+ *   reported, not thrown.
+ */
 export async function requestAccountPicker(wallet) {
     if (!wallet || typeof wallet.request !== "function") return "unsupported";
     try {

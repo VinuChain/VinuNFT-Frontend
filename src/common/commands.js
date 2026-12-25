@@ -10,13 +10,12 @@ const whitespaceSafeCommand = (originalCommand, prefix, suffix) => ({
     ...originalCommand,
     execute: (state, api) => {
         // Adjust the selection to encompass the whole word if the caret is inside one
-        var newSelectionRange = (0, MarkdownUtil.selectWord)({
+        const newSelectionRange = MarkdownUtil.selectWord({
             text: state.text,
             selection: state.selection,
         });
 
-        // Replaces the current selection with the mark up
-        var state1 = api.setSelectionRange(newSelectionRange);
+        const state1 = api.setSelectionRange(newSelectionRange);
         const text = state1.selectedText;
 
         const actualTextIndex = text.search(/\S|$/);
@@ -28,21 +27,21 @@ const whitespaceSafeCommand = (originalCommand, prefix, suffix) => ({
                 ? ""
                 : text.substring(trailingWhitespaceIndex, text.length);
 
-        // Adjust the selection to not contain the prefix and suffix
-        var state2 = api.replaceSelection(
+        const state2 = api.replaceSelection(
             leadingWhitespace.concat(
                 prefix,
-                state1.selectedText.trim(),
+                text.trim(),
                 suffix,
                 trailingWhitespace
             )
         );
 
+        // Adjust the selection to not contain the prefix and suffix
         api.setSelectionRange({
             start:
                 state2.selection.end -
                 prefix.length -
-                state1.selectedText.length +
+                text.length +
                 leadingWhitespace.length,
             end:
                 state2.selection.end -
@@ -55,7 +54,7 @@ const whitespaceSafeCommand = (originalCommand, prefix, suffix) => ({
 const smartBold = whitespaceSafeCommand(bold, "**", "**");
 const smartItalic = whitespaceSafeCommand(italic, "*", "*");
 const smartStrikethrough = whitespaceSafeCommand(strikethrough, "~~", "~~");
-// Note: Code block words correctly without further intervention
+// Note: Code block works correctly without further intervention
 
 const defaultCommands = getCommands();
 

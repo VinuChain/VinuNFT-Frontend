@@ -6,14 +6,16 @@ what the number means.
 
 ## Position
 
-| Severity | Baseline (2026-09-30) | 2026-09-24 | 2026-09-14 | 2026-09-01 | 2026-08-20 |
-|---|---:|---:|---:|---:|---:|
-| Critical | 0 | 0 | 0 | 2 | 39 |
-| High | 7 | 6 | 22 | 28 | 252 |
-| Moderate | 5 | 5 | 26 | 28 | 153 |
-| Low | 9 | 9 | 13 | 13 | 109 |
-| **Total advisories** | **21** | **20** | **61** | **71** | **553** |
-| Audited packages | 1600 | 1687 | 1610 | 1652 | 2365 |
+| Severity | Baseline (2026-12-25) | 2026-09-30 | 2026-09-24 | 2026-09-14 | 2026-09-01 | 2026-08-20 |
+|---|---:|---:|---:|---:|---:|---:|
+| Critical | 0 | 0 | 0 | 0 | 2 | 39 |
+| High | 22 | 7 | 6 | 22 | 28 | 252 |
+| Moderate | 23 | 5 | 5 | 26 | 28 | 153 |
+| Low | 9 | 9 | 9 | 13 | 13 | 109 |
+| **Total advisories** | **54** | **21** | **20** | **61** | **71** | **553** |
+| Audited packages | 1574 | 1600 | 1687 | 1610 | 1652 | 2365 |
+
+The dated sections below cover the changes between these columns.
 
 The baseline is the exact observed count, so a newly published advisory against a
 package that is still installed fails the gate. That is intended. The response is
@@ -86,14 +88,14 @@ nested input through recursive `link()` schemas. `query-string` pulled
 **Compatibility evidence for the upgrade:** `yarn lint`, `yarn clean && yarn
 build`, `yarn test` (578), `yarn verify:rendered` (145 in Chromium against the
 built `public/`), `yarn verify:csp` (13) and `yarn verify:deployed` (every
-frontend ABI function `eth_call`ed against deployed bytecode) all pass. The
-rendered and deployed gates are the ones that would catch an `ethers` behaviour
-change; the 145 browser tests drive buy, list, transfer, burn, mint and bridge
-against the real build.
+frontend ABI view without arguments `eth_call`ed against deployed bytecode) all
+pass. The rendered and deployed gates are the ones that would catch an `ethers`
+behaviour change; the 145 browser tests drive buy, list, transfer, burn, mint
+and bridge against the real build.
 
 ## The 71 that remain, and why each class is not exploitable here
 
-As of 2026-09-01. The 2026-09-14 re-resolution at the end of this document
+As of 2026-09-01. The 2026-09-14 re-resolution, further down this document,
 closed some advisories inside these classes; the reasoning for what is left is
 unchanged.
 
@@ -101,11 +103,12 @@ unchanged.
 
 `sharp`, `webpack`, `js-yaml`, `immutable`, `lodash`, `ajv`, `cross-spawn`,
 `tmp`, `flatted`, `semver`, `serialize-javascript`, `path-to-regexp`, `cookie`,
-`word-wrap`, `file-type`, `uuid`, `@parcel/reporter-dev-server`. The deployed
-artifact is the static `public/` directory — no Gatsby process runs in
-production, and `@parcel/reporter-dev-server` and `path-to-regexp`/`cookie` only
-exist inside `gatsby develop`. Reaching any of these requires already being able
-to run the build.
+`word-wrap`, `file-type`, `uuid`, `@parcel/reporter-dev-server`. What is
+deployed is the static `public/` directory plus the serverless functions in
+`src/api/`. No Gatsby process runs in production, and
+`@parcel/reporter-dev-server` and `path-to-regexp`/`cookie` only exist inside
+`gatsby develop`. Reaching any of these requires already being able to run the
+build.
 
 ### `ethers` — 11
 
@@ -120,8 +123,9 @@ to run the build.
   migration.
 - `ws` high x1 + moderate x1: `WebSocketProvider` only. The app has no
   `WebSocketProvider` (`grep` in `src/` is empty) and reads through
-  `JsonRpcProvider`/`AlchemyProvider` over HTTPS. `ws` needs `net`/`tls`, and the
-  build resolves neither, so it is not in the bundle.
+  `JsonRpcProvider`/`StaticJsonRpcProvider` over HTTPS. `ws` needs `net`/`tls`, and the
+  build resolves neither, so it is not in the browser bundle. The functions in
+  `src/api/` load it through ethers but never open a `WebSocketProvider`.
 
 ### `eth-provider` — 5
 
@@ -167,8 +171,7 @@ the production build.
 
 ## Deferred, with the reason
 
-These are the criterion's remaining unmet part, and the residual 71 above is what
-measures it.
+These are the upgrades not taken.
 
 - **ethers 5 -> 6.** Rewrites `ethers.utils.*`, `ethers.providers.*` and
   `BigNumber` across essentially every file in `src/`. It is the only fix for the
@@ -176,8 +179,8 @@ measures it.
   `src/common/provider.js` already targets `eth-mainnet.g.alchemy.com`.)
 - **`@uiw/react-md-editor` 3 -> 4.** Now carries 0 advisories at 3.25.6, so this
   is currency, not remediation.
-- **`web3modal` -> `@reown/appkit`.** `web3modal` 1.x is deprecated upstream. Its
-  single advisory is the build-time `@babel/traverse` above.
+- **`web3modal` -> `@reown/appkit`.** `web3modal` 1.x is deprecated upstream. It
+  carries no open advisory.
 - **`prismjs`.** Pinned by `refractor` at `~1.25.0`. It carries no advisory in
   the current audit, and it is editor-only regardless: third-party NFT bodies
   render through `HTMLViewer`/`MarkdownViewer`
@@ -215,10 +218,10 @@ gatsby@5.16.1
 ```
 
 Nothing in `src/` imports `qs`, and it is absent from the built bundle. The
-deployed artifact is the static `public/` directory plus four serverless
-functions, none of which run Express. That is the same unreachable class as the
-twelve modules already carried above, so the baseline is ratcheted rather than
-the gate disabled.
+deployed artifact is the static `public/` directory plus the serverless functions
+in `src/api/`, none of which run Express. That is the same unreachable class as
+the build-only modules already carried above, so the baseline is ratcheted rather
+than the gate disabled.
 
 Route query strings in this app are parsed by `URLSearchParams`, not `qs`.
 
@@ -398,8 +401,8 @@ and after: the emitted `public/styles.*.css` is byte-identical.
 Alerts are not dismissed here; that is the repository owner's call. `elliptic`
 is the only entry above that is reachable from the browser: its advisory
 describes the primitive itself, it is low severity, and no version patches it.
-The baseline is set to the observed counts; the next new advisory must be
-triaged, not absorbed.
+The baseline is set to the observed counts (low 9, moderate 7, high 26,
+critical 0); the next new advisory must be triaged, not absorbed.
 
 ## Baseline moved down on 2026-10-24: in-range re-resolution, low 16 -> 9, moderate 11 -> 5, high 22 -> 19
 
