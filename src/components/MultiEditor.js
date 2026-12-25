@@ -20,7 +20,7 @@ export default function MultiEditor({ value, setValue }) {
                 onChange={setValue}
                 highlightEnable={false}
                 // Same schema as the published render, so the preview
-                // cannot allow more than what buyers eventually see.
+                // cannot let through markup that render would strip.
                 previewOptions={{
                     rehypePlugins: markdownRehypePlugins(),
                 }}

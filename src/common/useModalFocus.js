@@ -7,8 +7,8 @@ const FOCUSABLE =
 
 /**
  * Make a modal behave like a dialog for someone without a mouse: focus moves
- * into it, Tab stays inside, Escape closes it, and focus returns to whatever
- * opened it.
+ * into it, Tab wraps between its first and last control, Escape closes it, and
+ * focus returns to whatever opened it.
  *
  * Returns the ref to put on the `.modal-card`. The card itself must carry
  * `tabIndex={-1}` so a dialog with no focusable child still receives focus

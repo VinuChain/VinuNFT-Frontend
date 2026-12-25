@@ -719,8 +719,8 @@ test(
 );
 
 test("paging holds when the last page is exactly the limit", () => {
-    // An off-by-one in the terminal cursor shows only when the last page is
-    // full, where it would drop or repeat the tail.
+    // When the last page is full, a wrong end check hands back a cursor to one
+    // more, empty page.
     const state = fullIndex();
     const total = queryEvents(state, { limit: 1000 }).rows.length;
 
@@ -738,8 +738,6 @@ test("paging holds when the last page is exactly the limit", () => {
 
         assert.equal(paged.length, total, `limit ${limit} lost or repeated rows`);
         assert.equal(new Set(paged).size, total);
-        // A page that exhausts the rows must terminate, not hand back a cursor
-        // that costs the caller one more empty round trip.
         assert.equal(pages, Math.ceil(total / limit), `limit ${limit} over-paged`);
     }
 });

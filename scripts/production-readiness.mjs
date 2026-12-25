@@ -13,12 +13,13 @@
  * key, which turns out to be exercisable, is drift too: it means someone put a
  * key in the environment and the honest write-up of this release is now wrong.
  *
- * Every reads status comes from a chain read or a source read, and every writes
- * status from the environment and a balance read, unless EXPECTED says the
- * journey has none. The closing message is fixed text, printed only when they
- * all match EXPECTED. Third-party hosts (WanBridge, IPFS gateways) get the one
- * exemption: a definite wrong answer fails, a transport error is a note,
- * because otherwise this gate goes red on somebody else's outage.
+ * Every reads status comes from the chain, this repo's source or a third-party
+ * host, and every writes status from the environment and a balance read, unless
+ * EXPECTED says the journey has none. The closing message is fixed text, printed
+ * only when they all match EXPECTED. Third-party hosts (WanBridge, IPFS
+ * gateways) get the one exemption: only WanBridge listing no VinuChain pair
+ * fails. Any other bad or missing answer is a note, because otherwise this gate
+ * goes red on somebody else's outage.
  *
  * Run: yarn verify:readiness   (needs network; ~1 minute, mostly the full
  * marketplace history scan that the discovery journey has to do to be honest.)

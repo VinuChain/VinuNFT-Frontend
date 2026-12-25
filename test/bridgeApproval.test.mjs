@@ -184,9 +184,6 @@ test(
             );
 
             const text = await page.evaluate(() => document.body.innerText);
-            // The page previously said "Approving WanBridge token spend..." and
-            // named neither address, and the allowlist check ran only after both
-            // approvals had already been signed.
             assert.ok(
                 text.includes(SPENDER),
                 `the spender must be on screen while the wallet prompt is open: ${text.slice(
@@ -269,9 +266,7 @@ test(
                 data: {
                     tx: { to: BRIDGE_TARGET, data: "0x", value: "0" },
                     approveCheck: {
-                        // Not the USDT the route sends. Nothing compared these
-                        // two, so the wallet was asked to approve whichever
-                        // contract the API named.
+                        // Not the USDT the route sends.
                         token: ethers.utils.getAddress(
                             "0x000000000000000000000000000000000000c0de"
                         ),

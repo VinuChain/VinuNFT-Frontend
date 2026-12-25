@@ -183,9 +183,9 @@ test("HTML sanitization does not allow style or data URL expansion", () => {
     assert.equal(mint.includes('value="text/markdown"'), true);
     assert.equal(mint.includes('value="text/html"'), false);
     assert.equal(mint.includes("Markdown is sanitized"), true);
-    // The editor takes its preview schema from src/common/sanitize.js instead of
-    // naming it here. test/sanitize.test.mjs proves that schema and the published
-    // render agree on plain Markdown and neutralise every adversarial fixture.
+    // MultiEditor.js takes its preview schema from src/common/sanitize.js instead
+    // of naming it itself. test/sanitize.test.mjs checks that the preview and the
+    // published render agree on one sample and neutralise every hostile fixture.
     assert.equal(multiEditor.includes("markdownRehypePlugins()"), true);
     assert.equal(multiEditor.includes("rehypeSanitize"), false);
 
