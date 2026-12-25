@@ -108,7 +108,9 @@ test("upload audit logs unauthorized wallets with a hashed wallet id", async () 
     ]);
 });
 
-test("upload audit logs rate-limit rejections separately from success", async () => {
+test("upload audit logs rate-limit rejections separately from success", async (t) => {
+    // The date stands still, so that both uploads fall in one rate-limit window.
+    t.mock.timers.enable({ apis: ["Date"], now: 0 });
     const wallet = ethers.Wallet.createRandom();
     process.env.PINATA_API_JWT = "pinata.jwt.secret";
     process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES = wallet.address;
