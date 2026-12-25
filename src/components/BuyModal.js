@@ -27,6 +27,7 @@ import {
 import BridgeShortcut from "./BridgeShortcut";
 import { settlementBreakdown, bpsToPercent } from "../common/settlement";
 import ModalCard from "./ModalCard";
+import ViewOnExplorer from "./ViewOnExplorer";
 
 const defaultValues = {
     amount: 1,
@@ -236,7 +237,7 @@ export default function BuyModal({
             async () => {
                 const transaction = await send();
                 sentHash = transaction.hash;
-                updateRun(run, { phase: "mining" });
+                updateRun(run, { phase: "mining", hash: sentHash });
                 return transaction;
             },
             name
@@ -259,6 +260,9 @@ export default function BuyModal({
         updateRun(run, {
             phase: "failed",
             message: stepFailure(run.step, error),
+            // Only a transaction that mined has a receipt. If the wallet
+            // replaced ours, this is the one that did.
+            hash: error?.receipt?.transactionHash,
         });
     }
 
@@ -276,6 +280,7 @@ export default function BuyModal({
             updateRun(run, {
                 phase: "failed",
                 message: stepFailure(run.step, { code: "CALL_EXCEPTION" }),
+                hash,
             });
         } else {
             await finishStep(run, receipt);
@@ -640,6 +645,14 @@ export default function BuyModal({
                                 ? ` Cannot buy more tokens than the seller's balance (${sellerBalance}).`
                                 : ` Cannot buy more tokens than the listed amount (${maxAmount}).`}
                         </p>
+                    )}
+                    {/* The toasts with this link are behind the dialog. */}
+                    {activity?.hash ? (
+                        <p className="mt-2">
+                            <ViewOnExplorer hash={activity.hash} />
+                        </p>
+                    ) : (
+                        <></>
                     )}
                 </section>
                 <footer className="modal-card-foot">

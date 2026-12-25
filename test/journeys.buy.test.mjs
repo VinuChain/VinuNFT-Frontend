@@ -122,6 +122,15 @@ const stepStates = (page) =>
             items.map((li) => `${li.dataset.step}:${li.dataset.state}`)
         );
 
+/** The dialog covers the toasts, so it has to link the transaction itself. */
+const assertExplorerLink = async (page) =>
+    assert.equal(
+        await modalBody(page)
+            .getByRole("link", { name: /explorer/i })
+            .getAttribute("href"),
+        `${config.blockExplorer.url}/tx/${await sentHash(page)}`
+    );
+
 /** Click the footer once it offers `label`, so no other step can be signed. */
 async function clickFooter(page, label) {
     await footerReads(page, label);
@@ -571,6 +580,7 @@ test(
                 alerts(page),
                 /The wrap failed on VinuChain/
             );
+            await assertExplorerLink(page);
             await footerReads(page, wrapLabel);
         } finally {
             await context.close();
@@ -605,6 +615,7 @@ test(
             await clickFooter(page, wrapLabel);
             await footerReads(page, /^Check again$/);
             await waitForTextMatch(alerts(page), /couldn't read its\s+result/);
+            await assertExplorerLink(page);
 
             await footerButton(page).click();
             await footerReads(page, /^Check again$/);

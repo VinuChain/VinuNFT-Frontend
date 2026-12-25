@@ -274,6 +274,14 @@ test("a deposit waits for the account's pending transactions", async () => {
     assert.deepEqual(waiting.sent, []);
 });
 
+test("a node that does not count pending transactions refuses nothing", async () => {
+    // The limit of the check above: with equal counts it cannot see a wrap that
+    // is still waiting, so it is not a guarantee against a second one.
+    const blind = fakeWallet("0xcf", { mined: 3, pending: 3 });
+    await sendDeposit(blind, OWNER, big(5));
+    assert.equal(blind.sent.length, 1);
+});
+
 test("a read that never answers ends in an error", async () => {
     await assert.rejects(withTimeout(new Promise(() => {}), 5), /too long/);
     assert.equal(await withTimeout(Promise.resolve(3), 5), 3);

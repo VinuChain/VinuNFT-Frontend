@@ -140,6 +140,9 @@ export async function requireVinuChain(walletProvider) {
  * Refuse while the account still has a transaction waiting to be mined. It may
  * be a wrap that the balance does not show yet, sent before a reload or from
  * another dialog, and a second one would wrap the same amount twice.
+ *
+ * Best effort, not a guarantee: a node that does not count pending
+ * transactions answers the same number for both, and nothing is refused.
  */
 export async function requireNothingPending(walletProvider, owner) {
     const [mined, sent] = await Promise.all([
