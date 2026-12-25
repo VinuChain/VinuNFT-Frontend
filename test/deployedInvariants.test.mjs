@@ -5,6 +5,7 @@ import {
     commissionAccountNote,
     diffInvariants,
     loadPins,
+    platformFeeProblems,
 } from "../scripts/deployed-invariants.mjs";
 
 const pinned = loadPins();
@@ -35,9 +36,9 @@ const stateMatching = (pins) =>
 
 const sorted = (lines) => [...lines].sort();
 
-// Every expected message is built from the pins in use, so a custody repin
-// (#26, #27) is a pin-file change only; test/repinIsPinOnly.test.mjs runs
-// this unchanged file against repinned copies to prove it.
+// Every expected message is built from the pins in use, so a custody or fee
+// repin (#26, #27, #101) is a pin-file change only; test/repinIsPinOnly.test.mjs
+// runs this unchanged file against repinned copies to prove it.
 const views = pinned.marketplace.views;
 
 test("chain state matching the pin reports no drift", () => {
@@ -126,6 +127,41 @@ test("readiness: the commission-account note follows the deployer, not the owner
 test("readiness: a missing deployer pin fails loudly instead of passing silently", () => {
     assert.throws(() => commissionAccountNote(DEPLOYER, undefined), /deployer is not an address/);
     assert.throws(() => commissionAccountNote("", DEPLOYER), /commissionAccount is not an address/);
+});
+
+// Pinned and live fees are both given here, so a fee repin changes no case.
+test("readiness: the live platform fee must equal the pinned fee", () => {
+    for (const [pinnedFee, liveFee, problems] of [
+        ["500", "500", []],
+        ["100", "100", []],
+        ["500", "100", ["platformFeePercentage is 100 bps, pinned 500"]],
+        ["100", "500", ["platformFeePercentage is 500 bps, pinned 100"]],
+    ]) {
+        // The types ethers decodes: numbers for uint16, a BigNumber for uint256.
+        const live = {
+            platformFeePercentage: Number(liveFee),
+            lock: ethers.BigNumber.from(0),
+            newPlatformFeePercentage: 0,
+        };
+        assert.deepEqual(platformFeeProblems(live, pinnedFee), problems, `pinned ${pinnedFee}, live ${liveFee}`);
+    }
+});
+
+test("readiness: a nonzero lock or newPlatformFeePercentage fails, naming both values", () => {
+    for (const [lock, newFee] of [
+        ["1700000000", "0"],
+        ["0", "700"],
+        ["1700000000", "700"],
+    ]) {
+        const live = {
+            platformFeePercentage: Number(views.platformFeePercentage),
+            lock: ethers.BigNumber.from(lock),
+            newPlatformFeePercentage: Number(newFee),
+        };
+        assert.deepEqual(platformFeeProblems(live, views.platformFeePercentage), [
+            `lock is ${lock} and newPlatformFeePercentage is ${newFee}, expected both to be 0`,
+        ]);
+    }
 });
 
 // The reason pinning is by explicit key: a generic "pin every zero-arg view"

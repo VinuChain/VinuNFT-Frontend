@@ -54,6 +54,33 @@ export function commissionAccountNote(commissionAccount, deployer) {
 }
 
 /**
+ * The readiness check on the Marketplace's fee views. The expected fee is the
+ * committed pin, so a repin is a pin-file change only. The other two views are
+ * held to zero here whatever the pin file says.
+ *
+ * @param live {platformFeePercentage, lock, newPlatformFeePercentage} as read
+ *   from chain now (numbers, BigNumbers or strings).
+ * @param pinnedFee `marketplace.views.platformFeePercentage` in
+ *   deployed-invariants.json.
+ * @returns one human-readable string per problem, empty when the check passes.
+ */
+export function platformFeeProblems(live, pinnedFee) {
+    const problems = [];
+    const [fee, lock, next] = [
+        live.platformFeePercentage,
+        live.lock,
+        live.newPlatformFeePercentage,
+    ].map(String);
+    if (fee !== String(pinnedFee)) {
+        problems.push(`platformFeePercentage is ${fee} bps, pinned ${pinnedFee}`);
+    }
+    if (lock !== "0" || next !== "0") {
+        problems.push(`lock is ${lock} and newPlatformFeePercentage is ${next}, expected both to be 0`);
+    }
+    return problems;
+}
+
+/**
  * @param actual {name: {codeHash, views: {fn: value}}} as read from chain now.
  * @param pinned the committed file; `_`-prefixed keys are metadata, not contracts,
  *   and are skipped here (`_deployer` is read by production-readiness.mjs).
