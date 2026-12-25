@@ -162,10 +162,12 @@ test(
             // The receipt's new token id is where the creator lands.
             await page.waitForURL(/\/nft\/?\?type=text&id=7/);
 
-            const decoded = textIface.decodeFunctionData(
-                "mint",
-                (await sends(page))[0].params[0].data
+            const [tx] = (await sends(page))[0].params;
+            assert.equal(
+                ethers.utils.getAddress(tx.to),
+                config.contractAddresses.v1.text
             );
+            const decoded = textIface.decodeFunctionData("mint", tx.data);
             assert.equal(decoded[0], "data:text/plain,Hello%20world");
             assert.equal(decoded[1], "Hello");
             assert.equal(decoded[2], "A test");
@@ -317,6 +319,11 @@ test(
             await mintButton(page).click();
             await page.waitForURL(/\/nft\/?\?type=image&id=4/);
 
+            const [tx] = (await sends(page)).at(-1).params;
+            assert.equal(
+                ethers.utils.getAddress(tx.to),
+                config.contractAddresses.v1.image
+            );
             assert.equal(
                 uploads.count,
                 2,

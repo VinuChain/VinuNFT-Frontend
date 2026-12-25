@@ -179,15 +179,16 @@ async function previewPipeline() {
     const { default: remarkRehype } = await import("remark-rehype");
     const { default: rehypeStringify } = await import("rehype-stringify");
 
-    const pipeline = unified().use(remarkParse).use(remarkRehype);
+    // The editor's react-markdown passes raw HTML on to its plugins. Without
+    // that here, most payloads would be gone before the plugins ran.
+    const raw = { allowDangerousHtml: true };
+    const pipeline = unified().use(remarkParse).use(remarkRehype, raw);
     for (const plugin of markdownRehypePlugins()) pipeline.use(plugin);
-    return pipeline.use(rehypeStringify);
+    return pipeline.use(rehypeStringify, raw);
 }
 
 test("the markdown editor preview plugins neutralise every hostile fixture", async () => {
     const pipeline = await previewPipeline();
-    // remark-rehype drops raw HTML before the plugins run, so only Markdown's
-    // own link and image syntax proves they do anything.
     const markdown = [
         ["javascript link", "[x](javascript:alert(1))"],
         ["data link", "[x](data:text/html,hi)"],
@@ -202,5 +203,9 @@ test("the markdown editor preview plugins neutralise every hostile fixture", asy
 test("the editor preview and the published render agree on the same source", async () => {
     const pipeline = await previewPipeline();
     const source = "# Hi\n\n**bold** [ok](https://vinuchain.org)\n\n<img src=x onerror=alert(1)>\n";
-    assert.equal(String(pipeline.processSync(source)), sanitizeMarkdown(source));
+    // Removing the raw HTML here leaves the line break that followed it.
+    assert.equal(
+        String(pipeline.processSync(source)).trimEnd(),
+        sanitizeMarkdown(source)
+    );
 });
