@@ -268,7 +268,7 @@ test(
             });
             await waitForTextMatch(
                 page.locator(".standard-error-body"),
-                /larger than the 10 MiB upload limit/
+                /larger than the 3 MiB upload limit/
             );
             assert.equal(
                 await page.locator('img[src^="blob:"]').count(),
