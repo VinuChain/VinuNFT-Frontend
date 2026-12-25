@@ -379,11 +379,7 @@ export function answerLogs(logs, body) {
     const wanted = [address].flat().map((a) => String(a).toLowerCase());
     return logs.filter((log) => {
         const block = parseInt(log.blockNumber, 16);
-        return (
-            wanted.includes(log.address) &&
-            block >= from &&
-            block <= to
-        );
+        return wanted.includes(log.address) && block >= from && block <= to;
     });
 }
 
