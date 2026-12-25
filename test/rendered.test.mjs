@@ -1643,6 +1643,15 @@ async function walletsInReach(page) {
     return wallets;
 }
 
+/** Nothing lies on the links of the open menu. */
+async function menuLinksInReach(page) {
+    const links = page.locator(".vinunft-header__menu a");
+    assert.ok((await links.count()) > 0);
+    for (const link of await links.all()) {
+        assert.equal(await coveredBy(link), null);
+    }
+}
+
 /** How far the page scrolls past its footer. A scroll height is whole pixels. */
 const roomBelow = (page) =>
     page.evaluate(() => {
@@ -2074,15 +2083,15 @@ test(
 );
 
 /** /mint/ filled in, with a wallet that has just failed to mint if `fails`. */
-async function openMint({ network, long, fails = true, ...viewport }) {
+async function openMint({ network, reason, fails = true, ...viewport }) {
     const context = await browser.newContext();
     const page = await context.newPage();
     await installMockWallet(page, {
         chainId: network,
-        ...(long
+        ...(reason
             ? {
                   chain: {
-                      estimateGasError: `execution reverted: ${LONG_REASON}`,
+                      estimateGasError: `execution reverted: ${reason}`,
                   },
               }
             : { reject: ["eth_sendTransaction"] }),
@@ -2128,7 +2137,7 @@ for (const { how, menu, ...options } of [
         width: 375,
         height: 540,
         network: "0x1",
-        long: true,
+        reason: LONG_REASON,
     },
     { how: "with the menu open", width: 414, height: 896, menu: true },
 ]) {
@@ -2140,7 +2149,7 @@ for (const { how, menu, ...options } of [
             const toggle = error.locator("[aria-expanded]");
             const burger = page.locator(".vinunft-header__burger");
             try {
-                if (options.long) {
+                if (options.reason) {
                     await toggle.click();
                     // The toast has the same long message.
                     const toasts = await page
@@ -2274,7 +2283,7 @@ for (const { how, menu, ...options } of [
                     await button.click({ trial: true });
                     assert.equal(await page.evaluate(() => scrollY), far);
                 }
-                if (options.long) {
+                if (options.reason) {
                     // Another error takes the place of this one, closed.
                     await page.locator("select#content").selectOption("image");
                     await page.locator(".file-input").setInputFiles({
@@ -2360,11 +2369,13 @@ test(
     "Tab in an open dialog does not move the page behind it",
     { skip: !hasBuild },
     async () => {
-        const { page, context, mint } = await openMint({
+        const { page, context, mint, error } = await openMint({
             width: 568,
             height: 320,
+            reason: LONG_REASON,
         });
         try {
+            await error.locator("[aria-expanded]").click();
             // With no description, minting asks first.
             await page.locator('input[name="description"]').fill("");
             await mint.evaluate((node) => node.click());
@@ -2372,15 +2383,26 @@ test(
             await page.evaluate(() => scrollTo(0, 200));
             const before = await scrolledTo(page);
             assert.equal(before, 200);
+            const { y } = await error.boundingBox();
+            const bottoms = [];
             for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab"]) {
                 await page.keyboard.press(key);
                 assert.equal(await scrolledTo(page), before, key);
-                assert.ok(
-                    await page.evaluate(() =>
-                        Boolean(document.activeElement.closest(".modal"))
-                    )
+                bottoms.push(
+                    await page.evaluate(() => {
+                        const node = document.activeElement;
+                        return node.closest(".modal")
+                            ? node.getBoundingClientRect().bottom
+                            : null;
+                    })
                 );
             }
+            assert.ok(!bottoms.includes(null), "the focus left the dialog");
+            // In the page, a control this low would have to scroll.
+            assert.ok(
+                Math.max(...bottoms) > y,
+                `nothing in the dialog reaches the error: ${bottoms}, ${y}`
+            );
         } finally {
             await context.close();
         }
@@ -2502,6 +2524,72 @@ test(
                 );
             }
             assert.deepEqual(tops, [-100, 0]);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error on a phone keeps a long toast off the header, and stays under the menu",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            ...PHONE,
+            reason: LONG_REASON,
+        });
+        const toasts = page.locator(".Toastify__toast-container");
+        try {
+            // It slides in from the side.
+            await waitUntil(
+                async () => (await toasts.boundingBox())?.height > 200,
+                { label: "the long toast" }
+            );
+            const { y, height } = await toasts.boundingBox();
+            const header = await page
+                .locator(".vinunft-header-shell")
+                .boundingBox();
+            const strip = await error.boundingBox();
+            assert.ok(
+                y >= header.height && y + height <= strip.y,
+                JSON.stringify({ y, height, header, strip })
+            );
+
+            await page
+                .getByRole("button", { name: "Dismiss notification" })
+                .click();
+            await page.locator(".Toastify__toast").waitFor({ state: "hidden" });
+            await error.locator("[aria-expanded]").click();
+            await page.locator(".vinunft-header__burger").click();
+            const menu = await page
+                .locator(".vinunft-header__menu")
+                .boundingBox();
+            const opened = await error.boundingBox();
+            assert.ok(menu.y + menu.height > opened.y, "they are apart");
+            await menuLinksInReach(page);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error does not push a toast onto the menu of a phone",
+    { skip: !hasBuild },
+    async () => {
+        // Four lines of a toast, as an ordinary error has.
+        const { page, context } = await openMint({
+            ...PHONE,
+            reason: "a contract can give a reason that takes a few lines of a toast on the screen of a phone, like this one does",
+        });
+        try {
+            const toast = page.locator(".Toastify__toast");
+            await waitForTextMatch(toast, /like this one does/);
+            await page.locator(".vinunft-header__burger").click();
+            await waitUntil(async () => (await coveredBy(toast)) === null, {
+                label: "the toast to slide in",
+            });
+            await menuLinksInReach(page);
         } finally {
             await context.close();
         }
@@ -2740,13 +2828,7 @@ for (const { toasts = 1, network, ...viewport } of [
                     await countToasts(--shown);
                 }
                 if (inMenu) await burger.click();
-                if (viewport.width < 560) {
-                    const links = page.locator(".vinunft-header__menu a");
-                    assert.ok((await links.count()) > 0);
-                    for (const link of await links.all()) {
-                        assert.equal(await coveredBy(link), null);
-                    }
-                }
+                if (viewport.width < 560) await menuLinksInReach(page);
                 await page
                     .locator("button", { hasText: "Change Wallet" })
                     .first()
