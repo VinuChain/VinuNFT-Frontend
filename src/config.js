@@ -142,7 +142,9 @@ const config = {
     ipfsUploadEndpoint: withTrailingSlash(
         process.env.GATSBY_IPFS_UPLOAD_ENDPOINT || "/api/upload-ipfs"
     ),
-    maxIpfsUploadBytes: 10 * 1024 * 1024,
+    // 4 MiB once it is base64, under the 4.5 MB body the host accepts. A larger
+    // one is refused with a 413, after the creator has signed for it.
+    maxIpfsUploadBytes: 3 * 1024 * 1024,
 };
 
 export default config;

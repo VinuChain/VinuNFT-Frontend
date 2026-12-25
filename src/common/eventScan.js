@@ -1,4 +1,5 @@
 import config from "../config";
+import { MAX_IN_FLIGHT, retriesItself, withRetry } from "./rpcPacer";
 
 /**
  * The VinuChain public RPC rejects `eth_getLogs` when
@@ -9,7 +10,7 @@ import config from "../config";
  *
  * The 100000 is conditional on the request carrying a filter. A request with
  * no `address` and no `topics` is capped at 100 instead — the same on chain
- * 207 and chain 206, so this is not a per-network value. `fetchContractEvents`
+ * 207 and chain 206, so this is not a per-network value. `readRange`
  * below always passes `address`, and must keep doing so: without it the node
  * would answer only 100 blocks at a time, making a backfill 1000x more
  * requests. test/eventScan.test.mjs enforces that with a fake that applies
@@ -20,8 +21,11 @@ export const MAX_LOG_BLOCK_RANGE = config.maxLogBlockRange;
 /** The cap for a request that filters on neither address nor topics. */
 export const MAX_UNFILTERED_LOG_BLOCK_RANGE = config.maxUnfilteredLogBlockRange;
 
-/** Range requests in flight at once, per contract pass. */
-export const SCAN_CONCURRENCY = 8;
+/**
+ * Range requests in flight at once, per pass. More than the pacer lets out would
+ * only queue there, ahead of the reads the page needs to paint.
+ */
+export const SCAN_CONCURRENCY = MAX_IN_FLIGHT;
 
 /**
  * How far back a delta scan re-reads blocks it has already cached.
@@ -38,28 +42,16 @@ export const SCAN_CONCURRENCY = 8;
 export const REORG_RESCAN_DEPTH = 128;
 
 /**
- * Attempts per sub-range before the whole pass fails. A marketplace scan is
- * ~125 ranges against a public RPC, so one throttled range would otherwise
- * discard 124 completed ones. The reject-on-final-failure contract is
- * unchanged: a partial history is still never presented as complete.
+ * One read, retried whichever provider it goes to. A cold scan is ~135 ranges
+ * against a public RPC, so without retries one throttled range would discard
+ * 134 completed ones. A read that still fails rejects the whole pass: a partial
+ * history is never presented as complete.
  */
-const RANGE_ATTEMPTS = 3;
-const RETRY_BACKOFF_MS = 250;
+export const readWithRetry = (provider, read, abandoned) =>
+    retriesItself(provider) ? read() : withRetry(read, abandoned);
 
-export async function getLogsWithRetry(provider, params) {
-    for (let attempt = 1; ; attempt++) {
-        try {
-            return await provider.getLogs(params);
-        } catch (error) {
-            if (attempt >= RANGE_ATTEMPTS) {
-                throw error;
-            }
-            await new Promise((resolve) =>
-                setTimeout(resolve, RETRY_BACKOFF_MS * attempt)
-            );
-        }
-    }
-}
+export const getLogsWithRetry = (provider, params) =>
+    readWithRetry(provider, () => provider.getLogs(params));
 
 /**
  * Split [fromBlock, toBlock] into inclusive sub-ranges of at most `maxSpan`
@@ -102,8 +94,60 @@ export function topicsMatch(logTopics, filterTopics) {
     });
 }
 
+const hexBlock = (block) => `0x${block.toString(16)}`;
+
+/** One range of logs, from one contract or from several in one request. */
+async function readRange(provider, addresses, [fromBlock, toBlock]) {
+    if (addresses.length === 1) {
+        return provider.getLogs({ address: addresses[0], fromBlock, toBlock });
+    }
+    // ethers 5's getLogs takes only one address, so this sends the request it
+    // would have sent. getNetwork is its check that a wallet has not switched
+    // chains, which would answer with another chain's logs.
+    await provider.getNetwork();
+    const logs = await provider.send("eth_getLogs", [
+        {
+            address: addresses.map((address) => address.toLowerCase()),
+            fromBlock: hexBlock(fromBlock),
+            toBlock: hexBlock(toBlock),
+        },
+    ]);
+    return logs.map((log) => provider.formatter.filterLog(log));
+}
+
 /**
- * One decoded, cached pass over every log a contract has emitted.
+ * Every range's logs, in range order. Rejects if any range fails, and only once
+ * nothing is left in flight, so a failed pass sends nothing after it rejects.
+ */
+async function readRanges(provider, ranges, read) {
+    const results = new Array(ranges.length);
+    let next = 0;
+    let failure = null;
+
+    const worker = async () => {
+        while (failure === null && next < ranges.length) {
+            const i = next++;
+            try {
+                results[i] = await readWithRetry(
+                    provider,
+                    () => read(ranges[i]),
+                    () => failure !== null
+                );
+            } catch (error) {
+                failure ??= { error };
+            }
+        }
+    };
+
+    await Promise.all(Array.from({ length: SCAN_CONCURRENCY }, worker));
+    if (failure !== null) {
+        throw failure.error;
+    }
+    return results.flat();
+}
+
+/**
+ * One decoded, cached pass over every log the given contracts have emitted.
  *
  * History is built by repeatedly filtering the same events: a token page
  * discovers involved addresses, then re-scans for each of them. Issuing a
@@ -112,8 +156,8 @@ export function topicsMatch(logTopics, filterTopics) {
  * one token's 13 events. Fetching the contract's logs once and filtering in
  * memory makes every additional filter free.
  *
- * Cached per contract address and start block; a later call covering more
- * blocks fetches only the delta.
+ * Cached per contract address and start block, however many contracts the pass
+ * covered; a later call covering more blocks fetches only the delta.
  */
 const logCache = new Map();
 
@@ -121,9 +165,13 @@ export function _resetLogCache() {
     logCache.clear();
 }
 
-function allContractEvents(contract, fromBlock, toBlock, maxSpan, rescanTail) {
-    const key = `${contract.address.toLowerCase()}:${fromBlock}`;
-    const pending = logCache.get(key);
+/** `targets` is [{ contract, fromBlock }]; resolves to one list per target. */
+function allContractEvents(targets, toBlock, maxSpan, rescanTail) {
+    const keys = targets.map(
+        ({ contract, fromBlock }) =>
+            `${contract.address.toLowerCase()}:${fromBlock}`
+    );
+    const pending = keys.map((key) => logCache.get(key));
 
     // The cache holds the in-flight promise, not just the settled result.
     // History fires many filters concurrently; without this every one of them
@@ -134,67 +182,89 @@ function allContractEvents(contract, fromBlock, toBlock, maxSpan, rescanTail) {
     // unchanged, and a caller whose fold must be canonical cannot tell that
     // from "nothing happened". It still reuses everything below the rescan
     // window, so the cost is the same one tail pass a head advance would buy.
-    if (pending && pending.toBlock >= toBlock && !rescanTail) {
-        return pending.promise;
+    if (!rescanTail && pending.every((entry) => entry?.toBlock >= toBlock)) {
+        return Promise.all(pending.map((entry) => entry.promise));
     }
 
-    const entry = { toBlock };
-    entry.promise = fetchContractEvents(
-        contract,
-        fromBlock,
-        toBlock,
-        maxSpan,
-        pending
-    ).catch((error) => {
-        // Never leave a rejected promise cached. One throttled sub-range out of
-        // ~250 would otherwise be served to every later caller, bricking
-        // history until reload instead of failing a single attempt.
-        if (logCache.get(key) === entry) {
-            logCache.delete(key);
-        }
-        throw error;
-    });
-    logCache.set(key, entry);
-    return entry.promise;
+    const pass = fetchContractEvents(targets, toBlock, maxSpan, pending);
+    return Promise.all(
+        keys.map((key, i) => {
+            const entry = { toBlock, previous: pending[i] };
+            entry.promise = pass
+                .then((events) => {
+                    entry.previous = null;
+                    return events[i];
+                })
+                .catch((error) => {
+                    // Never leave a rejected promise cached. One throttled
+                    // sub-range out of ~135 would otherwise be served to every
+                    // later caller, bricking history until reload instead of
+                    // failing a single attempt. The last pass that did not
+                    // fail is still good.
+                    entry.failed = true;
+                    let good = entry.previous;
+                    while (good?.failed) {
+                        good = good.previous;
+                    }
+                    if (logCache.get(key) === entry) {
+                        if (good) {
+                            logCache.set(key, good);
+                        } else {
+                            logCache.delete(key);
+                        }
+                    }
+                    throw error;
+                });
+            logCache.set(key, entry);
+            return entry.promise;
+        })
+    );
 }
 
-async function fetchContractEvents(
-    contract,
-    fromBlock,
-    toBlock,
-    maxSpan,
-    pending
-) {
-    const address = contract.address;
-    const previous = pending ? await pending.promise : [];
-    const scanFrom = pending
-        ? Math.max(fromBlock, pending.toBlock + 1 - REORG_RESCAN_DEPTH)
-        : fromBlock;
-    // Everything at or above scanFrom is about to be fetched again; keeping the
-    // cached copies too would both resurrect orphaned logs and double-count the
-    // rescanned ones.
-    const kept = previous.filter((e) => e.blockNumber < scanFrom);
-    const ranges = blockRanges(scanFrom, toBlock, maxSpan);
-    const fetched = new Array(ranges.length);
+async function fetchContractEvents(targets, toBlock, maxSpan, pending) {
+    const previous = await Promise.all(
+        pending.map((entry) => entry?.promise ?? [])
+    );
+    // One scan covers every target, so it starts where the one with the most
+    // left to read does.
+    const scanFrom = Math.min(
+        ...targets.map(({ fromBlock }, i) =>
+            pending[i]
+                ? Math.max(
+                      fromBlock,
+                      pending[i].toBlock + 1 - REORG_RESCAN_DEPTH
+                  )
+                : fromBlock
+        )
+    );
+    const { provider } = targets[0].contract;
+    const addresses = targets.map(({ contract }) => contract.address);
+    const logs = await readRanges(
+        provider,
+        blockRanges(scanFrom, toBlock, maxSpan),
+        (range) => readRange(provider, addresses, range)
+    );
 
-    for (let i = 0; i < ranges.length; i += SCAN_CONCURRENCY) {
-        const wave = ranges.slice(i, i + SCAN_CONCURRENCY);
-        const settled = await Promise.all(
-            wave.map(([from, to]) =>
-                getLogsWithRetry(contract.provider, {
-                    address,
-                    fromBlock: from,
-                    toBlock: to,
-                })
-            )
-        );
-        settled.forEach((logs, offset) => {
-            fetched[i + offset] = logs;
-        });
-    }
+    return targets.map(({ contract }, i) => {
+        // Everything at or above scanFrom was just fetched again; keeping the
+        // cached copies too would both resurrect orphaned logs and double-count
+        // the rescanned ones.
+        const kept = previous[i].filter((e) => e.blockNumber < scanFrom);
+        const own =
+            targets.length === 1
+                ? logs
+                : logs.filter(
+                      (log) =>
+                          log.address.toLowerCase() ===
+                          contract.address.toLowerCase()
+                  );
+        return kept.concat(decodeLogs(contract, own));
+    });
+}
 
+function decodeLogs(contract, logs) {
     const decoded = [];
-    for (const log of fetched.flat()) {
+    for (const log of logs) {
         // Defensive: eth_getLogs on canonical blocks never sets this — a
         // reverted log is simply absent from the result. It is set by
         // eth_getFilterChanges, which this app does not use today.
@@ -212,9 +282,13 @@ async function fetchContractEvents(
         }
         decoded.push({ ...log, event: parsed.name, args: parsed.args });
     }
-
-    return kept.concat(decoded);
+    return decoded;
 }
+
+const byChainOrder = (a, b) =>
+    a.blockNumber - b.blockNumber ||
+    a.transactionIndex - b.transactionIndex ||
+    a.logIndex - b.logIndex;
 
 /**
  * `contract.queryFilter` that survives the node's block-range limit.
@@ -228,20 +302,20 @@ export async function queryFilterChunked(
     filter,
     fromBlock,
     toBlock = "latest",
-    maxSpan = MAX_LOG_BLOCK_RANGE,
-    { rescanTail = false } = {}
+    maxSpan = MAX_LOG_BLOCK_RANGE
 ) {
     const resolvedTo =
         toBlock === "latest"
-            ? await contract.provider.getBlockNumber()
+            ? await readWithRetry(contract.provider, () =>
+                  contract.provider.getBlockNumber()
+              )
             : toBlock;
 
-    const events = await allContractEvents(
-        contract,
-        fromBlock,
+    const [events] = await allContractEvents(
+        [{ contract, fromBlock }],
         resolvedTo,
         maxSpan,
-        rescanTail
+        false
     );
 
     return events
@@ -251,10 +325,25 @@ export async function queryFilterChunked(
                 e.blockNumber <= resolvedTo &&
                 topicsMatch(e.topics, filter?.topics)
         )
-        .sort(
-            (a, b) =>
-                a.blockNumber - b.blockNumber ||
-                a.transactionIndex - b.transactionIndex ||
-                a.logIndex - b.logIndex
-        );
+        .sort(byChainOrder);
+}
+
+/**
+ * Every event of several contracts up to `toBlock`, for one request per range
+ * instead of one per contract per range. `targets` is [{ contract, fromBlock }],
+ * all on one provider, and the result is one list per target in the same order.
+ *
+ * Always re-reads the last REORG_RESCAN_DEPTH blocks, because its caller folds
+ * the events into state that must follow a reorg.
+ */
+export async function scanContracts(targets, toBlock) {
+    const passes = await allContractEvents(
+        targets,
+        toBlock,
+        MAX_LOG_BLOCK_RANGE,
+        true
+    );
+    return passes.map((events) =>
+        events.filter((e) => e.blockNumber <= toBlock).sort(byChainOrder)
+    );
 }

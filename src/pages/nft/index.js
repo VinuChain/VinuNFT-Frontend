@@ -1,5 +1,5 @@
 import React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
 import {
     defaultReadProvider,
@@ -159,13 +159,13 @@ function NFTDetail({ location }) {
     const setOwners = () => setIsOwners(true);
     const setHistory = () => setIsOwners(false);
     const [events, setEvents] = useState(null);
+    const [historyError, setHistoryError] = useState(null);
+    // Bumped by the Retry beside a history that could not be read.
+    const [historyReload, setHistoryReload] = useState(0);
 
     const [, setStandardError] = useRecoilState(standardErrorState);
 
-    const queryBalances = async (author) => {
-        if (!id || !author) {
-            return;
-        }
+    const queryEvents = () => {
         const marketplaceContract = new ethers.Contract(
             marketplaceAddress,
             marketplaceABI,
@@ -176,18 +176,19 @@ function NFTDetail({ location }) {
         const nftContract = new ethers.Contract(
             nftAddress,
             nftABI,
-            readProvider
+            defaultReadProvider
         );
 
-        const events = await getEvents(
+        // No creator to start from: every transfer of this token is read, so a
+        // failed creator read does not take the history with it.
+        return getEvents(
             id,
             nftContract,
             marketplaceContract,
-            author,
+            null,
             firstNftBlock,
             firstMarketplaceBlock
         );
-        setEvents(events);
     };
 
     const queryTokenURI = async () => {
@@ -400,7 +401,6 @@ function NFTDetail({ location }) {
             setTotalSupply(null);
             setListings(null);
             setListingSellerBalances({});
-            setEvents(null);
 
             // Media is NOT chained onto the metadata here: it waits for the
             // policy decision in the effect below. The chain that used to run
@@ -408,7 +408,7 @@ function NFTDetail({ location }) {
             // creator's media was downloaded before the entry could apply.
             queryTokenURI().then((tURI) => queryTokenData(tURI));
             setAuthorRead(false);
-            queryTokenAuthor().then((author) => queryBalances(author));
+            queryTokenAuthor();
             queryRoyaltyInfo();
             queryTotalSupply();
         }
@@ -642,8 +642,32 @@ function NFTDetail({ location }) {
     useEffect(() => {
         queryTotalSupply();
         queryRoyaltyInfo();
-        queryTokenAuthor().then((author) => queryBalances(author));
+        queryTokenAuthor();
     }, [updateTracker, id, walletProvider]);
+
+    // Last of the reads, so the token's details are asked for first.
+    useEffect(() => {
+        if (!id) {
+            return;
+        }
+        // Only the latest read counts: an earlier one can still settle after it.
+        let current = true;
+        setHistoryError(null);
+        queryEvents().then(
+            (events) => {
+                if (current) setEvents(events);
+            },
+            (e) => {
+                if (!current) return;
+                // Events from before this read no longer describe the token.
+                setEvents(null);
+                setHistoryError(formatError(e));
+            }
+        );
+        return () => {
+            current = false;
+        };
+    }, [updateTracker, id, reload, historyReload]);
 
     useEffect(() => {
         queryUserBalance();
@@ -660,7 +684,7 @@ function NFTDetail({ location }) {
     // parseHistory already runs for the History tab; the mint row inside it is
     // the transaction this token came into existence in, so provenance costs no
     // extra read. Undefined until the event scan resolves.
-    const historyRows = parseHistory(events);
+    const historyRows = useMemo(() => parseHistory(events), [events]);
     const mintRow = historyRows?.find((row) => row.type === "mint") ?? null;
 
     // Derived only from validated route parameters, never from token metadata.
@@ -904,7 +928,9 @@ function NFTDetail({ location }) {
                                     Minted in
                                 </dt>
                                 <dd className="mb-2">
-                                    {historyRows === undefined ? (
+                                    {historyError ? (
+                                        "Unavailable"
+                                    ) : historyRows === undefined ? (
                                         <Skeleton width={160} />
                                     ) : mintRow ? (
                                         <a
@@ -1089,7 +1115,24 @@ function NFTDetail({ location }) {
                                     </ul>
                                 </div>
                                 <div>
-                                    {isOwners ? (
+                                    {historyError ? (
+                                        <div className="nft-history-error">
+                                            <p>
+                                                Owners and history could not be
+                                                loaded: {historyError}
+                                            </p>
+                                            <button
+                                                className="button is-small"
+                                                onClick={() =>
+                                                    setHistoryReload(
+                                                        (n) => n + 1
+                                                    )
+                                                }
+                                            >
+                                                Retry
+                                            </button>
+                                        </div>
+                                    ) : isOwners ? (
                                         <NFTOwners
                                             balances={computeBalances(events)}
                                         />
