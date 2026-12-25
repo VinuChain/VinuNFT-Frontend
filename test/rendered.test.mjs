@@ -1088,11 +1088,16 @@ test(
 for (const [label, answer] of [
     ["refuses the connection", (route) => route.abort()],
     [
-        "sends the image without a CORS header",
+        // Playwright adds the header when a mock leaves it out, so a missing one
+        // is tested as one that names another site: the browser refuses both.
+        "sends no CORS header this site can use",
         (route) =>
             route.fulfill({
                 status: 200,
                 contentType: "image/png",
+                headers: {
+                    "access-control-allow-origin": "https://other.example",
+                },
                 body: PIXEL,
             }),
     ],
