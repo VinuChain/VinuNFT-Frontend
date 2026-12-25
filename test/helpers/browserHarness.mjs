@@ -368,15 +368,19 @@ export function rawLog(which, address, name, values, blockNumber, logIndex = 0) 
     };
 }
 
-/** Answer an eth_getLogs body from `logs`, by contract and block range. */
+/**
+ * Answer an eth_getLogs body from `logs`, by contract and block range. Like the
+ * node, `address` may be one address or an array of them.
+ */
 export function answerLogs(logs, body) {
     const { address, fromBlock, toBlock } = body.params[0];
     const from = parseInt(fromBlock, 16);
     const to = parseInt(toBlock, 16);
+    const wanted = [address].flat().map((a) => String(a).toLowerCase());
     return logs.filter((log) => {
         const block = parseInt(log.blockNumber, 16);
         return (
-            log.address === String(address).toLowerCase() &&
+            wanted.includes(log.address) &&
             block >= from &&
             block <= to
         );
