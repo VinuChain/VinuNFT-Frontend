@@ -6,9 +6,12 @@ const FOCUSABLE =
     'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
 /**
- * Make a modal behave like a dialog for someone without a mouse: focus moves
- * into it, Tab wraps between its first and last control, Escape closes it, and
- * focus returns to whatever opened it.
+ * Make a modal behave like a dialog for someone without a mouse.
+ *
+ * Every modal in this app authorises a signature, and dismissal was
+ * pointer-only: clicking the backdrop. A keyboard user could open one and never
+ * leave it, and focus stayed on the page behind, so a screen reader kept
+ * reading content the modal had covered.
  *
  * Returns the ref to put on the `.modal-card`. The card itself must carry
  * `tabIndex={-1}` so a dialog with no focusable child still receives focus
