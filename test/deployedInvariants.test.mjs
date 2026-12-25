@@ -137,11 +137,11 @@ test("readiness: the live platform fee must equal the pinned fee", () => {
         ["500", "100", ["platformFeePercentage is 100 bps, pinned 500"]],
         ["100", "500", ["platformFeePercentage is 500 bps, pinned 100"]],
     ]) {
-        // BigNumbers, as the readiness script reads them.
+        // The types ethers decodes: numbers for uint16, a BigNumber for uint256.
         const live = {
-            platformFeePercentage: ethers.BigNumber.from(liveFee),
+            platformFeePercentage: Number(liveFee),
             lock: ethers.BigNumber.from(0),
-            newPlatformFeePercentage: ethers.BigNumber.from(0),
+            newPlatformFeePercentage: 0,
         };
         assert.deepEqual(platformFeeProblems(live, pinnedFee), problems, `pinned ${pinnedFee}, live ${liveFee}`);
     }
@@ -154,9 +154,9 @@ test("readiness: a nonzero lock or newPlatformFeePercentage fails, naming both v
         ["1700000000", "700"],
     ]) {
         const live = {
-            platformFeePercentage: ethers.BigNumber.from(views.platformFeePercentage),
+            platformFeePercentage: Number(views.platformFeePercentage),
             lock: ethers.BigNumber.from(lock),
-            newPlatformFeePercentage: ethers.BigNumber.from(newFee),
+            newPlatformFeePercentage: Number(newFee),
         };
         assert.deepEqual(platformFeeProblems(live, views.platformFeePercentage), [
             `lock is ${lock} and newPlatformFeePercentage is ${newFee}, expected both to be 0`,

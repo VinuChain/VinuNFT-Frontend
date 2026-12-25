@@ -59,7 +59,7 @@ export function commissionAccountNote(commissionAccount, deployer) {
  * held to zero here whatever the pin file says.
  *
  * @param live {platformFeePercentage, lock, newPlatformFeePercentage} as read
- *   from chain now (BigNumbers or strings).
+ *   from chain now (numbers, BigNumbers or strings).
  * @param pinnedFee `marketplace.views.platformFeePercentage` in
  *   deployed-invariants.json.
  * @returns one human-readable string per problem, empty when the check passes.
