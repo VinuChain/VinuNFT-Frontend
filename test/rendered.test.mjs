@@ -2997,12 +2997,16 @@ for (const { toasts = 1, network, ...viewport } of [
                 assert.ok(
                     // Whatever a toast covers there.
                     await error.evaluate((node) => {
+                        // A page made inert behind a dialog is in no hit test.
+                        const inert = node.closest("[inert]");
+                        if (inert) inert.inert = false;
                         const { left, top, width, height } =
                             node.getBoundingClientRect();
                         const layers = document.elementsFromPoint(
                             left + width / 2,
                             top + height / 2
                         );
+                        if (inert) inert.inert = true;
                         const dialog = layers.findIndex((n) =>
                             n.closest(".modal")
                         );
