@@ -1,6 +1,6 @@
 import React from "react";
 import { useEffect, useState } from "react";
-import { useRecoilState, useSetRecoilState } from "recoil";
+import { useRecoilState } from "recoil";
 import {
     defaultReadProvider,
     useReadProvider,
@@ -45,11 +45,7 @@ import { formatTokenAmount } from "../../common/utils";
 import NFTHistory from "../../components/NFTHistory";
 
 import Address from "../../components/Address";
-import {
-    getTokenAllowances,
-    tokenAddressToId,
-    tokenAllowancesState,
-} from "../../common/user";
+import { tokenAddressToId } from "../../common/user";
 import {
     fetchTokenMetadata,
     getTokenContent,
@@ -163,8 +159,6 @@ function NFTDetail({ location }) {
     const setOwners = () => setIsOwners(true);
     const setHistory = () => setIsOwners(false);
     const [events, setEvents] = useState(null);
-
-    const setTokenAllowances = useSetRecoilState(tokenAllowancesState);
 
     const [, setStandardError] = useRecoilState(standardErrorState);
 
@@ -630,17 +624,6 @@ function NFTDetail({ location }) {
     useEffect(() => {
         queryListingSellerBalances();
     }, [listings]);
-
-    async function queryTokenAllowances() {
-        if (!walletAddress) return;
-        getTokenAllowances(walletAddress, readProvider).then((allowances) =>
-            setTokenAllowances(allowances)
-        );
-    }
-
-    useEffect(() => {
-        queryTokenAllowances();
-    }, [id, walletAddress, updateTracker]);
 
     const onUpdate = () => {
         setUpdateTracker((counter) => counter + 1);

@@ -237,9 +237,9 @@ export function nftPageAnswers({
         );
     });
 
-    // user.js reads an allowance for every configured token and swallows the
-    // failure per token, so an uncovered one silently reads as zero and the
-    // buy footer offers Approve for the wrong reason.
+    // The buy dialog reads the allowance of the listing's own token. Every token
+    // is covered, because an uncovered read answers zero and the footer would
+    // then offer Approve for the wrong reason.
     for (const tokenId of Object.keys(config.tokens)) {
         entries.push({ to: tokenId, fn: "allowance", returns: [allowance] });
     }
@@ -332,20 +332,38 @@ export function routeOffline(page, origin, { rpc = {} } = {}) {
             eth_getLogs: [],
             eth_call: ZERO_WORD,
             eth_getBalance: "0x0",
+            eth_estimateGas: "0x30d40",
+            eth_gasPrice: "0x3b9aca00",
         };
         const result = rpc[body.method] ?? defaults[body.method] ?? ZERO_WORD;
+        // Awaited: an override that delays its answer is how a test stages a
+        // late response landing after the user has moved on. One that throws
+        // answers the way a node reports a failed request.
+        const answer = await (async () =>
+            typeof result === "function" ? result(body) : result)().then(
+            (value) => ({ result: value }),
+            (error) => ({ error: { code: -32000, message: error.message } })
+        );
         return route.fulfill({
             status: 200,
             contentType: "application/json",
-            body: JSON.stringify({
-                jsonrpc: "2.0",
-                id: body.id,
-                // Awaited: an override that delays its answer is how a test
-                // stages a late response landing after the user has moved on.
-                result: typeof result === "function" ? await result(body) : result,
-            }),
+            body: JSON.stringify({ jsonrpc: "2.0", id: body.id, ...answer }),
         });
     });
+}
+
+/**
+ * HTTP answers taken from the mock wallet's chain, for routeOffline's `rpc`.
+ * Both providers then see one chain, so a wrap the wallet mined shows up in the
+ * balance the app reads over HTTP.
+ */
+export function walletChainRpc(page) {
+    const read = (key) => page.evaluate((k) => window.__chainState[k], key);
+    return {
+        eth_blockNumber: () => read("blockNumber"),
+        eth_getBalance: () => read("nativeBalance"),
+        eth_call: async (body) => answerCall(await read("answers"), body),
+    };
 }
 
 /** An event as eth_getLogs returns it, in a transaction of its own. */
@@ -408,6 +426,10 @@ export const TEST_ACCOUNT = "0x12BD0b15D5010De455DCe7944265Fe1D35a84023";
  * `window.__chainState` so a test can raise an allowance, drop a balance or
  * fail a receipt mid-run. It must be plain data: addInitScript serialises it,
  * so the answer lookup has to happen in the page.
+ *
+ * `chain.nativeBalance` is the account's VC, as a hex quantity. A WVC
+ * `deposit()` that mines moves its value from there to the WVC balance, and an
+ * `approve()` that mines sets that allowance; a reverted one changes nothing.
  */
 export function installMockWallet(
     page,
@@ -435,18 +457,41 @@ export function installMockWallet(
         // reverting pre-flight does in production.
         estimateGasError: chain.estimateGasError ?? null,
         logs: chain.logs ?? [],
+        nativeBalance: chain.nativeBalance ?? "0x0",
         nonce: chain.nonce ?? 0,
         sent: {},
         misses: [],
     };
     return page.addInitScript(
-        ({ account, chainId, reject, state, zeroWord, revokeOnPermissions, legacy }) => {
+        ({ account, chainId, reject, state, zeroWord, revokeOnPermissions, legacy, wvc }) => {
             const calls = [];
             let revoked = false;
             window.__walletCalls = calls;
             window.__chainState = state;
 
             const hex = (n) => `0x${n.toString(16)}`;
+            const word = (value) =>
+                String(value).replace(/^0x/, "").toLowerCase().padStart(64, "0");
+
+            // What a mined deposit() or approve() does to the reads.
+            const settle = (tx) => {
+                if (tx.settled) return;
+                tx.settled = true;
+                const to = String(tx.to).toLowerCase();
+                const data = tx.data.toLowerCase();
+                if (to === wvc && data === "0xd0e30db0") {
+                    const key = `${wvc}:0x70a08231${word(tx.from)}`;
+                    const value = BigInt(tx.value);
+                    state.nativeBalance = hex(BigInt(state.nativeBalance) - value);
+                    state.answers[key] = `0x${word(
+                        (BigInt(state.answers[key] ?? 0) + value).toString(16)
+                    )}`;
+                } else if (data.startsWith("0x095ea7b3")) {
+                    const spender = data.slice(10, 74);
+                    state.answers[`${to}:0xdd62ed3e${word(tx.from)}${spender}`] =
+                        `0x${data.slice(74, 138)}`;
+                }
+            };
 
             window.ethereum = {
                 isMetaMask: true,
@@ -515,7 +560,7 @@ export function installMockWallet(
                         case "eth_blockNumber":
                             return state.blockNumber;
                         case "eth_getBalance":
-                            return "0x0";
+                            return state.nativeBalance;
                         case "eth_getLogs":
                             return state.logs;
                         case "eth_getTransactionCount":
@@ -553,6 +598,7 @@ export function installMockWallet(
                                 return null;
                             }
                             const sent = state.sent[hash];
+                            if (state.receipt.status === "0x1") settle(sent);
                             return {
                                 ...state.receipt,
                                 to: state.receipt.to ?? sent.to,
@@ -624,6 +670,7 @@ export function installMockWallet(
             zeroWord: ZERO_WORD,
             revokeOnPermissions,
             legacy,
+            wvc: config.tokens.wvc.address.toLowerCase(),
         }
     );
 }
