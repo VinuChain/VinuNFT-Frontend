@@ -195,6 +195,11 @@ yarn build
   the only copy that protects anything; `add_csp.js` reads the directive out of
   this file for the meta policy and refuses to build without it, so the two
   cannot drift.
+- `git.deploymentEnabled`: `main` deploys and every other branch does not. Any
+  matching `true` wins, and `**` (unlike `*`) also matches branch names
+  containing `/`. Vercel reads the rule from the pushed commit's own
+  `vercel.json`, so a branch cut before the rule existed still deploys until it
+  is rebased onto `main` or merges it.
 
 There is deliberately no `outputDirectory`. Vercel auto-installs
 `@vercel/gatsby-plugin-vercel-builder` (do not add it to `gatsby-config.js`
@@ -219,10 +224,12 @@ deployment. `/api/version` answering is what catches that.
 
 ### Release state
 
-- **Production branch is `main`.** A push to `main` deploys to production; every
-  other branch and pull request gets a preview deployment. The branch is a
-  project setting in the Vercel dashboard, not something this repository can
-  assert — `scripts/check-production.mjs` is what catches it being wrong.
+- **Production branch is `main`, and only `main` deploys.** A push to `main`
+  deploys to production; other branches and pull requests get no preview
+  deployment (`git.deploymentEnabled` in `vercel.json`). Which branch counts as
+  production is a project setting in the Vercel dashboard, not something this
+  repository can assert — `scripts/check-production.mjs` is what catches it being
+  wrong.
 - **What is live:** `GET /api/version` returns
   `{ commit, ref, environment }`, read from `VERCEL_GIT_COMMIT_SHA`. It answers
   503, not a null commit, when that variable is missing, so a drift check cannot
