@@ -201,8 +201,8 @@ yarn build
   commit's own `vercel.json`, so a branch cut before the rule existed still
   deploys until it is rebased onto `main` or merges it. The rule does not cover
   deployments someone starts by hand. A pull request from a fork can carry a
-  different `vercel.json`, but Vercel deploys it only once a team member
-  authorizes it, unless its author is one.
+  different `vercel.json`, but with Vercel's Git fork protection on it deploys
+  only once a team member authorizes it, unless the commit author is one.
 
 There is deliberately no `outputDirectory`. Vercel auto-installs
 `@vercel/gatsby-plugin-vercel-builder` (do not add it to `gatsby-config.js`
