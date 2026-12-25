@@ -81,10 +81,12 @@ if (Number(net.chainId) !== chainId) {
 // The block-range limit is deployment truth too: every historical scan depends
 // on it, and a silent node-side change breaks history exactly as before.
 const head = await provider.getBlockNumber();
-// The node names the range when it refuses one; anything else is an outage.
+// The node says "too wide blocks range" when it refuses one; anything else is an
+// outage. Match no less: ethers puts response headers and bodies in the message.
+const tooWide = (e) => /too wide/i.test(e.message);
 const failProbe = (key, e) =>
     fail(
-        /range/i.test(e.message)
+        tooWide(e)
             ? `config.${key} is too wide for ${rpc}: ${e.message}`
             : `could not probe config.${key} on ${rpc}, re-run first: ${e.message}`
     );
@@ -117,8 +119,10 @@ try {
             `config.maxUnfilteredLogBlockRange=${maxUnfilteredLogBlockRange} understates it, and the ` +
             `comment in config.js claiming the address filter is load-bearing is no longer true`
     );
-} catch {
-    /* expected: unfiltered requests really are capped far below the filtered limit */
+} catch (e) {
+    // Too wide is expected: unfiltered requests really are capped far below the
+    // filtered limit.
+    if (!tooWide(e)) failProbe(`maxUnfilteredLogBlockRange=${maxUnfilteredLogBlockRange} plus one`, e);
 }
 
 for (const [name, address] of Object.entries(addresses)) {
@@ -190,7 +194,9 @@ for (const [name, address] of Object.entries(addresses)) {
             fail(
                 result === "0x" || /execution reverted/.test(cause)
                     ? `${name}: frontend ABI declares ${f.name}() but it is absent from the deployed contract at ${address}`
-                    : `${name}: could not read ${f.name}() at ${address}, re-run first: ${cause}`
+                    : result === undefined
+                      ? `${name}: could not read ${f.name}() at ${address}, re-run first: ${cause}`
+                      : `${name}: ${f.name}() at ${address} answered ${result}, which the frontend ABI cannot decode: ${cause}`
             );
         }
     }

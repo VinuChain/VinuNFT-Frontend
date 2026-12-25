@@ -3,19 +3,21 @@
  * monitor script can be run whole with no network. ethers' handling above
  * `send`, such as turning a failed call into CALL_EXCEPTION, stays real.
  *
- * FAKE_CHAIN is JSON: { head, logs, failFirstGetLogs, logsError, callErrors }.
- * `logsError` is the message every log read throws, and `callErrors` maps a
- * function selector to the message `send` throws. Below `send`, ethers wraps a
- * revert's message, so give that in the wrapped form. Any other call answers "0x".
+ * FAKE_CHAIN is JSON: { head, logs, logsError, callErrors, callResults }.
+ * `logsError` is { message, calls }: log reads with those numbers, counted from
+ * 1, throw the message; without `calls` they all do. `callErrors` and
+ * `callResults` map a function selector to the message `send` throws or the data
+ * it returns, and any other call answers "0x". Below `send`, ethers wraps errors,
+ * so give messages in the wrapped form.
  */
 import { ethers } from "ethers";
 
 const {
     head,
     logs = [],
-    failFirstGetLogs = false,
     logsError,
     callErrors = {},
+    callResults = {},
 } = JSON.parse(process.env.FAKE_CHAIN);
 let getLogsCalls = 0;
 
@@ -25,9 +27,10 @@ const answers = {
     eth_getBalance: () => "0x0",
     eth_getCode: () => "0x60",
     eth_getLogs: ([filter]) => {
-        if (logsError) throw new Error(logsError);
         getLogsCalls += 1;
-        if (failFirstGetLogs && getLogsCalls === 1) throw new Error("429 Too Many Requests");
+        if (logsError && (logsError.calls ?? [getLogsCalls]).includes(getLogsCalls)) {
+            throw new Error(logsError.message);
+        }
         return logs.filter(
             (log) =>
                 log.address.toLowerCase() === filter.address?.toLowerCase() &&
@@ -38,7 +41,7 @@ const answers = {
     eth_call: ([{ data }]) => {
         const message = callErrors[data.slice(0, 10)];
         if (message) throw new Error(message);
-        return "0x";
+        return callResults[data.slice(0, 10)] ?? "0x";
     },
 };
 

@@ -45,33 +45,45 @@ const purchase = {
     removed: false,
 };
 
+// The form ethers gives an HTTP error, with the response's headers and body.
+const OUTAGE =
+    'bad response (status=503, headers={"accept-ranges":"bytes"}, body="<h1>orange</h1>", code=SERVER_ERROR)';
+const nameSelector = ethers.utils.id("name()").slice(0, 10);
+
 describe("monitor scripts", { concurrency: true }, () => {
     test("verify-deployed-truth tells an RPC error from a missing function", async () => {
         const output = await run("verify-deployed-truth.mjs", {
             callErrors: {
                 [iface.getSighash("paused")]:
                     'processing response error (body="{\\"error\\":{\\"message\\":\\"execution reverted\\"}}")',
-                [iface.getSighash("commissionAccount")]: "503 Service Unavailable",
+                [iface.getSighash("commissionAccount")]: OUTAGE,
             },
+            callResults: { [nameSelector]: ethers.utils.hexZeroPad("0x01", 32) },
         });
         assert.match(output, /marketplace: frontend ABI declares paused\(\) but it is absent/);
-        assert.match(output, /marketplace: could not read commissionAccount\(\).*re-run first: 503 Service Unavailable/);
+        assert.match(output, /marketplace: could not read commissionAccount\(\).*re-run first: bad response/);
         assert.doesNotMatch(output, /declares commissionAccount\(\) but it is absent/);
         // Answered "0x": no code behind the selector, and no error from the node.
         assert.match(output, /marketplace: frontend ABI declares owner\(\) but it is absent/);
+        // Answered, but not with what the ABI says: drift, which a re-run repeats.
+        assert.match(output, /text: name\(\) at \S+ answered 0x0+1, which the frontend ABI cannot decode/);
+        assert.doesNotMatch(output, /could not read name\(\)/);
     });
 
     test("verify-deployed-truth tells an RPC error from a log range that is too wide", async () => {
-        const [outage, refused] = await Promise.all(
-            ["503 Service Unavailable", "too wide blocks range, the limit is 100"].map((logsError) =>
-                run("verify-deployed-truth.mjs", { logsError })
-            )
+        const [outage, refused, lastProbeOut] = await Promise.all(
+            [
+                { message: OUTAGE },
+                { message: "too wide blocks range, the limit is 100" },
+                { message: OUTAGE, calls: [4] },
+            ].map((logsError) => run("verify-deployed-truth.mjs", { logsError }))
         );
         for (const key of ["maxLogBlockRange", "maxUnfilteredLogBlockRange"]) {
-            assert.match(outage, new RegExp(`could not probe config\\.${key}=.*re-run first: 503`));
+            assert.match(outage, new RegExp(`could not probe config\\.${key}=.*re-run first: bad response`));
             assert.match(refused, new RegExp(`config\\.${key}=\\d+ is too wide for .*limit is 100`));
         }
         assert.doesNotMatch(outage, /is too wide/);
+        assert.match(lastProbeOut, /could not probe config\.maxUnfilteredLogBlockRange=100 plus one/);
     });
 
     test("production-readiness counts a purchase as marketplace activity", async () => {
@@ -81,7 +93,10 @@ describe("monitor scripts", { concurrency: true }, () => {
     });
 
     test("production-readiness retries a log read that fails once", async () => {
-        const output = await run("production-readiness.mjs", { logs: [purchase], failFirstGetLogs: true });
+        const output = await run("production-readiness.mjs", {
+            logs: [purchase],
+            logsError: { message: OUTAGE, calls: [1] },
+        });
         assert.match(output, /1 marketplace log\(s\)/);
     });
 });
