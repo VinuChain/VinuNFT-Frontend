@@ -103,6 +103,63 @@ test("listing text:1:1 folds to amount 3, matching the live listings() read", ()
     assert.equal(state.listings[TEXT_1_1].seller, ALICE);
 });
 
+test("amounts above 2^53 stay exact through purchases, balances and reconcile", async () => {
+    // Number(2^53 + 1) is 2^53, so a Number fold loses the unit sold here.
+    const listed = 2n ** 53n + 2n;
+    const left = 2n ** 53n + 1n;
+    const base = { nftAddress: TEXT, tokenId: "9", listingId: "0" };
+    const state = deserialize({
+        version: INDEX_SCHEMA_VERSION,
+        events: Object.fromEntries(
+            [
+                { event: "TransferSingle", from: ZERO, to: ALICE, value: listed },
+                {
+                    event: "TokenListed",
+                    seller: ALICE,
+                    paymentToken: ZERO,
+                    price: "1",
+                    amount: listed,
+                },
+                { event: "TransferSingle", from: ALICE, to: BOB, value: 1n },
+                { event: "TokenPurchased", seller: ALICE, buyer: BOB, amount: 1n },
+            ].map((record, i) => [
+                `e${i}`,
+                {
+                    ...base,
+                    ...record,
+                    ...(record.value && { value: String(record.value) }),
+                    ...(record.amount && { amount: String(record.amount) }),
+                    id: `e${i}`,
+                    blockNumber: i + 1,
+                    logIndex: 0,
+                },
+            ])
+        ),
+    });
+    const key = listingKey(TEXT, "9", "0");
+
+    assert.equal(state.listings[key].amount, left);
+    assert.deepEqual(state.balances[tokenKey(TEXT, "9")], {
+        [ALICE]: left,
+        [BOB]: 1,
+    });
+
+    const reads = (amount) => ({
+        listings: async () => ({ amount: ethers.BigNumber.from(amount), price: "1" }),
+        listingCount: async () => 1,
+        balanceOf: async (_, address) =>
+            ethers.BigNumber.from(address === ALICE ? left : 1n),
+        authorOf: async () => ZERO,
+    });
+    const amountNotes = async (amount) =>
+        (await reconcile(state, reads(amount))).filter((d) =>
+            ["listing.amount", "balanceOf"].includes(d.check)
+        );
+    assert.deepEqual(await amountNotes(left), []);
+    // One unit out is reported, where Number() made the two look equal.
+    assert.equal((await amountNotes(left - 1n)).length, 1);
+});
+
 test("listing text:1:0 folds to zero after its TokenDelisted", () => {
     const state = fullIndex();
     assert.equal(state.listings[TEXT_1_0].amount, 0);

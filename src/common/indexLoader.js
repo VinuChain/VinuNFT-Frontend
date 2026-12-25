@@ -11,6 +11,7 @@ import {
     resolveCreators,
     rewind,
     tokenKey,
+    exactNumber,
 } from "./indexer";
 import { deriveTokenType } from "./nftInfo";
 import { tokenAddressToId } from "./user";
@@ -377,7 +378,12 @@ export function listingRowsFromIndex(state, formats = {}) {
             // burns. Not the listed amount, and not a `totalSupply` read — the
             // scan that found the listing already carries the answer.
             supply: owners
-                ? Object.values(owners).reduce((sum, held) => sum + held, 0)
+                ? exactNumber(
+                      Object.values(owners).reduce(
+                          (sum, held) => sum + BigInt(held),
+                          BigInt(0)
+                      )
+                  )
                 : null,
             creator: state.tokens[key]?.creator ?? null,
             // Whether that null is an answer or a failed read. The content
