@@ -89,16 +89,13 @@ export default function Header() {
         // A Tab that comes from the browser's own bar, or in Safari out of a
         // text NFT's frame, only ends in the page. So does one that switches
         // back to this browser tab: the focus is then where it was.
-        const onBlur = () => {
-            last = document.activeElement;
-            // The keys pressed in a frame go to the frame.
-            requestAnimationFrame(() =>
-                document.activeElement?.contentDocument?.addEventListener(
-                    "keydown",
-                    onKey
-                )
-            );
-        };
+        // The window also loses the focus to a frame, which then gets the keys.
+        // This waits a frame, so that afterTab sees the move first.
+        const onBlur = () =>
+            requestAnimationFrame(() => {
+                last = document.activeElement;
+                last?.contentDocument?.addEventListener("keydown", onKey);
+            });
         document.addEventListener("keydown", onKey);
         document.addEventListener("keyup", onKey);
         window.addEventListener("blur", onBlur);

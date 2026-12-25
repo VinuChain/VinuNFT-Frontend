@@ -2355,12 +2355,44 @@ for (const [label, viewport] of [
                     ).toString("base64")}`,
                 }
             );
+            const said = [];
+            page.on("console", (message) => said.push(message.text()));
             try {
-                fail();
-                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
-                const { height } = await page.locator("iframe").boundingBox();
+                const frame = page.locator("iframe");
+                const { height } = await frame.boundingBox();
                 assert.ok(height > 1.5 * viewport.height, `only ${height}px`);
 
+                // From the control before the frame to a link that is in the
+                // window, under the header or its open menu.
+                const burger = page.locator(".vinunft-header__burger");
+                if (await burger.isVisible()) await burger.click();
+                await page
+                    .locator(".vinunft-header__menu button")
+                    .evaluate((node) => node.focus({ preventScroll: true }));
+                const first = page.frameLocator("iframe").locator("a").first();
+                const top = async () => (await first.boundingBox()).y;
+                await page.evaluate((y) => scrollBy(0, y), (await top()) - 40);
+                await scrolledTo(page);
+                const hidden = await top();
+                assert.ok(hidden > 0 && hidden < 80, `it is at ${hidden}`);
+                await page.keyboard.press("Tab");
+                await scrolledTo(page);
+                assert.ok(
+                    await first.evaluate(
+                        (node) => node === node.ownerDocument.activeElement
+                    )
+                );
+                assert.ok((await top()) >= 80, `it is at ${await top()}`);
+                assert.equal(
+                    await page
+                        .locator(".vinunft-header__menu.is-active")
+                        .count(),
+                    0
+                );
+
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                said.length = 0;
                 await page.locator(".vinunft-header__home").focus();
                 for (const [key, last, names] of [
                     ["Tab", ".vinunft-footer a", links],
@@ -2379,6 +2411,9 @@ for (const [label, viewport] of [
                     );
                     assert.deepEqual(stops.filter(isUnder), [], key);
                 }
+                // The frame allows no scripts of its own. Listening to its keys
+                // from the page is not refused.
+                assert.deepEqual(said, []);
             } finally {
                 fail();
                 await context.close();
