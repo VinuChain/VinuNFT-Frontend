@@ -5,6 +5,7 @@ import {
     startStaticServer,
     routeOffline,
     waitForHydration,
+    waitForTextMatch,
     waitUntil,
     CONDITION_TIMEOUT,
     TEST_ACCOUNT,
@@ -756,6 +757,91 @@ test(
     }
 );
 
+test(
+    "a page that needs its URL claims nothing about it until it can",
+    { skip: !hasBuild },
+    async () => {
+        const profile = `/address/?address=${TEST_ACCOUNT}`;
+        const served = await browser.newContext({ javaScriptEnabled: false });
+        const live = await browser.newContext();
+        const open = async (context, path) => {
+            const page = await context.newPage();
+            await routeOffline(page, origin);
+            await page.goto(`${origin}${path}`);
+            return page;
+        };
+        try {
+            // The server HTML: neither an error nor somebody's choice.
+            const address = await open(served, profile);
+            assert.equal(await address.locator(".is-danger").count(), 0);
+            assert.equal(
+                await address.locator("h1").innerText(),
+                "Address Profile"
+            );
+            const bridge = await open(served, "/bridge/?direction=out");
+            assert.equal(
+                await bridge.locator(".bridge-direction .is-active").count(),
+                0
+            );
+
+            const fields = (page) =>
+                page
+                    .locator(".media-kit-card__actions input")
+                    .evaluateAll((nodes) =>
+                        nodes.map((node) => ({
+                            value: node.value,
+                            height: node.getBoundingClientRect().height,
+                        }))
+                    );
+            const servedFields = await fields(await open(served, "/media/"));
+            assert.ok(servedFields.length > 0, "the media kit has URL fields");
+            assert.ok(servedFields.every(({ value }) => value === ""));
+            const media = await open(live, "/media/");
+            await waitUntil(
+                async () =>
+                    (
+                        await fields(media)
+                    ).every(({ value }) => value.startsWith(`${origin}/`)),
+                { label: "every media URL to be a whole one" }
+            );
+            assert.deepEqual(
+                (await fields(media)).map(({ height }) => height),
+                servedFields.map(({ height }) => height),
+                "a field changed height when its URL arrived"
+            );
+
+            // Hydrated: the query's own answer, right or wrong.
+            for (const [path, selector, text] of [
+                [profile, ".address-profile__address", /^0x12BD/i],
+                [
+                    "/address/?address=0x123",
+                    ".notification.is-danger",
+                    /Invalid address/,
+                ],
+                ["/address/", ".notification.is-danger", /Invalid address/],
+                [
+                    "/bridge/?direction=out",
+                    ".bridge-direction .is-active",
+                    /^Out of VinuChain$/,
+                ],
+                [
+                    "/bridge/",
+                    ".bridge-direction .is-active",
+                    /^Into VinuChain$/,
+                ],
+            ]) {
+                const page = await open(live, path);
+                await waitForHydration(page);
+                await waitForTextMatch(page.locator(selector), text);
+                await page.close();
+            }
+        } finally {
+            await served.close();
+            await live.close();
+        }
+    }
+);
+
 const onChain = (metadata) =>
     `data:application/json;base64,${Buffer.from(
         JSON.stringify(metadata)
@@ -1002,6 +1088,15 @@ test(
 for (const [label, answer] of [
     ["refuses the connection", (route) => route.abort()],
     [
+        "sends the image without a CORS header",
+        (route) =>
+            route.fulfill({
+                status: 200,
+                contentType: "image/png",
+                body: PIXEL,
+            }),
+    ],
+    [
         "answers 200 with an HTML page",
         (route) =>
             route.fulfill({
@@ -1136,6 +1231,11 @@ test(
         try {
             await hero.loaded();
             assert.equal(await hero.src(), first);
+            // Chromium would show the copy it still holds in memory. This drops
+            // it, so the image really is requested again.
+            const cdp = await hero.context.newCDPSession(hero.page);
+            await cdp.send("Network.enable");
+            await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
             await connectWallet(hero.page);
             await waitUntil(() => asked(hero, first) === 2, {
                 label: "the image to be loaded again through the wallet",

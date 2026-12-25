@@ -11,7 +11,7 @@ function HeroSource({ src, alt, onGiveUp }) {
     const [loaded, setLoaded] = useState(false);
 
     // Taking an <img> off the page does not stop its download: the browser
-    // keeps a loading image alive. Clearing its src does.
+    // keeps a loading image alive. Clearing its src does, except in WebKit.
     useEffect(() => {
         const img = ref.current;
         return () => img.removeAttribute("src");

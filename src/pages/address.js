@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
+import Skeleton from "react-loading-skeleton";
 import { Header, NFTCard } from "../components";
 import Address from "../components/Address";
 import {
@@ -79,7 +80,11 @@ export default function AddressPage({ location }) {
         () => new URLSearchParams(location.search),
         [location.search]
     );
-    const rawAddress = query.get("address") || "";
+    // Prerendered with no query string, so until the page has hydrated a
+    // missing address means "not known yet", not "invalid".
+    const [routeKnown, setRouteKnown] = useState(false);
+    useEffect(() => setRouteKnown(true), []);
+    const rawAddress = (routeKnown && query.get("address")) || "";
     const isValidAddress = ethers.utils.isAddress(rawAddress);
     const normalizedAddress = isValidAddress
         ? ethers.utils.getAddress(rawAddress)
@@ -136,7 +141,7 @@ export default function AddressPage({ location }) {
             </Helmet>
             <Header />
             <main className="vinunft-page">
-                {!isValidAddress ? (
+                {routeKnown && !isValidAddress ? (
                     <p className="notification is-danger">
                         Invalid address. Open a profile with{" "}
                         <code>/address?address=0x...</code>.
@@ -151,16 +156,24 @@ export default function AddressPage({ location }) {
                             </p>
                             <h1 className="title">Address Profile</h1>
                             <p className="address-profile__address">
-                                <Address
-                                    address={normalizedAddress}
-                                    shorten
-                                    nChar={10}
-                                    disableLink
-                                />
+                                {routeKnown ? (
+                                    <Address
+                                        address={normalizedAddress}
+                                        shorten
+                                        nChar={10}
+                                        disableLink
+                                    />
+                                ) : (
+                                    <Skeleton />
+                                )}
                             </p>
                             <a
                                 className="button is-light"
-                                href={`${config.blockExplorer.url}/address/${normalizedAddress}`}
+                                href={
+                                    routeKnown
+                                        ? `${config.blockExplorer.url}/address/${normalizedAddress}`
+                                        : undefined
+                                }
                                 target="_blank"
                                 rel="noreferrer"
                             >
@@ -170,7 +183,7 @@ export default function AddressPage({ location }) {
 
                         {error ? (
                             <p className="notification is-danger">{error}</p>
-                        ) : loading ? (
+                        ) : loading || !routeKnown ? (
                             <p>Loading indexed address profile...</p>
                         ) : (
                             <>

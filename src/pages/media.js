@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import { Header } from "../components";
 import {
@@ -13,7 +13,7 @@ import "../styles/globals.css";
 
 function AssetCard({ asset, origin }) {
     const [copied, setCopied] = useState(false);
-    const fullUrl = origin ? `${origin}${asset.href}` : asset.href;
+    const fullUrl = origin && `${origin}${asset.href}`;
     const titleId = `${asset.id}-title`;
 
     async function copy() {
@@ -68,10 +68,10 @@ function AssetCard({ asset, origin }) {
 }
 
 export default function Media() {
-    const origin =
-        typeof window !== "undefined" && window.location
-            ? window.location.origin
-            : "";
+    // Unknown in the prerendered page. The URL fields stay empty until it is
+    // known: a path on its own is not a URL anyone can use.
+    const [origin, setOrigin] = useState("");
+    useEffect(() => setOrigin(window.location.origin), []);
 
     return (
         <div>

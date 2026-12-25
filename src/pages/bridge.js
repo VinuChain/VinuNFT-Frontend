@@ -210,7 +210,10 @@ export default function Bridge({ location }) {
     const [walletAddress, setWalletAddress] = useState(null);
     const [catalog, setCatalog] = useState(null);
     const [catalogError, setCatalogError] = useState(null);
-    const [direction, setDirection] = useState(queryDirection);
+    // Null in the prerendered page, which has no query string: marking a
+    // direction there would mark the wrong one for half the links.
+    const [direction, setDirection] = useState(null);
+    useEffect(() => setDirection(queryDirection), [queryDirection]);
     const [selectedTokenKey, setSelectedTokenKey] = useState("");
     const [selectedRouteId, setSelectedRouteId] = useState("");
     const [amount, setAmount] = useState("");

@@ -130,12 +130,15 @@ async function getTokenContent(nftType, tokenData) {
  *     the body has that image shown, because an `<img>` hides the status.
  * (c) `mediaFetchTimeoutMs`: kept, as a timer that cancels the download and
  *     moves to the next gateway when the image has not loaded in that time.
- *     Leaving the item cancels it too.
+ *     Leaving the item cancels it too. WebKit (Safari) moves on just the same
+ *     but lets the abandoned download run to its end: only window.stop() ends
+ *     it there, and that would stop the page's chain reads as well.
  * (d) `maxMediaFetchBytes`: retired for the hero only. It stops
  *     `response.blob()` from buffering an unbounded body in JS memory. An
  *     `<img>` streams into the browser's image decoder with no JS buffer.
  *     Anyone can put a file of any size on IPFS, so what bounds the download
- *     is the time in (c), not the origins in (a).
+ *     is the time in (c), not the origins in (a). In Safari, where (c) cannot
+ *     cancel, that bound is lost until the visitor leaves the site.
  */
 function heroImageSources(tokenData) {
     const url = tokenData?.image;
