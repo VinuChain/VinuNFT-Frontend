@@ -1,9 +1,10 @@
 # Content policy, reporting and takedown
 
-VinuNFT is a frontend over three immutable contracts on VinuChain. It has no
-backend service, no database and no moderation staff. This document states
-exactly what can be done about content shown here, what cannot be done by
-anyone, and how a report becomes a decision.
+VinuNFT is a frontend over three immutable contracts on VinuChain. Its server
+side is a few serverless functions, including the image upload endpoint, and a
+Redis store of upload rate-limit counters. It has no content database and no
+moderation staff. This document states exactly what can be done about content
+shown here, what cannot be done by anyone, and how a report becomes a decision.
 
 ## Report content
 
@@ -39,7 +40,7 @@ what was minted.
 
 ### Indexed data — none is retained
 
-This app keeps no server-side index and no database. Listings and history are
+This app keeps no server-side index and no content database. Listings and history are
 folded in the browser from logs read live from an RPC node, and that fold lives
 only in the visitor's tab. There is therefore no index to purge and no cached
 copy of anyone's content held by this project.
@@ -102,11 +103,11 @@ to show.
 Both address roles apply to a sale, so reselling is not a way around a `hide`: a
 listing is withdrawn when the entry names its seller **or** the token's creator,
 whoever is holding it. Two limits are worth stating plainly. A creator this app
-cannot read is not treated as a creator no entry names — the media is not
-fetched and the page says so — but a *listing* whose creator is still unresolved
-is offered, because blocking every row on a contract read that can fail would
-take the marketplace down rather than suppress anything. And a withdrawn row
-cannot be delisted from this frontend either; its seller keeps that ability
+cannot read is not treated as a creator no entry names: the media is not
+fetched, a listing of that token is held back from sale, and the page says so.
+Held-back listings are counted separately from the ones an entry hides, because
+a failed read is not a moderation decision. And a withdrawn row cannot be
+delisted from this frontend either; its seller keeps that ability
 through any other client.
 
 ## Appeals

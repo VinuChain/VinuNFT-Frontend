@@ -31,7 +31,7 @@ test("Pinata credentials stay out of the browser bundle", () => {
     assert.equal(/process\.env\.PINATA_/.test(uploadFunction), false);
     assert.equal(publicMintingDesign.includes("Recommended MVP"), true);
     assert.equal(
-        publicMintingDesign.includes("PINATA_API_JWT remains server-only"),
+        publicMintingDesign.includes("`PINATA_API_JWT` remains server-only"),
         true
     );
     assert.equal(publicMintingDesign.includes("recent wallet signature"), true);

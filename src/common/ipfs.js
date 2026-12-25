@@ -1,7 +1,9 @@
 import config from "../config";
-import { createUploadMessage, uploadPayloadDigest } from "./uploadIntent";
-
-const UPLOAD_ACTION = { file: "mint-image", json: "mint-metadata" };
+import {
+    createUploadMessage,
+    UPLOAD_ACTION,
+    uploadPayloadDigest,
+} from "./uploadIntent";
 
 /**
  * Sign an upload intent bound to this exact payload.
@@ -291,18 +293,15 @@ function responseFromDataUri(url) {
  * fallback.
  *
  * ponytail: unbounded by entry count, images excluded. Text bodies and metadata
- * documents are small and are what a card-then-detail navigation re-reads;
- * images stream straight into a blob and would double the tab's media memory at
- * up to maxMediaFetchBytes each. Cap by entry count if a page ever renders
- * hundreds of text tokens.
+ * documents are small and are what a card-then-detail navigation re-reads; an
+ * image could hold up to maxMediaFetchBytes for the life of the tab. Cap by
+ * entry count if a page ever renders hundreds of text tokens.
  */
 const cidCache = new Map();
 
 async function retain(url, response) {
-    const type =
-        response.headers.get("content-type") || "application/octet-stream";
-    // Decided from the header, before the body is buffered, so the image path
-    // keeps streaming as it does today.
+    const type = response.headers.get("content-type");
+    // Not cached, to save tab memory; see cidCache.
     if (type.startsWith("image/")) return response;
 
     const body = await response.arrayBuffer();

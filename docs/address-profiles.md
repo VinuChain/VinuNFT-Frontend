@@ -40,5 +40,5 @@ a throttled `authorOf` is what withholds a listing from sale.
 
 Address-wide activity feeds, marketplace volume and per-sale fee history are
 indexed in `src/common/indexer.js` but not yet rendered here. Sharing the index
-between visitors, and ingesting independently of a page load, need a production
-host neither repository names.
+between visitors, and ingesting independently of a page load, need a server-side
+index, and there is none.

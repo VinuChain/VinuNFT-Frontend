@@ -26,8 +26,6 @@ export default function useModalFocus(onDismiss) {
 
     useEffect(() => {
         const card = cardRef.current;
-        if (!card) return undefined;
-
         const opener = document.activeElement;
         const focusable = () => [...card.querySelectorAll(FOCUSABLE)];
         (focusable()[0] ?? card).focus();
@@ -35,7 +33,7 @@ export default function useModalFocus(onDismiss) {
         const onKeyDown = (event) => {
             if (event.key === "Escape") {
                 event.preventDefault();
-                dismissRef.current?.();
+                dismissRef.current();
                 return;
             }
             if (event.key !== "Tab") return;

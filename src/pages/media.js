@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import { Header } from "../components";
-import { fileNameFromHref, mediaAssets } from "../common/mediaAssets";
+import { mediaAssets } from "../common/mediaAssets";
 
 import "bulma/css/bulma.min.css";
 import "bulma-extensions/dist/css/bulma-extensions.min.css";
@@ -52,11 +52,7 @@ function AssetCard({ asset, origin }) {
                     {copied ? "Copied" : "Copy"}
                 </button>
             </div>
-            <a
-                className="media-kit-card__download"
-                href={asset.href}
-                download={fileNameFromHref(asset.href)}
-            >
+            <a className="media-kit-card__download" href={asset.href} download>
                 Download
             </a>
         </article>

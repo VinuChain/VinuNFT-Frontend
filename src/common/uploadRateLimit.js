@@ -1,9 +1,7 @@
 /**
  * Durable rate limiting for the IPFS upload endpoint.
  *
- * The previous limiter was a process-memory Map. On Vercel every invocation may
- * be a fresh instance, so that Map is empty on most requests and shared with
- * nobody: it is a burst guard for one warm container, not a limit.
+ * Vercel instances do not share memory, so the count lives in an external store.
  *
  * Counting is a fixed window per bucket, incremented with Redis `INCR` over
  * Upstash's HTTPS REST API. `INCR` is the point: a read-then-write loses

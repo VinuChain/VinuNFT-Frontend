@@ -4,9 +4,6 @@ module.exports = {
         es2021: true,
         node: true,
     },
-    globals: {
-        __PATH_PREFIX__: true,
-    },
     extends: ["plugin:react/recommended"],
     parserOptions: {
         ecmaFeatures: {

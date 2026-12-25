@@ -46,7 +46,7 @@ function sniffPng(b) {
  * see that, and costs no decoding.
  *
  * Best effort by design: a file whose blocks do not parse falls back to the
- * canvas, exactly as before. A frame hidden behind bytes no walker can follow
+ * canvas. A frame hidden behind bytes no walker can follow
  * is a frame no decoder reaches either, and rejecting every unparseable GIF
  * would reject the polyglots and truncated files this sniffer exists to
  * identify rather than trust.

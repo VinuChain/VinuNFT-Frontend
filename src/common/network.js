@@ -6,7 +6,7 @@ import config from "../config";
  *
  * VinuChain is not preconfigured in MetaMask, so a first-time visitor has no
  * network to switch *to*. Telling them "please switch" without offering to add
- * it is a dead end, which is what the wrong-network alert used to be.
+ * it is a dead end.
  *
  * Returns true when the wallet reports success. A user declining the prompt is
  * a normal outcome and resolves false rather than throwing.

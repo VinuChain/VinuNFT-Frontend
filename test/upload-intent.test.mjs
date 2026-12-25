@@ -127,6 +127,7 @@ test("a signature bound to another chain is rejected", async () => {
     const auth = await signUpload(wallet, payload, { chainId: 1 });
     const res = await post(wallet, payload, auth);
     assert.equal(res.statusCode, 400);
+    assert.match(res.body, /does not authorise this payload/);
 });
 
 test("an unsupported upload type is rejected before any pinning", async () => {

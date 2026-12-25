@@ -25,7 +25,6 @@ function isPrivateOrLoopbackAddress(value) {
         parts.length === 4 && parts.every((part) => Number.isInteger(part));
 
     return (
-        value === "127.0.0.1" ||
         value === "::1" ||
         value.startsWith("fc") ||
         value.startsWith("fd") ||
