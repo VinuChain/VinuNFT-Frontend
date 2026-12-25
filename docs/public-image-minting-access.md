@@ -136,5 +136,5 @@ from uploading repeatedly.
 The allowlist MVP can run now by configuring `PINATA_API_JWT`,
 `PINATA_ALLOWED_UPLOAD_ADDRESSES`, `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Durable throttling by
 wallet, IP and global volume across instances is in place. The public model
-should not roll out until the global quota-burn interaction above is addressed
-and upload failures alert someone.
+should not roll out until the global quota-burn interaction above is addressed,
+moderation response is in place and upload failures alert someone.

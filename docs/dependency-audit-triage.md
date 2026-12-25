@@ -105,9 +105,10 @@ unchanged.
 `tmp`, `flatted`, `semver`, `serialize-javascript`, `path-to-regexp`, `cookie`,
 `word-wrap`, `file-type`, `uuid`, `@parcel/reporter-dev-server`. What is
 deployed is the static `public/` directory plus the serverless functions in
-`src/api/`. No Gatsby process runs in production, and `@parcel/reporter-dev-server` and `path-to-regexp`/`cookie` only
-exist inside `gatsby develop`. Reaching any of these requires already being able
-to run the build.
+`src/api/`. No Gatsby process runs in production, and
+`@parcel/reporter-dev-server` and `path-to-regexp`/`cookie` only exist inside
+`gatsby develop`. Reaching any of these requires already being able to run the
+build.
 
 ### `ethers` — 11
 
@@ -123,7 +124,8 @@ to run the build.
 - `ws` high x1 + moderate x1: `WebSocketProvider` only. The app has no
   `WebSocketProvider` (`grep` in `src/` is empty) and reads through
   `JsonRpcProvider`/`StaticJsonRpcProvider` over HTTPS. `ws` needs `net`/`tls`, and the
-  build resolves neither, so it is not in the bundle.
+  build resolves neither, so it is not in the browser bundle. The functions in
+  `src/api/` load it through ethers but never open a `WebSocketProvider`.
 
 ### `eth-provider` — 5
 
@@ -217,9 +219,9 @@ gatsby@5.16.1
 
 Nothing in `src/` imports `qs`, and it is absent from the built bundle. The
 deployed artifact is the static `public/` directory plus the serverless functions
-in `src/api/`, none of which run Express. That is the same unreachable class as the
-twelve modules already carried above, so the baseline is ratcheted rather than
-the gate disabled.
+in `src/api/`, none of which run Express. That is the same unreachable class as
+the build-only modules already carried above, so the baseline is ratcheted rather
+than the gate disabled.
 
 Route query strings in this app are parsed by `URLSearchParams`, not `qs`.
 

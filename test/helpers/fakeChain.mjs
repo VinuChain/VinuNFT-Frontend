@@ -3,13 +3,20 @@
  * monitor script can be run whole with no network. ethers' handling above
  * `send`, such as turning a failed call into CALL_EXCEPTION, stays real.
  *
- * FAKE_CHAIN is JSON: { head, logs, failFirstGetLogs, callErrors }, where
- * `callErrors` maps a function selector to the message `send` throws. Below
- * `send`, ethers wraps the node's own message, so give it in the wrapped form.
+ * FAKE_CHAIN is JSON: { head, logs, failFirstGetLogs, logsError, callErrors }.
+ * `logsError` is the message every log read throws, and `callErrors` maps a
+ * function selector to the message `send` throws. Below `send`, ethers wraps a
+ * revert's message, so give that in the wrapped form. Any other call answers "0x".
  */
 import { ethers } from "ethers";
 
-const { head, logs = [], failFirstGetLogs = false, callErrors = {} } = JSON.parse(process.env.FAKE_CHAIN);
+const {
+    head,
+    logs = [],
+    failFirstGetLogs = false,
+    logsError,
+    callErrors = {},
+} = JSON.parse(process.env.FAKE_CHAIN);
 let getLogsCalls = 0;
 
 const answers = {
@@ -18,6 +25,7 @@ const answers = {
     eth_getBalance: () => "0x0",
     eth_getCode: () => "0x60",
     eth_getLogs: ([filter]) => {
+        if (logsError) throw new Error(logsError);
         getLogsCalls += 1;
         if (failFirstGetLogs && getLogsCalls === 1) throw new Error("429 Too Many Requests");
         return logs.filter(

@@ -55,8 +55,23 @@ describe("monitor scripts", { concurrency: true }, () => {
             },
         });
         assert.match(output, /marketplace: frontend ABI declares paused\(\) but it is absent/);
-        assert.match(output, /marketplace: could not read commissionAccount\(\).*503 Service Unavailable/);
+        assert.match(output, /marketplace: could not read commissionAccount\(\).*re-run first: 503 Service Unavailable/);
         assert.doesNotMatch(output, /declares commissionAccount\(\) but it is absent/);
+        // Answered "0x": no code behind the selector, and no error from the node.
+        assert.match(output, /marketplace: frontend ABI declares owner\(\) but it is absent/);
+    });
+
+    test("verify-deployed-truth tells an RPC error from a log range that is too wide", async () => {
+        const [outage, refused] = await Promise.all(
+            ["503 Service Unavailable", "too wide blocks range, the limit is 100"].map((logsError) =>
+                run("verify-deployed-truth.mjs", { logsError })
+            )
+        );
+        for (const key of ["maxLogBlockRange", "maxUnfilteredLogBlockRange"]) {
+            assert.match(outage, new RegExp(`could not probe config\\.${key}=.*re-run first: 503`));
+            assert.match(refused, new RegExp(`config\\.${key}=\\d+ is too wide for .*limit is 100`));
+        }
+        assert.doesNotMatch(outage, /is too wide/);
     });
 
     test("production-readiness counts a purchase as marketplace activity", async () => {

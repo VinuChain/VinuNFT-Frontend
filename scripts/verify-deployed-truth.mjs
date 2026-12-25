@@ -81,6 +81,13 @@ if (Number(net.chainId) !== chainId) {
 // The block-range limit is deployment truth too: every historical scan depends
 // on it, and a silent node-side change breaks history exactly as before.
 const head = await provider.getBlockNumber();
+// The node names the range when it refuses one; anything else is an outage.
+const failProbe = (key, e) =>
+    fail(
+        /range/i.test(e.message)
+            ? `config.${key} is too wide for ${rpc}: ${e.message}`
+            : `could not probe config.${key} on ${rpc}, re-run first: ${e.message}`
+    );
 const probeFrom = head - maxLogBlockRange;
 try {
     await provider.getLogs({ fromBlock: probeFrom - 1, toBlock: head, address: addresses.marketplace });
@@ -91,7 +98,7 @@ try {
 try {
     await provider.getLogs({ fromBlock: probeFrom, toBlock: head, address: addresses.marketplace });
 } catch (e) {
-    fail(`config.maxLogBlockRange=${maxLogBlockRange} is too wide for ${rpc}: ${e.shortMessage || e.message}`);
+    failProbe(`maxLogBlockRange=${maxLogBlockRange}`, e);
 }
 
 // The 100000 above is bought by the address filter. An unfiltered request gets
@@ -101,10 +108,7 @@ try {
 try {
     await provider.getLogs({ fromBlock: head - maxUnfilteredLogBlockRange, toBlock: head });
 } catch (e) {
-    fail(
-        `config.maxUnfilteredLogBlockRange=${maxUnfilteredLogBlockRange} is too wide for an unfiltered ` +
-            `eth_getLogs on ${rpc}: ${e.shortMessage || e.message}`
-    );
+    failProbe(`maxUnfilteredLogBlockRange=${maxUnfilteredLogBlockRange}`, e);
 }
 try {
     await provider.getLogs({ fromBlock: head - maxUnfilteredLogBlockRange - 1, toBlock: head });
@@ -167,8 +171,9 @@ for (const [name, address] of Object.entries(addresses)) {
         (x) => x.type === "function" && x.inputs.length === 0 &&
                (x.stateMutability === "view" || x.stateMutability === "pure")
     )) {
+        let result;
         try {
-            const result = await provider.call({
+            result = await provider.call({
                 to: address,
                 data: iface.encodeFunctionData(f.name, []),
             });
@@ -178,13 +183,14 @@ for (const [name, address] of Object.entries(addresses)) {
                 .map((v) => (v?._isBigNumber ? v.toString() : String(v)))
                 .join(",");
         } catch (e) {
-            // ethers v5 throws CALL_EXCEPTION for an outage as well as a revert;
-            // only the node's own error tells them apart.
+            // A missing function reverts, or answers "0x", which then fails to
+            // decode. ethers v5 throws CALL_EXCEPTION for an outage too, so its
+            // error code cannot tell them apart.
             const cause = e.error?.message ?? e.message;
             fail(
-                /execution reverted/.test(cause)
+                result === "0x" || /execution reverted/.test(cause)
                     ? `${name}: frontend ABI declares ${f.name}() but it is absent from the deployed contract at ${address}`
-                    : `${name}: could not read ${f.name}() at ${address}: ${cause}`
+                    : `${name}: could not read ${f.name}() at ${address}, re-run first: ${cause}`
             );
         }
     }
