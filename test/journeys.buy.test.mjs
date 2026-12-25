@@ -1033,3 +1033,89 @@ test(
         }
     }
 );
+
+const buyButton = (page) =>
+    page.locator("button", { hasText: /^Buy$/ }).first();
+
+test(
+    "Retry on the item page reads the listings again after clearing them",
+    { skip: !hasBuild },
+    async () => {
+        // The harness serves no media, so the page offers its Retry.
+        const { page, context } = await openNft({
+            ...buyFixture(),
+            ...paymentBalance("0"),
+        });
+        try {
+            await buyButton(page).waitFor();
+            await page.getByRole("button", { name: "Retry" }).first().click();
+            await openBuyModal(page);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a late listings answer from before an account switch is dropped",
+    { skip: !hasBuild },
+    async () => {
+        const next = "0x000000000000000000000000000000000000bEEF";
+        const { page, context } = await openNft({
+            ...buyFixture(),
+            ...paymentBalance("0"),
+        });
+        try {
+            await buyButton(page).waitFor();
+            await waitForTextMatch(page.locator("body"), /3\.125 WVC/);
+
+            // The switch reads the listings twice, first through the old
+            // provider. Hold that answer back until the new price is in.
+            const newer = buyFixture({
+                listings: [
+                    {
+                        paymentToken: "wvc",
+                        price: "4.5",
+                        seller: SELLER,
+                        amount: 4,
+                    },
+                ],
+            });
+            await page.evaluate(
+                ([account, selector, answers]) => {
+                    const wallet = window.ethereum;
+                    const original = wallet.request.bind(wallet);
+                    let reads = 0;
+                    wallet.request = async (args) => {
+                        if (args.method === "eth_accounts") return [account];
+                        const data = args.params?.[0]?.data ?? "";
+                        if (!data.startsWith(selector) || reads++ > 0) {
+                            return original(args);
+                        }
+                        const old = await original(args);
+                        Object.assign(window.__chainState.answers, answers);
+                        await new Promise((r) => setTimeout(r, 1500));
+                        window.__oldListingsAnswered = true;
+                        return old;
+                    };
+                    for (const handler of wallet._events.accountsChanged) {
+                        handler([account]);
+                    }
+                },
+                [
+                    next,
+                    ethers.utils
+                        .id("listings(address,uint256,uint256)")
+                        .slice(0, 10),
+                    newer,
+                ]
+            );
+            await waitForTextMatch(page.locator("body"), /4\.5 WVC/);
+            await page.waitForFunction(() => window.__oldListingsAnswered);
+            await page.waitForTimeout(500);
+            assert.match(await page.locator("body").textContent(), /4\.5 WVC/);
+        } finally {
+            await context.close();
+        }
+    }
+);

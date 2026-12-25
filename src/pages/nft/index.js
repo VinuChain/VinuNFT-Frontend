@@ -516,7 +516,7 @@ function NFTDetail({ location }) {
         return addressAvailableAmount(walletAddress);
     };
 
-    const queryListings = async () => {
+    const queryListings = async (isStale) => {
         if (!id) return;
 
         const contract = new ethers.Contract(
@@ -557,9 +557,11 @@ function NFTDetail({ location }) {
 
             newListings.sort((a, b) => a.price - b.price);
 
+            if (isStale()) return;
             // If a listing has seller 0x0000... it has been delisted
             setListings(newListings);
         } catch (e) {
+            if (isStale()) return;
             setStandardError(formatError(e));
         }
     };
@@ -610,8 +612,18 @@ function NFTDetail({ location }) {
         }
     };
 
+    // Also on `readProvider` and `reload`: resetInfo clears the listings and the
+    // balances on both, so they have to be read again. An answer from before
+    // the latest run may be for another token or provider, so it is dropped.
     useEffect(() => {
-        queryListings();
+        let stale = false;
+        queryListings(() => stale);
+        return () => {
+            stale = true;
+        };
+    }, [updateTracker, id, walletProvider, readProvider, reload]);
+
+    useEffect(() => {
         queryTotalSupply();
         queryRoyaltyInfo();
         queryTokenAuthor().then((author) => queryBalances(author));
@@ -619,7 +631,7 @@ function NFTDetail({ location }) {
 
     useEffect(() => {
         queryUserBalance();
-    }, [updateTracker, walletAddress, id]);
+    }, [updateTracker, walletAddress, id, readProvider, reload]);
 
     useEffect(() => {
         queryListingSellerBalances();
