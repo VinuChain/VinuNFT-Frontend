@@ -2375,13 +2375,15 @@ for (const [label, viewport] of [
                 await scrolledTo(page);
                 const hidden = await top();
                 assert.ok(hidden > 0 && hidden < 80, `it is at ${hidden}`);
-                await page.keyboard.press("Tab");
-                await scrolledTo(page);
-                assert.ok(
-                    await first.evaluate(
+                const isFocused = () =>
+                    first.evaluate(
                         (node) => node === node.ownerDocument.activeElement
-                    )
-                );
+                    );
+                await page.keyboard.press("Tab");
+                // Firefox stops at the frame itself first.
+                if (!(await isFocused())) await page.keyboard.press("Tab");
+                await scrolledTo(page);
+                assert.ok(await isFocused(), "the link has no focus");
                 assert.ok((await top()) >= 80, `it is at ${await top()}`);
                 assert.equal(
                     await page
@@ -2389,6 +2391,19 @@ for (const [label, viewport] of [
                         .count(),
                     0
                 );
+
+                // A press on the next link, half under the header, moves
+                // nothing. It ends elsewhere, so that it opens nothing.
+                const second = page.frameLocator("iframe").locator("a").nth(1);
+                const { y } = await second.boundingBox();
+                await page.evaluate((by) => scrollBy(0, by), y - 72);
+                const before = await scrolledTo(page);
+                const { x, y: at } = await second.boundingBox();
+                await page.mouse.move(x + 5, at + 13);
+                await page.mouse.down();
+                assert.equal(await scrolledTo(page), before, "a press");
+                await page.mouse.move(2, viewport.height / 2);
+                await page.mouse.up();
 
                 fail();
                 await banner.waitFor({ timeout: CONDITION_TIMEOUT });
@@ -2411,8 +2426,8 @@ for (const [label, viewport] of [
                     );
                     assert.deepEqual(stops.filter(isUnder), [], key);
                 }
-                // The frame allows no scripts of its own. Listening to its keys
-                // from the page is not refused.
+                // Safari reports each event a page tries to hear in the frame,
+                // which allows no scripts.
                 assert.deepEqual(said, []);
             } finally {
                 fail();

@@ -86,22 +86,19 @@ export default function Header() {
             if (type === "keydown") last = target;
             requestAnimationFrame(afterTab);
         };
-        // A Tab that comes from the browser's own bar, or in Safari out of a
-        // text NFT's frame, only ends in the page. So does one that switches
-        // back to this browser tab: the focus is then where it was.
-        // The window also loses the focus to a frame, which then gets the keys.
-        // This waits a frame, so that afterTab sees the move first.
+        // A Tab that comes from the browser's own bar, or out of a text NFT's
+        // frame, only ends in the page. So does one that switches back to this
+        // browser tab: the focus is then where it was. The window can also lose
+        // the focus to such a frame, so this lets afterTab see that move first.
         const onBlur = () =>
-            requestAnimationFrame(() => {
-                last = document.activeElement;
-                last?.contentDocument?.addEventListener("keydown", onKey);
-            });
-        document.addEventListener("keydown", onKey);
-        document.addEventListener("keyup", onKey);
+            requestAnimationFrame(() => (last = document.activeElement));
+        // Early, as the Markdown editor keeps the event to itself.
+        document.addEventListener("keydown", onKey, true);
+        document.addEventListener("keyup", onKey, true);
         window.addEventListener("blur", onBlur);
         return () => {
-            document.removeEventListener("keydown", onKey);
-            document.removeEventListener("keyup", onKey);
+            document.removeEventListener("keydown", onKey, true);
+            document.removeEventListener("keyup", onKey, true);
             window.removeEventListener("blur", onBlur);
         };
     }, []);

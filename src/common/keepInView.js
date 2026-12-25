@@ -8,6 +8,8 @@ const isFixed = (node) => {
     return false;
 };
 
+let next;
+
 /**
  * Scroll a control that the keyboard reached out from under the header and the
  * page-level error, which lie over the page. The top of one that is too tall
@@ -16,38 +18,40 @@ const isFixed = (node) => {
  * It looks again for a moment: Firefox undoes a scroll that comes while it is
  * still scrolling to the control itself.
  *
- * The page sees only the frame of a text NFT as focused. The link in it is what
- * counts, as the frame is as tall as its text.
+ * In a text NFT the page sees only the frame as focused, which is as tall as
+ * its text. The link in it is what counts. The keys go to the frame, and Safari
+ * lets nobody listen there, so this looks for the next link until the focus
+ * leaves the frame.
  *
  * CSS cannot do this: Firefox does not scroll to a control that is partly in
  * view, and Chromium applies `scroll-padding` to the header's own buttons too,
  * which would move the page behind them.
  */
-export function keepInView(node, until = performance.now() + 200) {
-    const header = document.querySelector(".vinunft-header-shell");
-    if (
-        node !== document.activeElement ||
-        node === document.body ||
-        header?.contains(node) ||
-        isFixed(node)
-    ) {
-        return;
-    }
+export function keepInView(node, seen, until = 0) {
+    cancelAnimationFrame(next);
+    if (node !== document.activeElement || node === document.body) return;
     const frame = node.contentDocument;
     const control = frame ? frame.activeElement : node;
-    if (control && control !== frame?.body) {
-        const { top, bottom } = control.getBoundingClientRect();
-        const start = frame
-            ? node.getBoundingClientRect().top + node.clientTop
-            : 0;
-        scrollClear(start + top, start + bottom, header);
-    }
-    if (performance.now() < until) {
-        requestAnimationFrame(() => keepInView(node, until));
+    if (control !== seen) until = performance.now() + 200;
+    const isLooking = performance.now() < until;
+    if (isLooking) scrollClear(node, control);
+    if (isLooking || frame) {
+        next = requestAnimationFrame(() => keepInView(node, control, until));
     }
 }
 
-function scrollClear(top, bottom, header) {
+function scrollClear(node, control) {
+    const header = document.querySelector(".vinunft-header-shell");
+    if (header?.contains(node) || isFixed(node)) return;
+    // The frame itself can have the focus, and a pressed link must not move.
+    const isInFrame = control !== node;
+    if (isInFrame && !control?.matches(":focus-visible")) return;
+    let { top, bottom } = control.getBoundingClientRect();
+    if (isInFrame) {
+        const start = node.getBoundingClientRect().top + node.clientTop;
+        top += start;
+        bottom += start;
+    }
     const error = document.querySelector(".message.is-danger");
     // At its full height: the end of the page pushes a sticky header up, and it
     // comes down again as this scrolls. One that does not stick covers nothing.
