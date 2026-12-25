@@ -289,7 +289,71 @@ test("the combined scan folds to the same state as one scan per contract", async
     assert.deepEqual(serialize(fold(combined)), serialize(fold(separate)));
 });
 
-test("history after the index reuses its scan, and the index reuses history's", async () => {
+test("a combined scan stops if the wallet has moved to another chain", async () => {
+    reset();
+    const provider = fakeProvider();
+    provider.getNetwork = async () => {
+        throw new Error("underlying network changed");
+    };
+    const targets = ["marketplace", "text", "image"].map((name) => ({
+        contract: new ethers.Contract(
+            fixture.contracts[name].address,
+            textIface,
+            provider
+        ),
+        fromBlock: fixture.contracts[name].firstBlock,
+    }));
+    await assert.rejects(scanContracts(targets, HEAD), /network changed/);
+    assert.equal(provider.counts.getLogs, 0);
+});
+
+test("a combined scan neither drops nor repeats what some contracts already have cached", async () => {
+    const provider = fakeProvider();
+    const targets = [
+        ["marketplace", marketplaceIface],
+        ["text", textIface],
+        ["image", new ethers.utils.Interface(abi("ImageNFT"))],
+    ].map(([name, iface]) => ({
+        contract: new ethers.Contract(
+            fixture.contracts[name].address,
+            iface,
+            provider
+        ),
+        fromBlock: fixture.contracts[name].firstBlock,
+    }));
+    const ids = (events) =>
+        events.map((e) => `${e.blockNumber}:${e.logIndex}:${e.event}`);
+
+    reset();
+    const cold = (await scanContracts(targets, HEAD)).map(ids);
+    assert.equal(cold.flat().length, 17);
+
+    // Each contract's cache ends at a block of its own, or it has none. The
+    // heights fall between logs, so a cached log can be on either side of where
+    // the shared scan starts.
+    const blocks = ALL_LOGS.map((log) => log.blockNumber).sort((a, b) => a - b);
+    const heights = [null, blocks[4] + 200, blocks[12] + 200, HEAD];
+    for (const marketplace of heights) {
+        for (const text of heights) {
+            for (const image of heights) {
+                reset();
+                const cached = [marketplace, text, image];
+                for (const [i, { contract, fromBlock }] of targets.entries()) {
+                    if (cached[i] !== null) {
+                        await queryFilterChunked(contract, {}, fromBlock, cached[i]);
+                    }
+                }
+                assert.deepEqual(
+                    (await scanContracts(targets, HEAD)).map(ids),
+                    cold,
+                    `cached up to ${cached}`
+                );
+            }
+        }
+    }
+});
+
+test("history after the index reuses its scan", async () => {
     reset();
     const provider = fakeProvider();
     const text = new ethers.Contract(TEXT, textIface, provider);

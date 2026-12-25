@@ -314,3 +314,42 @@ test(
         }
     }
 );
+
+test(
+    "a sent transaction whose result the wallet's RPC cannot read is watched, not called failed",
+    { skip: !hasBuild },
+    async () => {
+        let answer;
+        const answered = new Promise((resolve) => (answer = resolve));
+        const { page, context } = await openNft({
+            rpc: {
+                eth_getTransactionReceipt: async (body) => {
+                    await answered;
+                    return {
+                        ...chainReceipt({ blockNumber: RECEIPT_BLOCK }),
+                        transactionHash: body.params[0],
+                    };
+                },
+            },
+        });
+        try {
+            await page.evaluate(() => {
+                window.__walletErrors = { eth_getTransactionReceipt: true };
+            });
+            await clickBuy(page);
+
+            const toast = toasts(page).first();
+            await waitForTextMatch(toast, /sent, result not known yet/i);
+            assert.doesNotMatch(await toast.textContent(), /failed/i);
+            assert.equal(
+                await toast.locator("a").first().getAttribute("href"),
+                `${config.blockExplorer.url}/tx/${await sentHash(page)}`
+            );
+
+            answer();
+            await waitForTextMatch(toast, /mined/i);
+        } finally {
+            await context.close();
+        }
+    }
+);

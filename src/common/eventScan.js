@@ -189,16 +189,29 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail) {
     const pass = fetchContractEvents(targets, toBlock, maxSpan, pending);
     return Promise.all(
         keys.map((key, i) => {
-            const entry = { toBlock };
+            const entry = { toBlock, previous: pending[i] };
             entry.promise = pass
-                .then((events) => events[i])
+                .then((events) => {
+                    entry.previous = null;
+                    return events[i];
+                })
                 .catch((error) => {
                     // Never leave a rejected promise cached. One throttled
                     // sub-range out of ~135 would otherwise be served to every
                     // later caller, bricking history until reload instead of
-                    // failing a single attempt.
+                    // failing a single attempt. The last pass that did not
+                    // fail is still good.
+                    entry.failed = true;
+                    let good = entry.previous;
+                    while (good?.failed) {
+                        good = good.previous;
+                    }
                     if (logCache.get(key) === entry) {
-                        logCache.delete(key);
+                        if (good) {
+                            logCache.set(key, good);
+                        } else {
+                            logCache.delete(key);
+                        }
                     }
                     throw error;
                 });

@@ -13,6 +13,9 @@ var defaultReadProvider = paceProvider(
         {
             url: config.rpc,
             throttleCallback: async () => false,
+            // ethers would wait two minutes. A log range takes well under one
+            // second, and a call that gets no answer is retried.
+            timeout: 15000,
             fetchOptions: { cache: "default" },
         },
         config.networks.main

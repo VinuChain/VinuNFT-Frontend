@@ -65,6 +65,7 @@ const transactionListenersState = atom({
     url [optional]: string,
     hash: string,
     errorMessage [only if status == 'error']: string
+    unread [only if status == 'approved']: true once its result could not be read
 }
 */
 // Pending = not approved yet
@@ -190,8 +191,33 @@ const writeStoredTransaction = (transactionId, status) => {
  * only unresolved transactions are stored.
  */
 const RESTORE_WATCH_MS = 10 * 60 * 1000;
+const RESTORE_RETRY_MS = 15 * 1000;
 
-const restoreUnresolved = (entries, provider, update) =>
+/** The receipt, asked for again when the RPC does not answer, within the bound. */
+const watchReceipt = async (hash, provider, retryMs) => {
+    const deadline = Date.now() + RESTORE_WATCH_MS;
+    for (;;) {
+        try {
+            return await provider.waitForTransaction(
+                hash,
+                1,
+                deadline - Date.now()
+            );
+        } catch (e) {
+            if (Date.now() + retryMs >= deadline) {
+                throw e;
+            }
+            await new Promise((resolve) => setTimeout(resolve, retryMs));
+        }
+    }
+};
+
+const restoreUnresolved = (
+    entries,
+    provider,
+    update,
+    retryMs = RESTORE_RETRY_MS
+) =>
     Promise.all(
         entries
             .filter(
@@ -202,11 +228,7 @@ const restoreUnresolved = (entries, provider, update) =>
                 try {
                     const resolved = statusFromReceipt(
                         entry,
-                        await provider.waitForTransaction(
-                            entry.hash,
-                            1,
-                            RESTORE_WATCH_MS
-                        )
+                        await watchReceipt(entry.hash, provider, retryMs)
                     );
                     if (resolved) {
                         update(entry.id, resolved);
@@ -321,6 +343,13 @@ const classifyTransactionError = (e, transaction) => {
         };
     }
 
+    // It was sent, and nothing says how it ended: the RPC did not answer. A
+    // transaction that was mined and reverted carries its receipt.
+    const hash = transaction?.hash ?? e?.transactionHash;
+    if (hash && !e?.receipt) {
+        return { status: "approved", unread: true, hash, transaction };
+    }
+
     return { status: "error", transaction, errorMessage: formatError(e) };
 };
 
@@ -400,6 +429,23 @@ const useTransactionHelper = () => {
             }
 
             console.log(e);
+            if (status === "approved") {
+                const entry = {
+                    id: transactionId,
+                    name: transactionName,
+                    status,
+                    unread: true,
+                    hash,
+                };
+                updateTransactionStatus(transactionId, entry);
+                restoreUnresolved(
+                    [entry],
+                    defaultReadProvider,
+                    updateTransactionStatus
+                );
+                return { error: e, success: false };
+            }
+
             updateTransactionStatus(transactionId, {
                 status: "error",
                 name: transactionName,

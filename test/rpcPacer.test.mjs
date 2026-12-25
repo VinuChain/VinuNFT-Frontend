@@ -66,7 +66,7 @@ test("200 queued calls stay inside both limits, and the first goes out alone", a
     }
 });
 
-test("calls stay one at a time until one succeeds, because only that caches the preflight", async () => {
+test("the first call goes out alone, and its failure does not hold the others back", async () => {
     const schedule = createPacer();
     const sent = [];
     const call = (name, fails) =>
@@ -76,14 +76,13 @@ test("calls stay one at a time until one succeeds, because only that caches the 
             if (fails) throw new Error("no answer");
         }).catch(() => {});
     const first = call("a", true);
-    call("b", false);
-    call("c", false);
+    for (const name of ["b", "c", "d", "e", "f"]) call(name, false);
     assert.deepEqual(sent, ["a"]);
     await first;
-    assert.deepEqual(sent, ["a", "b"], "a failed call leaves nothing cached");
-    await flush();
-    await flush();
-    assert.deepEqual(sent, ["a", "b", "c"]);
+    await Promise.resolve();
+    // One at a time, an RPC that never answers would hold up the last of a
+    // page's reads for a timeout each.
+    assert.deepEqual(sent, ["a", "b", "c", "d", "e"]);
 });
 
 // --- The app's own read provider, against a real HTTP server ----------------
@@ -166,7 +165,9 @@ test("a card read and a scan draw on one limiter, and no call asks for the chain
     assert.ok(methods.slice(0, 12).includes("eth_call"));
     for (let i = 0; i + 12 < requests.length; i++) {
         const gap = requests[i + 12].at - requests[i].at;
-        assert.ok(gap >= 1000, `requests ${i} and ${i + 12} are ${gap} ms apart`);
+        // The exact limit is tested above, on fake timers. Here requests are
+        // timed on arrival, which a slow machine moves by some milliseconds.
+        assert.ok(gap >= 900, `requests ${i} and ${i + 12} are ${gap} ms apart`);
     }
 });
 
@@ -196,6 +197,36 @@ test("a failing range in the scan is not retried a second time by the scan", asy
         scanContracts([{ contract: contract("text"), fromBlock: 0 }], 10)
     );
     assert.equal(requests.length, 3);
+});
+
+test("reads that need the head block at the same time share one call for it", async () => {
+    let head = 16;
+    respond = () => ok(`0x${(head++).toString(16)}`);
+    const heads = await Promise.all(
+        Array.from({ length: 6 }, async (_, i) => {
+            // Not in the same tick, where ethers would share the call itself.
+            await new Promise((resolve) => setTimeout(resolve, i * 3));
+            return defaultReadProvider.send("eth_blockNumber", []);
+        })
+    );
+    assert.equal(requests.length, 1);
+    assert.deepEqual(heads, Array(6).fill("0x10"));
+    // Only while one is waiting: a later read gets a new head.
+    assert.equal(await defaultReadProvider.send("eth_blockNumber", []), "0x11");
+    assert.equal(requests.length, 2);
+});
+
+test("a node that says it timed out is asked again", async () => {
+    respond = (_, n) =>
+        n === 1
+            ? { status: 200, body: { error: { code: -32002, message: "request timed out" } } }
+            : ok(authorWord);
+    assert.equal(await contract("text").authorOf(1), AUTHOR);
+    assert.equal(requests.length, 2);
+});
+
+test("a call that gets no answer is given up after 15 s, not ethers' two minutes", () => {
+    assert.equal(defaultReadProvider.connection.timeout, 15000);
 });
 
 test("a revert is an answer, so it is not asked for again", async () => {

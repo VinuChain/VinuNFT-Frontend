@@ -7,7 +7,7 @@ import { settlementBreakdown } from "./settlement";
  * A pure fold from contract logs to derived VinuNFT state.
  *
  * This is the indexer CORE only. It owns no network, no storage and no
- * schedule: callers supply logs (queryFilterChunked is the one fetch seam) and
+ * schedule: callers supply logs (eventScan.js is the one fetch seam) and
  * own where `serialize` output is kept. There is no shared server-side store,
  * no always-on ingestion and no deployed query API, and nothing here should be
  * read as claiming them.

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    BLOCK,
     hasBuild,
     useBrowser,
     browser,
@@ -454,7 +455,8 @@ test(
 async function openWithRoutes(path, register) {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await routeOffline(page, origin);
+    // A low head, so each scan is one range: these tests check wording only.
+    await routeOffline(page, origin, { rpc: { eth_blockNumber: BLOCK } });
     await register(page);
     await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
     await waitForHydration(page).catch(() => {});

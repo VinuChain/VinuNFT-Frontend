@@ -425,6 +425,43 @@ test("queryFilterChunked: once a pass has rejected it sends nothing more", async
     assert.equal(sent, atRejection);
 });
 
+test("queryFilterChunked: once a range has failed for good, the others are not retried", async () => {
+    _resetLogCache();
+    const c = fakeContract(HEAD_AT_AUDIT);
+    const asked = [];
+    c.provider.getLogs = async ({ fromBlock }) => {
+        asked.push(fromBlock);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        throw fromBlock === 0 ? new Error("refused") : unanswered();
+    };
+    await assert.rejects(() => queryFilterChunked(c, {}, 0, "latest"), /refused/);
+    assert.equal(asked.length, new Set(asked).size, `asked for ${asked}`);
+});
+
+test("queryFilterChunked: a failed refresh keeps what was already cached", async () => {
+    _resetLogCache();
+    const logs = [log(10, SIG_A), log(HEAD_AT_AUDIT - 5, SIG_A)];
+    const c = fakeContract(HEAD_AT_AUDIT, logs);
+    const answer = c.provider.getLogs;
+    await queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
+
+    // Two refreshes at once, the second built on the first, and both fail.
+    c.provider.getLogs = async () => {
+        throw new Error("refused");
+    };
+    const failed = await Promise.allSettled([
+        queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT + 10),
+        queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT + 20),
+    ]);
+    assert.deepEqual(failed.map((f) => f.status), ["rejected", "rejected"]);
+
+    c.provider.getLogs = answer;
+    c.asked.length = 0;
+    const events = await queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT + 30);
+    assert.equal(events.length, 2);
+    assert.equal(c.asked.length, 1, `asked for ${JSON.stringify(c.asked)}`);
+});
+
 test("queryFilterChunked: a log flagged removed is skipped (defensive only)", async () => {
     _resetLogCache();
     // DEFENSIVE: eth_getLogs on canonical blocks reports removed:false for

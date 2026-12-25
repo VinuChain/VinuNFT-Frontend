@@ -6,7 +6,7 @@ import { v1 } from "../common/abi";
 
 import { defaultReadProvider, useReadProvider } from "../common/provider";
 import { ethers } from "ethers";
-import { getAllEvents, parseHistory } from "../common/history";
+import { getAllEvents, parseHistory, scanToHead } from "../common/history";
 import { formatError } from "../common/error";
 import { coverageSentence } from "../common/utils";
 import NFTHistory from "../components/NFTHistory";
@@ -49,19 +49,34 @@ export default function Activity() {
         const firstMarketplaceBlock = config.firstBlocks.v1.marketplace;
 
         try {
-            const headBlock = await defaultReadProvider.getBlockNumber();
+            const headBlock = await scanToHead([
+                {
+                    contract: marketplaceContract,
+                    fromBlock: firstMarketplaceBlock,
+                },
+                {
+                    contract: textNftContract,
+                    fromBlock: config.firstBlocks.v1.text,
+                },
+                {
+                    contract: imageNftContract,
+                    fromBlock: config.firstBlocks.v1.image,
+                },
+            ]);
             const textEvents = await getAllEvents(
                 textNftContract,
                 marketplaceContract,
                 config.firstBlocks.v1.text,
-                firstMarketplaceBlock
+                firstMarketplaceBlock,
+                headBlock
             );
 
             const imageEvents = await getAllEvents(
                 imageNftContract,
                 marketplaceContract,
                 config.firstBlocks.v1.image,
-                firstMarketplaceBlock
+                firstMarketplaceBlock,
+                headBlock
             );
 
             const allEvents = [];

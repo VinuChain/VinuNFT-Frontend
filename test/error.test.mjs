@@ -82,7 +82,6 @@ function shown(error) {
 const TRANSPORT = {
     "could not detect network": noNetwork(),
     "missing response": missingResponse(),
-    "missing revert data, with no cause given": noRevertData(undefined),
     "missing revert data, from a request with no answer": noRevertData(missingResponse()),
     "an HTTP 429": tooManyRequests(),
     "a timeout": timeout(),
@@ -156,6 +155,9 @@ test("a revert with no usable reason says so", () => {
     for (const error of [
         noRevertData(nodeAnswer(3, "execution reverted")),
         nodeAnswer(3, "execution reverted: see https://evil.example/claim"),
+        // An error the ABI does not have, and a Solidity panic.
+        logger.makeError("call revert exception", errors.CALL_EXCEPTION, { data: "0x12345678", errorName: null, reason: null }),
+        logger.makeError("call revert exception", errors.CALL_EXCEPTION, { data: "0x4e487b71", errorName: "Panic", errorArgs: [17], reason: null }),
     ]) {
         assert.equal(shown(error), "The contract refused this without a readable reason.");
     }
@@ -186,7 +188,7 @@ test("a wallet on another network is told so, not that the RPC is busy", () => {
     assert.equal(isTransportFailure(changed), false);
     assert.equal(
         shown(changed),
-        "Your wallet is on another network. Switch it to VinuChain and try again."
+        "Your wallet is on another network. Switch it to VinuChain. If you just sent a transaction, check your wallet before sending it again."
     );
     // What a wallet answers when it does not know the chain it is asked for.
     assert.equal(
@@ -197,6 +199,82 @@ test("a wallet on another network is told so, not that the RPC is busy", () => {
         ),
         "Unrecognized chain ID. Try adding the chain first."
     );
+});
+
+test("a transaction the wallet has sent is never offered again", () => {
+    // ethers adds the hash when it could not look up what the wallet sent.
+    const lookups = [
+        logger.makeError("underlying network changed", errors.NETWORK_ERROR, { event: "changed" }),
+        missingResponse(),
+        Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 }),
+    ];
+    for (const error of lookups) {
+        error.transactionHash = "0xab";
+        assert.equal(
+            shown(error),
+            "Your transaction was sent, but its result could not be read. Do not send it again: look for it in your wallet first."
+        );
+    }
+    // Without a hash nobody knows, so both messages say to look first.
+    for (const error of [missingResponse(), logger.makeError("underlying network changed", errors.NETWORK_ERROR, { event: "changed" })]) {
+        assert.match(shown(error), /check your wallet before sending it again\.$/);
+    }
+});
+
+test("an answer that cannot be used is not a revert, a busy RPC or raw ethers text", () => {
+    const NO_USABLE_ANSWER =
+        "The network gave no usable answer. If a wallet is connected, check that it is on VinuChain, then reload the page.";
+    for (const error of [
+        // What ethers makes of an `eth_call` the node answers with an error.
+        noRevertData(nodeAnswer(-32000, "missing trie node 5f1c (path )")),
+        // An `eth_call` that returns 0x, as on a chain without the contract.
+        logger.makeError(
+            "call revert exception [ See: https://links.ethers.org/v5-errors-CALL_EXCEPTION ]",
+            errors.CALL_EXCEPTION,
+            { method: "getListing(address,uint256,uint256)", data: "0x", errorArgs: null, errorName: null, errorSignature: null, reason: null }
+        ),
+    ]) {
+        assert.equal(isTransportFailure(error), false);
+        assert.equal(shown(error), NO_USABLE_ANSWER);
+    }
+    // A node that gave up may answer next time.
+    for (const message of ["request timed out", "execution aborted (timeout = 5s)"]) {
+        assert.equal(isTransportFailure(noRevertData(nodeAnswer(-32000, message))), true);
+    }
+    // The same words from a contract are its reason.
+    const reason = noRevertData(nodeAnswer(3, "execution reverted: request timed out"));
+    assert.equal(isTransportFailure(reason), false);
+    assert.equal(shown(reason), "request timed out");
+});
+
+test("what a wallet wraps in an internal error is shown, not called a busy RPC", () => {
+    const internal = (message, data) =>
+        Object.assign(new Error(message), { code: -32603, ...(data && { data }) });
+    for (const [error, expected] of [
+        [internal("already known"), "already known"],
+        [internal("exceeds block gas limit"), "exceeds block gas limit"],
+        [internal("Internal JSON-RPC error.", { code: -32000, message: "intrinsic gas too low" }), "Internal JSON-RPC error: intrinsic gas too low."],
+        [
+            internal(
+                `[ethjs-query] while formatting outputs from RPC '{"value":{"code":-32603,"data":{"code":-32000,"message":"transaction underpriced"}}}'`
+            ),
+            "transaction underpriced",
+        ],
+    ]) {
+        assert.equal(isTransportFailure(error), false, error.message);
+        assert.equal(shown(error), expected);
+    }
+});
+
+test("a replaced transaction is described in a sentence", () => {
+    const replaced = (reason) =>
+        logger.makeError("transaction was replaced", errors.TRANSACTION_REPLACED, {
+            hash: "0xab",
+            reason,
+            cancelled: true,
+        });
+    assert.equal(shown(replaced("cancelled")), "Transaction cancelled from your wallet.");
+    assert.equal(shown(replaced("replaced")), "Transaction replaced from your wallet.");
 });
 
 test("other errors keep their own words, without what ethers appends", () => {

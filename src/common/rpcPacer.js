@@ -27,8 +27,9 @@ export const WINDOW_MS = 1050;
  * Returns `schedule(send)`, which runs `send` as soon as the limits allow and
  * settles as it does. Calls go out in the order they were scheduled.
  *
- * Until one call has succeeded they go out one at a time, so the browser has
- * cached the CORS preflight before several go out together.
+ * The first call goes out alone, so the browser has cached the CORS preflight
+ * before several go out together. If it fails the others still go: a preflight
+ * that is refused is one request, as the call behind it is never sent.
  */
 export function createPacer({ now = () => performance.now() } = {}) {
     const queue = [];
@@ -60,10 +61,10 @@ export function createPacer({ now = () => performance.now() } = {}) {
     const run = async ({ send, resolve, reject }) => {
         try {
             resolve(await send());
-            primed = true;
         } catch (error) {
             reject(error);
         } finally {
+            primed = true;
             inFlight -= 1;
             pump();
         }
@@ -85,7 +86,8 @@ export const RETRY_BACKOFF_MS = 300;
  * Run `read`, again after a pause if the RPC did not answer it. An answer the
  * caller does not like, such as a revert or a range that is too wide, would be
  * the same next time, so it is thrown at once. `abandoned` ends the retries of
- * work that has already failed elsewhere.
+ * work that has already failed elsewhere. A paced provider's calls have none:
+ * the few in flight when a scan fails finish their own retries.
  */
 export async function withRetry(read, abandoned = () => false) {
     for (let attempt = 1; ; attempt++) {
@@ -113,11 +115,24 @@ export const retriesItself = (provider) => paced.has(provider);
 /**
  * Send every JSON-RPC call `provider` makes through one pacer, retries
  * included. A wallet's own provider is never paced: its calls go to the wallet.
+ *
+ * Reads that all need the head block share one call for it while it is waiting.
+ * ethers shares it only within one tick, which a paced call outlives.
  */
 export function paceProvider(provider, schedule = createPacer()) {
     const send = provider.send.bind(provider);
-    provider.send = (method, params) =>
+    const pacedSend = (method, params) =>
         withRetry(() => schedule(() => send(method, params)));
+    let headBlock = null;
+    provider.send = (method, params) => {
+        if (method !== "eth_blockNumber") {
+            return pacedSend(method, params);
+        }
+        headBlock ??= pacedSend(method, params).finally(() => {
+            headBlock = null;
+        });
+        return headBlock;
+    };
     paced.add(provider);
     return provider;
 }

@@ -212,10 +212,10 @@ async function countRpc(path, { wallet = false, answers = null } = {}) {
 // state (1 call), so a budget on it would assert nothing. The spec's
 // "metadata and media" is the token page, which is what /nft/ measures here.
 // Measured 2026-12-26: / 14, /marketplace/ and /address/ 126 (125 eth_getLogs,
-// one per range for all three contracts together), /activity/ 384 (375
-// eth_getLogs, one pass per contract), /nft/ 270 (250 eth_getLogs, two such
-// passes). Budgets are those plus room for ordinary churn, and less than one more
-// pass of 125: scanning per contract, per token or per filter goes over them.
+// one per range for all three contracts together), /activity/ 127 and /nft/ 134
+// (the same 125, plus their other reads). Budgets are those plus room for
+// ordinary churn, and less than one more pass of 125: scanning per contract, per
+// token or per filter goes over them.
 //
 // The settlement and format reads on /marketplace/ and /address/ are O(sales)
 // and O(listed tokens), not O(blocks), and count zero here: routeOffline answers
@@ -225,11 +225,11 @@ async function countRpc(path, { wallet = false, answers = null } = {}) {
 const RPC_CASES = [
     { path: "/", budget: 20 },
     { path: "/marketplace/", budget: 150 },
-    { path: "/activity/", budget: 430 },
+    { path: "/activity/", budget: 150 },
     { path: `/address/?address=${TEST_ACCOUNT}`, budget: 150 },
     {
         path: "/nft/?type=image&id=1",
-        budget: 320,
+        budget: 160,
         answers: nftPageAnswers({ nftType: "image", uri: "ipfs://bafyexample" }),
     },
 ];

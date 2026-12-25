@@ -6,6 +6,7 @@ import config from "../config";
 import { v1 } from "./abi";
 import Decimal from "decimal.js";
 import { clearUploadCache, uploadFileToIpfs, uploadJSONToIpfs } from "./ipfs";
+import { formatError } from "./error";
 import { estimateFee } from "./utils";
 
 async function getContentFunction(nftType) {
@@ -229,7 +230,7 @@ async function mintNft(
                 );
             } catch (e) {
                 throw new Error(
-                    'Invalid custom recipient address: "' + e.message + '".'
+                    "Invalid custom recipient address: " + formatError(e)
                 );
             }
 
@@ -246,7 +247,7 @@ async function mintNft(
                 .getAddress();
         } catch (e) {
             throw new Error(
-                'Could not retrieve wallet address: "' + e.message + '".'
+                "Could not retrieve wallet address: " + formatError(e)
             );
         }
     }

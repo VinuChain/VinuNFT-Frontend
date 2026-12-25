@@ -47,10 +47,17 @@ const isWalletRejection = (e) =>
 const revertReason = (e) => {
     let reason = null;
     for (const cause of causesOf(e)) {
-        if (cause.code === "CALL_EXCEPTION" && cause.errorName) {
-            return cause.errorName === "Error"
-                ? String(cause.errorArgs?.[0] ?? cause.reason ?? "")
-                : cause.errorName;
+        if (cause.code === "CALL_EXCEPTION") {
+            if (cause.errorName === "Error") {
+                return String(cause.errorArgs?.[0] ?? cause.reason ?? "");
+            }
+            if (cause.errorName) {
+                return cause.errorName === "Panic" ? "" : cause.errorName;
+            }
+            // Revert data that the ABI has no error for.
+            if (cause.data && cause.data !== "0x") {
+                reason = reason ?? "";
+            }
         }
         for (const text of textsOf(cause)) {
             const found =
@@ -68,9 +75,26 @@ const revertReason = (e) => {
 const isNetworkChange = (e) =>
     e?.code === "NETWORK_ERROR" && e.event === "changed";
 
-// What a wallet or node calls "try again": MetaMask's internal error, and
-// "limit exceeded".
-const RETRYABLE_RPC_CODES = [-32603, -32005];
+const LIMIT_EXCEEDED = -32005;
+const INTERNAL_ERROR = -32603;
+
+/**
+ * Wallets wrap whatever the node said in an "internal error". It means "try
+ * again" only when there is nothing more specific inside.
+ */
+const isBareInternalError = (e) =>
+    e.code === INTERNAL_ERROR &&
+    causesOf(e)
+        .flatMap(textsOf)
+        .every((text) =>
+            /^\s*(internal (json-rpc )?error\.?)?\s*$/i.test(text)
+        );
+
+/** A node that gave up on a request says so in an answer. */
+const isNodeTimeout = (e) =>
+    textsOf(e).some((text) =>
+        /^(request timed out|execution aborted \(timeout)/i.test(text)
+    );
 
 /**
  * Whether a read failed because the RPC did not answer it, as opposed to
@@ -83,8 +107,13 @@ const isTransportFailure = (e) => {
     if (!e || typeof e !== "object") {
         return false;
     }
-    if (e.status === 429 || RETRYABLE_RPC_CODES.includes(e.code)) {
-        return revertReason(e) === null;
+    if (
+        e.status === 429 ||
+        e.code === LIMIT_EXCEEDED ||
+        isBareInternalError(e) ||
+        isNodeTimeout(e)
+    ) {
+        return true;
     }
     switch (e.code) {
         case "NETWORK_ERROR":
@@ -98,14 +127,9 @@ const isTransportFailure = (e) => {
                 ? isTransportFailure(e.error)
                 : true;
         case "CALL_EXCEPTION":
-            // ethers reports an `eth_call` that got no answer as a revert with
-            // no data. A mined transaction that failed has a receipt.
-            if (e.receipt || e.transactionHash || e.errorName) {
-                return false;
-            }
-            return e.error
-                ? isTransportFailure(e.error)
-                : !e.data || e.data === "0x";
+            // ethers reports an `eth_call` that failed as a revert with no
+            // data, and puts why in `error`. Without one, the call was answered.
+            return isTransportFailure(e.error);
         case "UNPREDICTABLE_GAS_LIMIT":
             return isTransportFailure(e.error);
         default:
@@ -122,10 +146,25 @@ const isTransportFailure = (e) => {
     }
 };
 
+const CHECK_BEFORE_RESENDING =
+    "If you just sent a transaction, check your wallet before sending it again.";
+
 const RPC_UNAVAILABLE =
     "VinuChain's public RPC is busy or unreachable, so this did not finish. " +
-    "Use Retry, or reload the page, in a minute. If you just sent a " +
-    "transaction, check your wallet before sending it again.";
+    "Use Retry, or reload the page, in a minute. " +
+    CHECK_BEFORE_RESENDING;
+
+const SENT_BUT_UNREAD =
+    "Your transaction was sent, but its result could not be read. Do not send " +
+    "it again: look for it in your wallet first.";
+
+const WRONG_NETWORK =
+    "Your wallet is on another network. Switch it to VinuChain. " +
+    CHECK_BEFORE_RESENDING;
+
+const NO_USABLE_ANSWER =
+    "The network gave no usable answer. If a wallet is connected, check that it " +
+    "is on VinuChain, then reload the page.";
 
 const isPlain = (text) =>
     typeof text === "string" &&
@@ -134,11 +173,28 @@ const isPlain = (text) =>
         text
     );
 
-/** One sentence a person can read. The raw error goes to the console only. */
+/** The first text a person can read, also from JSON quoted in a message. */
+const plainText = (e) =>
+    causesOf(e)
+        .flatMap(textsOf)
+        .flatMap((text) => [text, text.match(/"message":\s*"([^"]+)"/)?.[1]])
+        .find(isPlain);
+
+/** What happened, for a person to read. The raw error goes to the console only. */
 const formatError = (e) => {
     console.error(e);
+    // ethers adds the hash when the wallet sent the transaction but looking it
+    // up failed. A transaction that was mined and failed has a receipt too.
+    if (e?.transactionHash && !e.receipt) {
+        return SENT_BUT_UNREAD;
+    }
     if (isWalletRejection(e)) {
         return "You rejected the request in your wallet";
+    }
+    if (e?.code === "TRANSACTION_REPLACED") {
+        return e.reason === "cancelled"
+            ? "Transaction cancelled from your wallet."
+            : "Transaction replaced from your wallet.";
     }
 
     const refusal = revertReason(e);
@@ -153,15 +209,18 @@ const formatError = (e) => {
     }
 
     if (causesOf(e).some(isNetworkChange)) {
-        return "Your wallet is on another network. Switch it to VinuChain and try again.";
+        return WRONG_NETWORK;
     }
 
     if (isTransportFailure(e) || e?.code === "SERVER_ERROR") {
         return RPC_UNAVAILABLE;
     }
+    if (e?.code === "CALL_EXCEPTION" && !e.receipt) {
+        return NO_USABLE_ANSWER;
+    }
 
     // ethers builds `message` from `reason` plus the whole request.
-    return textsOf(e ?? {}).find(isPlain) ?? "Unknown error.";
+    return plainText(e) ?? "Unknown error.";
 };
 
 export {

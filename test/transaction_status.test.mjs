@@ -241,3 +241,74 @@ test("an ordinary failure still describes the transaction it was given", () => {
 
     assert.equal(result.transaction, original);
 });
+
+// === a transaction that was sent, with no answer about how it ended ===
+
+const SENT = { hash: `0x${"11".repeat(32)}` };
+const unanswered = () =>
+    Object.assign(new Error("missing response"), { code: "SERVER_ERROR" });
+
+test("a sent transaction whose result cannot be read is not a failure", () => {
+    const wait = classifyTransactionError(unanswered(), SENT);
+    // What ethers throws when the wallet sent it and looking it up failed.
+    const lookup = classifyTransactionError(
+        Object.assign(unanswered(), { transactionHash: SENT.hash })
+    );
+
+    for (const result of [wait, lookup]) {
+        assert.equal(result.status, "approved");
+        assert.equal(result.unread, true);
+        assert.equal(result.hash, SENT.hash);
+        assert.equal(result.errorMessage, undefined);
+    }
+});
+
+test("a revert, a cancellation and a refusal are still failures", () => {
+    const reverted = Object.assign(new Error("transaction failed"), {
+        code: "CALL_EXCEPTION",
+        transactionHash: SENT.hash,
+        receipt: { status: 0 },
+    });
+    const refused = Object.assign(new Error("User rejected"), { code: 4001 });
+
+    assert.equal(classifyTransactionError(reverted, SENT).status, "error");
+    assert.equal(
+        classifyTransactionError(replaced("cancelled"), SENT).status,
+        "error"
+    );
+    assert.equal(classifyTransactionError(refused).status, "error");
+});
+
+test("an unread transaction is still there after a reload", () => {
+    const { status, hash } = classifyTransactionError(unanswered(), SENT);
+    const entries = nextStoredTransactions(
+        {},
+        4,
+        { status, hash, name: "Mint" },
+        NOW
+    );
+
+    assert.equal(entries[4].hash, SENT.hash);
+});
+
+test("a watch asks again when the RPC does not answer", async () => {
+    let asked = 0;
+    const provider = {
+        waitForTransaction: async () => {
+            asked += 1;
+            if (asked < 3) throw unanswered();
+            return { status: 1 };
+        },
+    };
+    const updates = [];
+
+    await restoreUnresolved(
+        [{ id: 1, status: "approved", hash: SENT.hash }],
+        provider,
+        (id, status) => updates.push([id, status.status]),
+        1
+    );
+
+    assert.equal(asked, 3);
+    assert.deepEqual(updates, [[1, "success"]]);
+});

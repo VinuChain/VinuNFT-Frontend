@@ -8,6 +8,7 @@ import {
     routeOffline,
     installMockWallet,
     waitUntil,
+    waitForTextMatch,
     waitForHydration,
     CONDITION_TIMEOUT,
     nftPageAnswers,
@@ -827,6 +828,58 @@ test(
                         "the stale creator error to clear once the other read succeeded",
                 }
             );
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "a history that cannot be read says so, and Retry loads it",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        const AUTHOR_OF = ethers.utils.id("authorOf(uint256)").slice(0, 10);
+        try {
+            const answers = nftPageAnswers({ id: 1 });
+            const page = await browser.newPage();
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: BLOCK,
+                    // The creator is never read here, and the history must
+                    // load without it.
+                    eth_call: (body) =>
+                        body.params[0].data.startsWith(AUTHOR_OF)
+                            ? "0x"
+                            : answerCall(answers, body),
+                },
+            });
+            let busy = true;
+            await page.route("**://**", (route) =>
+                busy && /eth_getLogs/.test(route.request().postData() ?? "")
+                    ? route.abort()
+                    : route.fallback()
+            );
+            await page.goto(`${origin}/nft/?type=text&id=1`, {
+                waitUntil: "domcontentloaded",
+            });
+
+            const failure = page.locator(".nft-history-error");
+            await waitForTextMatch(failure, /public RPC is busy/);
+            assert.match(
+                await page.evaluate(() => document.body.innerText),
+                /Minted in\s+Unavailable/
+            );
+            await page.getByRole("tab", { name: "History" }).click();
+            assert.equal(await failure.count(), 1);
+            assert.equal(await page.locator(".nft-history-empty").count(), 0);
+
+            busy = false;
+            await failure.getByRole("button", { name: "Retry" }).click();
+            await page.locator(".nft-history-empty").waitFor();
+            assert.equal(await failure.count(), 0);
         } finally {
             await browser.close();
             server.close();

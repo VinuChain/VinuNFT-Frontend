@@ -14,8 +14,8 @@
  *   calls  JSON-RPC calls, from POST bodies, every element of a batch counted
  *   http   every HTTP request to the RPC, CORS preflights included
  * Both come from DevTools protocol events, because Playwright's own request
- * events leave preflights out. A session that shows no preflight at all exits
- * 1: its `http` figure would be wrong.
+ * events leave preflights out. If any run shows none at all the script exits
+ * 1: that run's `http` figure would be wrong.
  */
 import { execFileSync } from "node:child_process";
 import { lookup } from "node:dns/promises";
@@ -298,9 +298,12 @@ if (args.out) {
     );
 }
 
-if (!results.some((r) => r.preflights > 0)) {
+const blind = results.filter((r) => r.calls > 0 && r.preflights === 0);
+if (blind.length > 0) {
     console.error(
-        "No preflight was counted, so the HTTP figures are not to be trusted."
+        "No preflight was counted in these runs, so their HTTP figures are not " +
+            "to be trusted: " +
+            blind.map((r) => `${r.path} tabs=${r.tabs} run=${r.run}`).join(", ")
     );
     process.exitCode = 1;
 }

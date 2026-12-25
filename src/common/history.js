@@ -2,7 +2,7 @@ import { ethers } from "ethers";
 import { atom } from "recoil";
 import { formatTokenAmount } from "./utils";
 import { tokenAddressToId } from "./user";
-import { queryFilterChunked } from "./eventScan";
+import { queryFilterChunked, readWithRetry, scanContracts } from "./eventScan";
 
 const blockToDateState = atom({
     key: "blockToDateState",
@@ -58,7 +58,8 @@ const getTransferEvents = async (
     id,
     nftContract,
     relevantAddresses,
-    firstNftBlock
+    firstNftBlock,
+    head
 ) => {
     relevantAddresses = [...relevantAddresses];
     const queriedAddresses = [];
@@ -108,13 +109,13 @@ const getTransferEvents = async (
                         nftContract,
                         nftContract.filters.TransferSingle(),
                         firstNftBlock,
-                        "latest"
+                        head
                     ),
                     queryFilterChunked(
                         nftContract,
                         nftContract.filters.TransferBatch(),
                         firstNftBlock,
-                        "latest"
+                        head
                     )
                 );
             } else {
@@ -150,7 +151,7 @@ const getTransferEvents = async (
                             nftContract,
                             filter,
                             firstNftBlock,
-                            "latest"
+                            head
                         )
                     );
                 }
@@ -189,14 +190,34 @@ const getTransferEvents = async (
     return foundEvents;
 };
 
+/**
+ * Reads every log of `targets` ([{ contract, fromBlock }], on one provider) in
+ * one scan, and returns the head block it reached. Each later filter up to that
+ * block answers from the cache.
+ */
+const scanToHead = async (targets) => {
+    const { provider } = targets[0].contract;
+    const head = await readWithRetry(provider, () => provider.getBlockNumber());
+    await scanContracts(targets, head);
+    return head;
+};
+
+/** `scannedTo` is what `scanToHead` returned, if the caller has already scanned. */
 const getEvents = async (
     id,
     nftContract,
     marketplaceContract,
     authorAddress,
     firstNftBlock,
-    firstMarketplaceBlock
+    firstMarketplaceBlock,
+    scannedTo
 ) => {
+    const head =
+        scannedTo ??
+        (await scanToHead([
+            { contract: marketplaceContract, fromBlock: firstMarketplaceBlock },
+            { contract: nftContract, fromBlock: firstNftBlock },
+        ]));
     const nftAddress = await nftContract.address;
     const tokenListedFilter = marketplaceContract.filters.TokenListed(
         nftAddress,
@@ -221,19 +242,19 @@ const getEvents = async (
                 marketplaceContract,
                 tokenListedFilter,
                 firstMarketplaceBlock,
-                "latest"
+                head
             ),
             queryFilterChunked(
                 marketplaceContract,
                 tokenDelistedFilter,
                 firstMarketplaceBlock,
-                "latest"
+                head
             ),
             queryFilterChunked(
                 marketplaceContract,
                 tokenPurchasedFilter,
                 firstMarketplaceBlock,
-                "latest"
+                head
             ),
         ]);
 
@@ -260,7 +281,8 @@ const getEvents = async (
         id,
         nftContract,
         relevantAddresses,
-        firstNftBlock
+        firstNftBlock,
+        head
     );
 
     const allEvents = [
@@ -292,7 +314,8 @@ const getAllEvents = async (
     nftContract,
     marketplaceContract,
     firstNftBlock,
-    firstMarketplaceBlock
+    firstMarketplaceBlock,
+    scannedTo
 ) => {
     return await getEvents(
         null,
@@ -300,7 +323,8 @@ const getAllEvents = async (
         marketplaceContract,
         null,
         firstNftBlock,
-        firstMarketplaceBlock
+        firstMarketplaceBlock,
+        scannedTo
     );
 };
 
@@ -472,6 +496,7 @@ export {
     getNftAuthor,
     getEvents,
     getAllEvents,
+    scanToHead,
     computeBalances,
     parseHistory,
     expandTransfers,

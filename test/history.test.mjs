@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { ethers } from "ethers";
 
 const {
@@ -7,8 +8,11 @@ const {
     parseHistory,
     expandTransfers,
     getEvents,
+    getAllEvents,
+    scanToHead,
 } = await import("../src/common/history.js");
 const { _resetLogCache } = await import("../src/common/eventScan.js");
+const { default: config } = await import("../src/config.js");
 
 const ZERO = ethers.constants.AddressZero;
 const ALICE = "0x12BD0b15D5010De455DCe7944265Fe1D35a84023";
@@ -152,6 +156,34 @@ const SINGLE_TOPIC = ethers.utils.id(
     "TransferSingle(address,address,address,uint256,uint256)"
 );
 
+/** Answers log requests from `logs`, and keeps every request it was sent. */
+function fakeLogProvider(logs, head) {
+    const asked = [];
+    const getLogs = async (filter) => {
+        asked.push(filter);
+        const wanted = [filter.address].flat().map((a) => a.toLowerCase());
+        return logs.filter(
+            (log) =>
+                wanted.includes(log.address.toLowerCase()) &&
+                log.blockNumber >= Number(filter.fromBlock) &&
+                log.blockNumber <= Number(filter.toBlock)
+        );
+    };
+    return {
+        _isProvider: true,
+        asked,
+        getNetwork: async () => ({ chainId: 207 }),
+        resolveName: async (name) => name,
+        getBlockNumber: async () => head,
+        formatter: { filterLog: (log) => log },
+        getLogs,
+        send: async (method, [filter]) => {
+            assert.equal(method, "eth_getLogs");
+            return getLogs(filter);
+        },
+    };
+}
+
 /**
  * Minimal stand-in for an ethers Contract whose only log is a TransferBatch.
  * `filters.*` return the topic shape queryFilterChunked matches on, so a
@@ -163,6 +195,7 @@ function fakeNftContract() {
         transactionIndex: 0,
         logIndex: 3,
         transactionHash: "0xbatch",
+        address: "0x8974168eC4c942C6D34161e994A759DC3F19b5a8",
         topics: [
             BATCH_TOPIC,
             ethers.utils.hexZeroPad(ALICE, 32),
@@ -195,14 +228,7 @@ function fakeNftContract() {
                 };
             },
         },
-        provider: {
-            getBlockNumber: async () => 3700000,
-            getLogs: async ({ fromBlock, toBlock }) =>
-                rawBatch.blockNumber >= fromBlock &&
-                rawBatch.blockNumber <= toBlock
-                    ? [rawBatch]
-                    : [],
-        },
+        provider: fakeLogProvider([rawBatch], 3700000),
     };
 }
 
@@ -211,8 +237,9 @@ const normalise = (topics) =>
         t === null || t === undefined ? null : ethers.utils.hexZeroPad(t, 32)
     );
 
-function fakeMarketplace() {
+function fakeMarketplace(provider) {
     return {
+        provider,
         address: "0xcA396A95E0EB8B6804e25F9db131780a60564047",
         filters: {
             TokenListed: () => ({ topics: ["0x" + "1".repeat(64)] }),
@@ -220,19 +247,16 @@ function fakeMarketplace() {
             TokenPurchased: () => ({ topics: ["0x" + "3".repeat(64)] }),
         },
         interface: { parseLog: () => { throw new Error("unknown"); } },
-        provider: {
-            getBlockNumber: async () => 3700000,
-            getLogs: async () => [],
-        },
     };
 }
 
 test("getEvents: a batch transfer is fetched at all", async () => {
     _resetLogCache();
+    const nftContract = fakeNftContract();
     const events = await getEvents(
         null,
-        fakeNftContract(),
-        fakeMarketplace(),
+        nftContract,
+        fakeMarketplace(nftContract.provider),
         null,
         3699900,
         3699900
@@ -243,4 +267,127 @@ test("getEvents: a batch transfer is fetched at all", async () => {
         "a TransferBatch log must be requested and kept, not filtered away"
     );
     assert.equal(events[0].event, "TransferBatch");
+});
+
+// The rows the scan per contract gave before it was replaced, on the same logs:
+// [type, token, block, amount, price].
+const ROWS = {
+    text: [
+        ["mint", 1, 3694261, 100, null],
+        ["list", 1, 3694276, 1, "50.0"],
+        ["list", 1, 3694923, 5, "50.0"],
+        ["delist", 1, 3695146, null, null],
+        ["list", 1, 3695147, 5, "50.0"],
+        ["list", 1, 3695898, 5, "1.0"],
+        ["purchase", 1, 3696011, 1, "1.0"],
+        ["list", 1, 3697530, 4, "50.0"],
+        ["list", 1, 3697717, 4, "0.1"],
+        ["list", 1, 3698007, 4, "50.0"],
+        ["purchase", 1, 3698029, 1, "50.0"],
+    ],
+    image: [
+        ["mint", 1, 2406212, 10, null],
+    ],
+    activity: [
+        ["mint", 1, 2406212, 10, null],
+        ["mint", 1, 3694261, 100, null],
+        ["list", 1, 3694276, 1, "50.0"],
+        ["list", 1, 3694923, 5, "50.0"],
+        ["delist", 1, 3695146, null, null],
+        ["list", 1, 3695147, 5, "50.0"],
+        ["list", 1, 3695898, 5, "1.0"],
+        ["purchase", 1, 3696011, 1, "1.0"],
+        ["list", 1, 3697530, 4, "50.0"],
+        ["list", 1, 3697717, 4, "0.1"],
+        ["list", 1, 3698007, 4, "50.0"],
+        ["purchase", 1, 3698029, 1, "50.0"],
+        ["mint", 2, 7010813, 1, null],
+    ],
+};
+
+const fixture = JSON.parse(
+    fs.readFileSync(new URL("./fixtures-chain207-logs.json", import.meta.url))
+);
+
+function deployed() {
+    const provider = fakeLogProvider(
+        Object.values(fixture.logs).flat(),
+        fixture.capturedAtBlock
+    );
+    const contract = (name, abi) => {
+        const { address } = fixture.contracts[name];
+        const file = new URL(`../src/abis/${abi}.json`, import.meta.url);
+        return new ethers.Contract(
+            address,
+            JSON.parse(fs.readFileSync(file)).abi,
+            provider
+        );
+    };
+    return {
+        provider,
+        text: contract("text", "TextNFT"),
+        image: contract("image", "ImageNFT"),
+        marketplace: contract("marketplace", "Marketplace"),
+    };
+}
+
+const FIRST = config.firstBlocks.v1;
+const RANGES = Math.ceil(
+    (fixture.capturedAtBlock - Math.min(...Object.values(FIRST)) + 1) / 100001
+);
+const rowsOf = (events) =>
+    parseHistory(events).map((row) => [
+        row.type,
+        row.id,
+        row.blockNumber,
+        row.amount ?? null,
+        row.price ?? null,
+    ]);
+
+for (const type of ["text", "image"]) {
+    test(`getEvents: the history of ${type} 1 costs one scan, and its rows are unchanged`, async () => {
+        _resetLogCache();
+        const { provider, marketplace, ...nfts } = deployed();
+        const events = await getEvents(
+            1,
+            nfts[type],
+            marketplace,
+            null,
+            FIRST[type],
+            FIRST.marketplace
+        );
+
+        assert.deepEqual(rowsOf(events), ROWS[type]);
+        assert.equal(provider.asked.length, RANGES);
+    });
+}
+
+test("getAllEvents: both collections answer from one scan, and the rows are unchanged", async () => {
+    _resetLogCache();
+    const { provider, text, image, marketplace } = deployed();
+    const head = await scanToHead([
+        { contract: marketplace, fromBlock: FIRST.marketplace },
+        { contract: text, fromBlock: FIRST.text },
+        { contract: image, fromBlock: FIRST.image },
+    ]);
+    const events = [];
+    for (const [nft, first] of [
+        [text, FIRST.text],
+        [image, FIRST.image],
+    ]) {
+        events.push(
+            ...(await getAllEvents(
+                nft,
+                marketplace,
+                first,
+                FIRST.marketplace,
+                head
+            ))
+        );
+    }
+    events.sort((a, b) => a.blockNumber - b.blockNumber);
+
+    assert.equal(head, fixture.capturedAtBlock);
+    assert.deepEqual(rowsOf(events), ROWS.activity);
+    assert.equal(provider.asked.length, RANGES);
 });
