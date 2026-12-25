@@ -315,7 +315,8 @@ const probes = {
     async recovery() {
         // The deployed buyToken is payable and the Marketplace has no payout
         // path, so native VC that reaches it is stranded forever. What makes
-        // this safe is that no product path sends value — assert both halves.
+        // this safe is that the app never sends value with buyToken — assert both
+        // halves.
         const balance = await provider.getBalance(config.contractAddresses.v1.marketplace);
         if (!balance.isZero()) {
             throw new Error(
@@ -326,7 +327,7 @@ const probes = {
         if (/buyToken\([^)]*\{[\s\S]*?value:/.test(buyButton)) {
             throw new Error("BuyButton passes a value override to buyToken, which the Marketplace cannot pay back out");
         }
-        return "Marketplace native balance 0 wei; no product call site sends value";
+        return "Marketplace native balance 0 wei; buyToken is called without value";
     },
 };
 
