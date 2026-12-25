@@ -67,10 +67,14 @@ const paymentBalance = (raw) =>
 
 useBrowser();
 
+/**
+ * `rpc` is given the working RPC handlers and returns the ones to replace. They
+ * run while the page is still loading, before this function has returned it.
+ */
 async function openNft(
     answers,
     chainOverrides = {},
-    rpc = {},
+    rpc = () => ({}),
     contextOptions = {}
 ) {
     const context = await browser.newContext(contextOptions);
@@ -86,8 +90,9 @@ async function openNft(
             ...chainOverrides,
         },
     });
+    const chainRpc = walletChainRpc(page);
     await routeOffline(page, origin, {
-        rpc: { ...walletChainRpc(page), ...rpc },
+        rpc: { ...chainRpc, ...rpc(chainRpc) },
     });
     await page.goto(`${origin}/nft/?type=text&id=1`, {
         waitUntil: "domcontentloaded",
@@ -635,7 +640,7 @@ test(
     async () => {
         const answers = { ...buyFixture(), ...paymentBalance("0") };
         let mined = false;
-        const { page, context } = await openNft(answers, nativeBalance("10"), {
+        const { page, context } = await openNft(answers, nativeBalance("10"), () => ({
             eth_getTransactionReceipt: (body) =>
                 mined
                     ? {
@@ -646,7 +651,7 @@ test(
                           transactionHash: body.params[0],
                       }
                     : null,
-        });
+        }));
         try {
             await openBuyModal(page);
             // The wallet sends the wrap, then fails to look it up.
@@ -744,11 +749,10 @@ for (const [name, method, selector] of [
                 ...paymentBalance(PRICE_RAW.toString()),
             };
             let failing = true;
-            let working;
             const { page, context, errors } = await openNft(
                 answers,
                 nativeBalance("10"),
-                {
+                (chainRpc) => ({
                     [method]: async (body) => {
                         if (
                             failing &&
@@ -756,10 +760,9 @@ for (const [name, method, selector] of [
                         ) {
                             throw new Error("node is down");
                         }
-                        working ??= walletChainRpc(page);
-                        return working[method](body);
+                        return chainRpc[method](body);
                     },
-                }
+                })
             );
             try {
                 await openBuyModal(page);
@@ -793,12 +796,12 @@ test(
     async () => {
         const answers = { ...buyFixture(), ...paymentBalance("0") };
         let failing = true;
-        const { page, context } = await openNft(answers, nativeBalance("10"), {
+        const { page, context } = await openNft(answers, nativeBalance("10"), () => ({
             eth_estimateGas: () => {
                 if (failing) throw new Error("node is down");
                 return "0x30d40";
             },
-        });
+        }));
         try {
             await openBuyModal(page);
             await waitForTextMatch(alerts(page), /couldn't get the network fee/);
@@ -823,14 +826,12 @@ test(
         };
         let release;
         const held = new Promise((resolve) => (release = resolve));
-        let working;
-        const { page, context } = await openNft(answers, {}, {
+        const { page, context } = await openNft(answers, {}, (chainRpc) => ({
             eth_call: async (body) => {
                 if (isPaymentCall(body, ALLOWANCE)) await held;
-                working ??= walletChainRpc(page);
-                return working.eth_call(body);
+                return chainRpc.eth_call(body);
             },
-        });
+        }));
         try {
             await openBuyModal(page);
             await waitForTextMatch(modalBody(page), /Your balance: Loading/);
@@ -854,14 +855,12 @@ test(
             ...paymentBalance(PLENTY),
         };
         const overHttp = [];
-        let working;
-        const { page, context } = await openNft(answers, {}, {
+        const { page, context } = await openNft(answers, {}, (chainRpc) => ({
             eth_call: async (body) => {
                 overHttp.push(body);
-                working ??= walletChainRpc(page);
-                return working.eth_call(body);
+                return chainRpc.eth_call(body);
             },
-        });
+        }));
         const contractReads = async () => [
             ...overHttp,
             ...(await walletCalls(page)).filter((c) => c.method === "eth_call"),
@@ -955,18 +954,16 @@ test(
         const held = new Promise((resolve) => (release = resolve));
         let reads = 0;
         let answered = false;
-        let working;
-        const { page, context } = await openNft(answers, {}, {
+        const { page, context } = await openNft(answers, {}, (chainRpc) => ({
             eth_call: async (body) => {
-                working ??= walletChainRpc(page);
-                const answer = await working.eth_call(body);
+                const answer = await chainRpc.eth_call(body);
                 if (isPaymentCall(body, BALANCE_OF) && ++reads === 1) {
                     await held;
                     answered = true;
                 }
                 return answer;
             },
-        });
+        }));
         try {
             await openBuyModal(page);
             await waitUntil(() => reads === 1, { label: "the first read" });
@@ -1032,7 +1029,7 @@ test(
         const { page, context } = await openNft(
             answers,
             nativeBalance("10"),
-            {},
+            undefined,
             {
                 viewport: { width: 375, height: 812 },
                 isMobile: true,
@@ -1169,7 +1166,6 @@ test(
             ...paymentBalance("0"),
         };
         let behind = true;
-        let working;
         const { page, context } = await openNft(
             answers,
             {
@@ -1178,17 +1174,16 @@ test(
                     blockNumber: ethers.utils.hexValue(Number(BLOCK) + 5),
                 }),
             },
-            {
+            (chainRpc) => ({
                 eth_blockNumber: () =>
                     ethers.utils.hexValue(Number(BLOCK) + (behind ? 0 : 5)),
                 eth_call: async (body) => {
                     if (behind && isPaymentCall(body, BALANCE_OF)) {
                         return ethers.constants.HashZero;
                     }
-                    working ??= walletChainRpc(page);
-                    return working.eth_call(body);
+                    return chainRpc.eth_call(body);
                 },
-            }
+            })
         );
         try {
             await openBuyModal(page);
@@ -1352,17 +1347,15 @@ test(
     async () => {
         const answers = { ...buyFixture(), ...paymentBalance("0") };
         let allowanceReads = 0;
-        let working;
         const { page, context } = await openNft(
             answers,
             { ...nativeBalance("10"), receipt: null },
-            {
+            (chainRpc) => ({
                 eth_call: async (body) => {
                     if (isPaymentCall(body, ALLOWANCE)) allowanceReads++;
-                    working ??= walletChainRpc(page);
-                    return working.eth_call(body);
+                    return chainRpc.eth_call(body);
                 },
-            }
+            })
         );
         try {
             await openBuyModal(page);
