@@ -11,6 +11,7 @@ import {
     answerCall,
     appConfig,
     chainAnswers,
+    installMockWallet,
     nftPageAnswers,
 } from "./helpers/browserHarness.mjs";
 
@@ -624,6 +625,76 @@ for (const path of ["/", "/marketplace/"]) {
         }
     );
 }
+
+test(
+    "buttons look busy until they work, and then the first click counts",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext({
+            viewport: { width: 1280, height: 800 },
+        });
+        let release;
+        const held = new Promise((resolve) => (release = resolve));
+        try {
+            const page = await context.newPage();
+            await installMockWallet(page);
+            await routeOffline(page, origin);
+            await page.route(`${origin}/**/*.js`, async (route) => {
+                await held;
+                await route.continue();
+            });
+            await page.goto(`${origin}/`, { waitUntil: "commit" });
+
+            const connect = page
+                .locator("button", { hasText: /connect wallet/i })
+                .first();
+            const link = page.locator('.vinunft-header__nav a[href^="/mint"]');
+            const look = (locator) =>
+                locator.evaluate((node) => {
+                    const { cursor, opacity } = getComputedStyle(node);
+                    const { x, y, width, height } =
+                        node.getBoundingClientRect();
+                    return {
+                        cursor,
+                        opacity: Number(opacity),
+                        box: [x, y, width, height],
+                    };
+                });
+
+            await connect.waitFor({ timeout: CONDITION_TIMEOUT });
+            assert.equal(
+                await connect.evaluate(
+                    (node) => getComputedStyle(node).animationDelay
+                ),
+                "0.3s",
+                "a fast load must not flash the busy look"
+            );
+            await waitUntil(async () => (await look(connect)).opacity === 0.5, {
+                label: "the busy look",
+            });
+            const busy = await look(connect);
+            assert.equal(busy.cursor, "progress");
+            // A link needs no script, so it must not claim to be waiting.
+            assert.equal((await look(link)).opacity, 1);
+
+            release();
+            await waitForHydration(page);
+            const ready = await look(connect);
+            assert.equal(ready.opacity, 1);
+            assert.notEqual(ready.cursor, "progress");
+            assert.deepEqual(ready.box, busy.box, "the busy look moved it");
+
+            await connect.click();
+            await page
+                .locator("text=Connect to your MetaMask Wallet")
+                .first()
+                .waitFor({ timeout: CONDITION_TIMEOUT });
+        } finally {
+            release();
+            await context.close();
+        }
+    }
+);
 
 const onChain = (metadata) =>
     `data:application/json;base64,${Buffer.from(

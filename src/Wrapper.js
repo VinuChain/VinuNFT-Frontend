@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { Helmet } from "react-helmet";
 import { useTransactionStatus } from "./common/transaction_status";
 import { ToastContainer, toast } from "react-toastify";
@@ -73,6 +73,15 @@ const FOOTER_LINKS = [
 ];
 
 export default function Wrapper({ children, props }) {
+    // The server HTML is on screen before React has attached a single handler.
+    // Effects run once hydration has committed, so this is when buttons start
+    // to work; until then globals.css gives them a busy look. On <html>, which
+    // React does not render, so nothing re-renders and the mark outlives a
+    // client-side navigation.
+    useEffect(() => {
+        document.documentElement.setAttribute("data-hydrated", "");
+    }, []);
+
     return (
         <div>
             <Helmet>

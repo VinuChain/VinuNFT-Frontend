@@ -95,6 +95,24 @@ button {
     text-align: center;
 }
 
+/*
+ * Controls that only work once React has hydrated look busy until then
+ * (Wrapper.js sets data-hydrated). Delayed, so a fast load never flashes it;
+ * opacity and cursor only, so nothing moves. Links work from the HTML alone
+ * and are left as they are.
+ */
+@keyframes vinunft-not-ready {
+    to {
+        cursor: progress;
+        opacity: 0.5;
+    }
+}
+
+html:not([data-hydrated]) button,
+html:not([data-hydrated]) [role="tab"] {
+    animation: vinunft-not-ready 150ms 300ms forwards;
+}
+
 .navbar {
     margin: 0.15em;
 }
@@ -441,8 +459,12 @@ button {
     min-height: 4.5em;
 }
 
-/* Bulma's .tag is 2em of 0.75rem: the format is known only with the metadata. */
+/* The format is known only with the metadata. Bulma's .tag is 2em of 0.75rem;
+ * flex, because on a text line its baseline makes the row a pixel taller. */
 .card .nft-card__type {
+    align-items: center;
+    display: flex;
+    justify-content: flex-end;
     min-height: 1.5rem;
 }
 
@@ -450,10 +472,11 @@ button {
  * The item page's media box: one square of the media column, capped so a
  * whole image fits on screen. The server HTML cannot know which kind of token
  * the query names, so the box it paints and the hero image that replaces it
- * reserve the same height.
+ * reserve the same height. Never under 20.5rem: that box's twelve skeleton
+ * lines and padding, which would otherwise outgrow it on a narrow phone.
  */
 :root {
-    --nft-media-height: min(100vw - 3.5rem, 80vh);
+    --nft-media-height: max(20.5rem, min(100vw - 3.5rem, 80vh));
 }
 
 .imageNft {
@@ -1138,7 +1161,10 @@ button {
 /* Bulma's columns sit side by side from here, the media column two thirds wide. */
 @media screen and (min-width: 769px) {
     :root {
-        --nft-media-height: min((100vw - 2rem) * 2 / 3 - 1.5rem, 80vh);
+        --nft-media-height: max(
+            20.5rem,
+            min((100vw - 2rem) * 2 / 3 - 1.5rem, 80vh)
+        );
     }
 }
 
