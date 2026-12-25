@@ -2536,7 +2536,8 @@ test(
     async () => {
         const { page, context, error } = await openMint({
             ...PHONE,
-            reason: LONG_REASON,
+            // In words: a toast does not wrap a long one, so stays low.
+            reason: "the contract refused this ".repeat(40),
         });
         const toasts = page.locator(".Toastify__toast-container");
         try {
