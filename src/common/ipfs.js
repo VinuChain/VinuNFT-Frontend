@@ -44,6 +44,21 @@ function arrayBufferToBase64(buffer) {
     return btoa(binary);
 }
 
+/** Why an upload was refused, or "" when the answer has no text for a person. */
+function refusalReason(status, text) {
+    // The host answers this one itself, before the upload function runs.
+    if (status === 413) {
+        return "This file is too large for the upload service.";
+    }
+    try {
+        // Pinata's own answers are passed through, and hold an object here.
+        const { error } = JSON.parse(text);
+        return typeof error === "string" ? error : "";
+    } catch {
+        return "";
+    }
+}
+
 async function uploadToIpfs(payload, auth) {
     const response = await fetch(config.ipfsUploadEndpoint, {
         method: "POST",
@@ -57,18 +72,11 @@ async function uploadToIpfs(payload, auth) {
     });
 
     if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        console.error("Upload refused", response.status, body);
-        // Pinata's own answers are passed through, and hold an object here. The
-        // code keeps formatError from reading "too many requests" as the RPC's.
-        throw Object.assign(
-            new Error(
-                typeof body?.error === "string"
-                    ? body.error
-                    : "The upload service refused this file. Try again later."
-            ),
-            { code: "UPLOAD_REFUSED" }
-        );
+        const text = await response.text();
+        console.error("Upload refused", response.status, text);
+        throw Object.assign(new Error(refusalReason(response.status, text)), {
+            code: "UPLOAD_REFUSED",
+        });
     }
 
     const result = await response.json();

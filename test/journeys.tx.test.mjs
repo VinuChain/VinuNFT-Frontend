@@ -232,7 +232,8 @@ test(
 
             // The outcome must be re-resolved from the chain, not guessed.
             const resolved = toasts(page).first();
-            await waitForTextMatch(resolved, /mined/i);
+            const text = await waitForTextMatch(resolved, /mined/i);
+            assert.doesNotMatch(text, /Reload the page/);
             assert.equal(
                 await resolved.locator("a").getAttribute("href"),
                 explorerLink

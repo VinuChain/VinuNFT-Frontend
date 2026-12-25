@@ -306,12 +306,13 @@ test("a watch asks again when the RPC does not answer", async () => {
     await restoreUnresolved(
         [{ id: 1, status: "approved", hash: SENT.hash }],
         provider,
-        (id, status) => updates.push([id, status.status]),
+        (id, status) => updates.push([id, status.status, status.stale]),
         1
     );
 
     assert.equal(asked, 3);
-    assert.deepEqual(updates, [[1, "success"]]);
+    // Only the page that sent it can be out of date.
+    assert.deepEqual(updates, [[1, "success", undefined]]);
 });
 
 test("an error after the receipt arrived is not reported as a failure", () => {

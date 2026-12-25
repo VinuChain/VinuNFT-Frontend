@@ -38,7 +38,12 @@ const PNG = Buffer.from(
 
 useBrowser();
 
-async function openMint({ chain = {}, reject = [], uploads = null } = {}) {
+async function openMint({
+    chain = {},
+    reject = [],
+    uploads = null,
+    rpc = {},
+} = {}) {
     const context = await browser.newContext();
     const page = await context.newPage();
 
@@ -53,7 +58,9 @@ async function openMint({ chain = {}, reject = [], uploads = null } = {}) {
             ...chain,
         },
     });
-    await routeOffline(page, origin, { rpc: { eth_blockNumber: BLOCK } });
+    await routeOffline(page, origin, {
+        rpc: { eth_blockNumber: BLOCK, ...rpc },
+    });
     if (uploads) {
         // config.ipfsUploadEndpoint is same-origin, so routeOffline would let
         // it through to the static server and 404. Registered last, because
@@ -344,7 +351,19 @@ test(
     "a mint that was sent but not read says not to send it again",
     { skip: !hasBuild },
     async () => {
-        const { page, context } = await openMint();
+        let answer;
+        const answered = new Promise((resolve) => (answer = resolve));
+        const { page, context } = await openMint({
+            rpc: {
+                eth_getTransactionReceipt: async (body) => {
+                    await answered;
+                    return {
+                        ...chainReceipt({ blockNumber: RECEIPT_BLOCK }),
+                        transactionHash: body.params[0],
+                    };
+                },
+            },
+        });
         try {
             await page.locator("select#content").selectOption("text/plain");
             await fillCommon(page, { title: "Sent", description: "Unread" });
@@ -359,6 +378,14 @@ test(
                 /was sent.*Do not send it again/is
             );
             assert.equal((await sends(page)).length, 1);
+
+            // The form has nothing to refresh, so the toast does not ask.
+            answer();
+            const toast = await waitForTextMatch(
+                page.locator(".Toastify__toast").first(),
+                /mined/i
+            );
+            assert.doesNotMatch(toast, /Reload the page/);
         } finally {
             await context.close();
         }

@@ -32,7 +32,8 @@ export default function NFTHistory({ history, hideId }) {
                     .then((date) => {
                         setBlockToDate((prev) => ({
                             ...prev,
-                            [event.blockNumber]: date,
+                            [event.blockNumber]:
+                                date ?? prev[event.blockNumber] ?? null,
                         }));
                     });
             }

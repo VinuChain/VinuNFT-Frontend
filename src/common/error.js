@@ -188,6 +188,12 @@ const formatError = (e) => {
     if (e?.transactionHash && !e.receipt) {
         return SENT_BUT_UNREAD;
     }
+    // The upload service's own words: they say nothing about the wallet or RPC.
+    if (e?.code === "UPLOAD_REFUSED") {
+        return isPlain(e.message)
+            ? e.message
+            : "The upload service refused this file. Try again later.";
+    }
     if (isWalletRejection(e)) {
         return "You rejected the request in your wallet";
     }

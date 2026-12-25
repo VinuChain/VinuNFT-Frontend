@@ -82,10 +82,17 @@ test("an upload service that cannot be reached is not called a busy RPC", async 
     });
 });
 
-for (const [body, shown] of [
+for (const [body, shown, status = 429] of [
     ['{"error":"Upload rate limit exceeded."}', "Upload rate limit exceeded."],
-    // Not the RPC's own "too many requests".
+    // Not the RPC's own words, and not the wallet's.
     ['{"error":"Too many requests"}', "Too many requests"],
+    ['{"error":"Request timed out"}', "Request timed out"],
+    ['{"error":"user denied"}', "user denied"],
+    [
+        "Request Entity Too Large\n\nFUNCTION_PAYLOAD_TOO_LARGE",
+        "This file is too large for the upload service.",
+        413,
+    ],
     // Pinata's answers are passed through as they are.
     [
         '{"error":{"reason":"INVALID_CREDENTIALS","details":"No key"}}',
@@ -96,10 +103,10 @@ for (const [body, shown] of [
         "The upload service refused this file. Try again later.",
     ],
 ]) {
-    test(`a refused upload says "${shown}" for ${body}`, async (t) => {
+    test(`a refused upload says "${shown}" for ${JSON.stringify(body)}`, async (t) => {
         t.mock.method(console, "error", () => {});
         const { walletProvider } = harness();
-        globalThis.fetch = async () => new Response(body, { status: 429 });
+        globalThis.fetch = async () => new Response(body, { status });
 
         await assert.rejects(
             uploadJSONToIpfs({ name: "A" }, walletProvider),
