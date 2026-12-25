@@ -20,6 +20,7 @@ import {
     endStep,
     moveStep,
     noteFailure,
+    notSent,
     openSteps,
     planPurchase,
     purchaseStepsState,
@@ -108,6 +109,8 @@ export default function BuyModal({
     // Set from a click until the step it starts is on record, because a second
     // click can come before the button is drawn as busy.
     const starting = useRef(false);
+    // The click whose step has not reached the wallet, as { run, closed }.
+    const unasked = useRef(null);
 
     // Settlement terms, read from the same contracts that will perform the
     // split. null until loaded, so a breakdown is never shown as a guess.
@@ -208,6 +211,7 @@ export default function BuyModal({
         loadFunds({ opening: true });
         return () => {
             latestRead.current++;
+            cancelUnasked();
             // Kept, they would look out of date on reopening, and that second
             // read would overtake the opening one.
             setOwner(null);
@@ -270,10 +274,33 @@ export default function BuyModal({
         loadFunds({ opening: owner === null });
     };
 
-    async function runStep(run, send, name) {
+    /** Put `run` on record, until the wallet is asked or the dialog closes. */
+    function beginStep(run, phase) {
+        starting.current = true;
+        unasked.current = { run, closed: false };
+        setSteps(startStep(run, phase));
+        return unasked.current;
+    }
+
+    // Closing the dialog calls off a step the wallet has not been asked for.
+    function cancelUnasked() {
+        const click = unasked.current;
+        if (!click) return;
+        click.closed = true;
+        unasked.current = null;
+        starting.current = false;
+        setSteps(moveStep(click.run, null));
+    }
+
+    async function runStep(click, send, name) {
+        const { run } = click;
         const sent = { asked: false, hash: null };
         let slow;
         const onAsk = () => {
+            if (click.closed) {
+                throw notSent("You closed the dialog, so nothing was sent.");
+            }
+            unasked.current = null;
             sent.asked = true;
             slow = setTimeout(
                 () => setSteps(moveStep(run, { phase: "signing", slow: true })),
@@ -294,6 +321,7 @@ export default function BuyModal({
             name
         );
         clearTimeout(slow);
+        if (unasked.current === click) unasked.current = null;
         const { receipt, ...outcome } = stepOutcome(run.step, result, sent);
         if (outcome.phase === "done") {
             setSteps(endStep(run, receipt));
@@ -333,7 +361,6 @@ export default function BuyModal({
 
     async function wrap() {
         if (starting.current) return;
-        starting.current = true;
         const amount = plan.missing;
         const needed = amount.add(quote.fees.wrap).add(quote.fees.later);
         const run = {
@@ -342,7 +369,7 @@ export default function BuyModal({
             owner: funds.owner,
             label: stepLabels.wrap,
         };
-        setSteps(startStep(run, "checking"));
+        const click = beginStep(run, "checking");
         // Read again right before signing, so the wrap is the shortfall as it
         // is now and not as it was when the dialog opened. The wallet is asked
         // first: a wrap it was still waiting for has to show in that balance.
@@ -361,7 +388,10 @@ export default function BuyModal({
             );
             return;
         }
+        // Reading now would overtake the dialog that is open instead.
+        if (click.closed) return;
         const fresh = await loadFunds({ minBlock: before.minBlock });
+        if (click.closed) return;
         if (!fresh || fresh.owner !== run.owner) {
             starting.current = false;
             setSteps(moveStep(run, null));
@@ -390,7 +420,7 @@ export default function BuyModal({
         }
         setSteps(moveStep(run, { phase: "signing" }));
         await runStep(
-            run,
+            click,
             (reports) =>
                 sendDeposit(
                     walletProvider,
@@ -405,16 +435,14 @@ export default function BuyModal({
 
     async function approve() {
         if (starting.current) return;
-        starting.current = true;
         const run = {
             step: "approve",
             amount: total,
             owner: funds.owner,
             label: stepLabels.approve,
         };
-        setSteps(startStep(run, "signing"));
         await runStep(
-            run,
+            beginStep(run, "signing"),
             (reports) =>
                 sendApproval(
                     walletProvider,

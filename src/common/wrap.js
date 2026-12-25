@@ -151,7 +151,7 @@ export async function quoteFees(provider, owner, { amount, total, approved }) {
 const NO_ANSWER = "Your wallet or VinuChain didn't answer. Try again.";
 
 /** An error raised before the wallet was asked to send anything. */
-const notSent = (message) =>
+export const notSent = (message) =>
     Object.assign(new Error(message), { code: "NOT_SENT" });
 
 /**

@@ -189,6 +189,28 @@ const hangWallet = (page, method) =>
         wallet.request = (args) =>
             args.method === method ? new Promise(() => {}) : original(args);
     }, method);
+/** Make the wallet sit on `method`; the function returned lets it answer. */
+const holdWallet = async (page, method) => {
+    await page.evaluate((method) => {
+        const wallet = window.ethereum;
+        const original = wallet.request.bind(wallet);
+        const held = new Promise((resolve) => (window.__release = resolve));
+        window.__held = 0;
+        wallet.request = async (args) => {
+            if (args.method === method) {
+                window.__held++;
+                await held;
+            }
+            return original(args);
+        };
+    }, method);
+    return () => page.evaluate(() => window.__release());
+};
+/** The footer was clicked and the wallet now sits on what `holdWallet` held. */
+const waitUntilHeld = (page) =>
+    waitUntil(() => page.evaluate(() => window.__held > 0), {
+        label: "the wallet to be asked",
+    });
 /** Click the footer twice before the page can draw it as busy. */
 const doubleClickFooter = (button) =>
     button.evaluate((element) => {
@@ -1780,6 +1802,103 @@ test(
                 "approve:waiting",
                 "buy:waiting",
             ]);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+for (const [step, method, during] of [
+    ["wrap", "eth_getTransactionCount", "its checks"],
+    ["wrap", "eth_estimateGas", "its gas estimate"],
+    ["approval", "eth_estimateGas", "its gas estimate"],
+]) {
+    test(
+        `closing the dialog during ${during} calls the ${step} off`,
+        { skip: !hasBuild },
+        async () => {
+            const [balance, label, next] =
+                step === "wrap"
+                    ? ["0", wrapLabel, approveLabel]
+                    : [PLENTY, approveLabel, /^Buy$/];
+            const { page, context } = await openNft(
+                { ...buyFixture(), ...paymentBalance(balance) },
+                nativeBalance("10")
+            );
+            try {
+                await openBuyModal(page);
+                await footerReads(page, label);
+                const release = await holdWallet(page, method);
+                await clickFooter(page, label);
+                await waitUntilHeld(page);
+                await closeDialog(page);
+
+                // The step is off at once, not only when the wallet answers.
+                await openBuyModal(page);
+                await footerReads(page, label);
+                await release();
+                await page.waitForTimeout(1000);
+                assert.deepEqual(await sends(page), []);
+                assert.equal(await alerts(page).count(), 0);
+                // A toast starts only once the checks are done.
+                if (during === "its checks") {
+                    assert.equal(
+                        await page.locator(".Toastify__toast").count(),
+                        0
+                    );
+                } else {
+                    await toastReads(page, /You closed the dialog, so nothing/);
+                }
+
+                await clickFooter(page, label);
+                await footerReads(page, next);
+                assert.equal((await checkedSends(page)).length, 1);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "a wrap called off by closing is never signed over another listing",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            {
+                ...buyFixture({
+                    listings: [PRICE, "4.5"].map((price) => ({
+                        paymentToken: "wvc",
+                        price,
+                        seller: SELLER,
+                        amount: 4,
+                    })),
+                }),
+                ...paymentBalance("0"),
+            },
+            nativeBalance("10")
+        );
+        try {
+            await openBuyModal(page);
+            await footerReads(page, wrapLabel);
+            const release = await holdWallet(page, "eth_getTransactionCount");
+            await clickFooter(page, wrapLabel);
+            await waitUntilHeld(page);
+            await closeDialog(page);
+            await page
+                .locator("button", { hasText: /^Buy$/ })
+                .nth(1)
+                .click();
+            const other = /^Wrap 4\.5 VC into WVC$/;
+            await footerReads(page, other);
+            await release();
+            await page.waitForTimeout(1000);
+            assert.deepEqual(await sends(page), []);
+
+            await clickFooter(page, other);
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            const [deposit] = await checkedSends(page);
+            assert.equal(BigInt(deposit.value), vc("4.5").toBigInt());
         } finally {
             await context.close();
         }

@@ -3,6 +3,7 @@ import test from "node:test";
 import { ethers } from "ethers";
 
 const { default: config } = await import("../src/config.js");
+const { formatError } = await import("../src/common/error.js");
 const {
     checkBeforeWrap,
     clearFailure,
@@ -10,6 +11,7 @@ const {
     endStep,
     moveStep,
     noteFailure,
+    notSent,
     openSteps,
     planPurchase,
     purchaseTotal,
@@ -431,6 +433,27 @@ test("a wallet that hangs before it is asked is given up, and never asked later"
         answer();
         await new Promise((resolve) => setTimeout(resolve, 100));
         assert.deepEqual([asked, sent], [[], []], method);
+    }
+});
+
+test("a step called off as the wallet is about to be asked is never sent", async () => {
+    for (const send of [deposit, approval]) {
+        const { provider, sent } = wallet();
+        const reports = {
+            onAsk: () => {
+                throw notSent("You closed the dialog, so nothing was sent.");
+            },
+            onHash: () => assert.fail("there is no hash"),
+        };
+        const error = await send(provider, reports).then(
+            () => assert.fail("it should have been called off"),
+            (e) => e
+        );
+        assert.deepEqual(sent, []);
+        assert.equal(
+            formatError(error),
+            "You closed the dialog, so nothing was sent."
+        );
     }
 });
 
