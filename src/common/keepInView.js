@@ -24,7 +24,13 @@ export function keepInView(node) {
     }
     const error = document.querySelector(".message.is-danger");
     const { top, bottom } = node.getBoundingClientRect();
-    const under = Math.max(0, header?.getBoundingClientRect().bottom ?? 0);
+    // At its full height: the end of the page pushes a sticky header up, and it
+    // comes down again as this scrolls.
+    const under = !header
+        ? 0
+        : getComputedStyle(header).position === "sticky"
+        ? header.offsetHeight
+        : Math.max(0, header.getBoundingClientRect().bottom);
     const over = error?.getBoundingClientRect().top ?? window.innerHeight;
     const down = top - under - GAP;
     const up = bottom - over + GAP;

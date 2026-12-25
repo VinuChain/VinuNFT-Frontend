@@ -1184,14 +1184,14 @@ input[type="radio"] {
  * when a chain read is refused, so it lies over the bottom of the window
  * instead of pushing the page down.
  *
- * It is a strip of up to three lines. Opened, a longer message takes at most 35%
+ * It is a strip of up to four lines. Opened, a longer message takes at most 35%
  * of the window: in the shortest window with a sticky header, 540px, that leaves
  * room for the mint form's text box between the two. `svh` measures a phone's
  * window with the browser's own bars showing, which `vh` leaves out. */
 :root {
     --window-height: 100vh;
     --page-error-open: calc(var(--window-height) * 0.35);
-    --page-error-height: 5.25rem;
+    --page-error-height: min(6.5rem, var(--page-error-open));
     --sticky-header-height: 0rem;
 }
 
@@ -1244,7 +1244,7 @@ body .message.is-danger .message-body {
     border: 0;
     color: inherit;
     flex: 1;
-    max-height: 3.75rem;
+    max-height: min(5rem, calc(var(--page-error-open) - 1.5rem));
     min-width: 0;
     overflow: hidden;
     padding: 0;
