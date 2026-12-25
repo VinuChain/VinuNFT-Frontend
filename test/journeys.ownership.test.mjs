@@ -54,8 +54,7 @@ const ownerFixture = () =>
 
 useBrowser();
 
-async function openNft() {
-    const answers = ownerFixture();
+async function openNft(answers = ownerFixture()) {
     const context = await browser.newContext();
     const page = await context.newPage();
     const errors = [];
@@ -286,6 +285,159 @@ test(
             const error = page.locator(".standard-error-body");
             await waitForTextMatch(error, /Could not resolve ENS name/);
             assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+// Amounts are uint256: from 2^53 up `toNumber()` throws, a BigInt mixed with a
+// Number throws, and React renders a bare BigInt as nothing.
+const LARGE = (2n ** 53n + 1n).toString();
+const OWNED = (2n ** 60n).toString();
+const LISTED = (2n ** 60n - 2n).toString();
+const STRANGER = ethers.utils.getAddress(
+    "0x00000000000000000000000000000000000d1ea5"
+);
+
+test(
+    "every dialog shows balances and listings of 2^53 and more exactly",
+    { skip: !hasBuild },
+    async () => {
+        const listing = (seller, amount) => ({
+            paymentToken: "usdt",
+            price: "1.5",
+            seller,
+            amount,
+        });
+        const { page, context, errors } = await openNft(
+            nftPageAnswers({
+                listings: [
+                    listing(TEST_ACCOUNT, LISTED),
+                    listing(STRANGER, LARGE),
+                ],
+                balances: { [TEST_ACCOUNT]: OWNED, [STRANGER]: 5 },
+                approvals: { [TEST_ACCOUNT]: true, [STRANGER]: true },
+            })
+        );
+        const shows = async (locator, texts) => {
+            for (const text of texts) {
+                await waitForTextMatch(locator, new RegExp(text));
+            }
+        };
+        const close = async () => {
+            await page.keyboard.press("Escape");
+            await modalBody(page).waitFor({ state: "detached" });
+        };
+        try {
+            await shows(page.locator("body"), [
+                `Owned:\\s*${OWNED}`,
+                "Not listed:\\s*2(?!\\d)",
+                `LIST AMOUNT${LISTED}`,
+                `LIST AMOUNT${LARGE}`,
+                "Partially fulfillable \\(5 available\\)",
+            ]);
+
+            // One more than the two that are free, so the warning subtracts.
+            for (const label of [/^Burn$/, /^Gift$/, /^List$/]) {
+                await openModal(page, label);
+                await modalBody(page).locator('input[name="amount"]').fill("3");
+                await shows(modalBody(page), [
+                    `Balance: ${OWNED}`,
+                    "Available \\(not listed\\) balance: 2(?!\\d)",
+                    "will use 1 token",
+                ]);
+                await close();
+            }
+
+            // Editing frees the listing's own amount: a Number plus a BigInt.
+            await openModal(page, /^Edit$/);
+            await shows(modalBody(page), [
+                `Current listing: ${LISTED} for`,
+                `Balance: ${OWNED}`,
+            ]);
+            await close();
+
+            await openModal(page, /^Buy$/);
+            await shows(modalBody(page), [
+                `Listed quantity: ${LARGE}`,
+                "Seller's balance: 5",
+            ]);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "the owners and history tabs show a mint of more than 2^53 exactly",
+    { skip: !hasBuild },
+    async () => {
+        const iface = new ethers.utils.Interface([
+            "event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 value)",
+        ]);
+        const mint = {
+            address: NFT,
+            ...iface.encodeEventLog(iface.getEvent("TransferSingle"), [
+                TEST_ACCOUNT,
+                ethers.constants.AddressZero,
+                TEST_ACCOUNT,
+                1,
+                LARGE,
+            ]),
+            blockNumber: "0x2218e8",
+            blockHash: `0x${"1".repeat(64)}`,
+            transactionHash: `0x${"2".repeat(64)}`,
+            transactionIndex: "0x0",
+            logIndex: "0x0",
+            removed: false,
+        };
+        // A node returns only what the filter asked for. Answering every query
+        // with this log would count the mint once per query.
+        const getLogs = ({ params: [filter] }) => {
+            const wanted = (filter.topics ?? []).every(
+                (topic, i) =>
+                    topic === null ||
+                    [topic]
+                        .flat()
+                        .some(
+                            (t) =>
+                                t.toLowerCase() ===
+                                mint.topics[i]?.toLowerCase()
+                        )
+            );
+            const inRange =
+                Number(filter.fromBlock) <= Number(mint.blockNumber) &&
+                Number(mint.blockNumber) <= Number(filter.toBlock);
+            return filter.address.toLowerCase() === NFT.toLowerCase() &&
+                wanted &&
+                inRange
+                ? [mint]
+                : [];
+        };
+
+        const answers = nftPageAnswers({ totalSupply: LARGE });
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        const errors = [];
+        page.on("pageerror", (e) => errors.push(e.message));
+        try {
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: BLOCK,
+                    eth_getLogs: getLogs,
+                    eth_call: (body) => answerCall(answers, body),
+                },
+            });
+            await page.goto(`${origin}/nft/?type=text&id=1`, {
+                waitUntil: "domcontentloaded",
+            });
+            const body = page.locator("body");
+            await waitForTextMatch(body, new RegExp(`${LARGE}\\s*×`));
+            await page.locator('[role="tab"]', { hasText: "History" }).click();
+            await waitForTextMatch(body, new RegExp(`AMOUNT: ${LARGE}`));
+            assert.deepEqual(errors, []);
         } finally {
             await context.close();
         }
