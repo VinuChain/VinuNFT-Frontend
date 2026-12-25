@@ -161,15 +161,23 @@ function isAllowedHttpsUrl(url) {
     );
 }
 
-async function fetchWithLimits(url) {
+/**
+ * `answerWithinMs` bounds the wait for a first answer, which is all a gateway
+ * without the file ever costs. The whole request, body included, is bounded by
+ * config.mediaFetchTimeoutMs either way.
+ */
+async function fetchWithLimits(
+    url,
+    answerWithinMs = config.mediaFetchTimeoutMs
+) {
     const controller = new AbortController();
-    const timer = setTimeout(
-        () => controller.abort(),
-        config.mediaFetchTimeoutMs
-    );
+    const abort = () => controller.abort();
+    const timer = setTimeout(abort, config.mediaFetchTimeoutMs);
+    const answerTimer = setTimeout(abort, answerWithinMs);
 
     try {
         const response = await fetch(url, { signal: controller.signal });
+        clearTimeout(answerTimer);
         if (!response.ok) {
             throw new Error(
                 `Media request failed with status ${response.status}`
@@ -195,6 +203,7 @@ async function fetchWithLimits(url) {
         });
     } finally {
         clearTimeout(timer);
+        clearTimeout(answerTimer);
     }
 }
 
@@ -341,14 +350,24 @@ async function maybeFetchIpfs(url, { validate } = {}) {
         }
 
         const path = url.slice("ipfs://".length).replace(/^ipfs\//, "");
+        const last = config.ipfsGateways.length - 1;
         let lastError;
-        for (const gateway of config.ipfsGateways) {
+        for (const [index, gateway] of config.ipfsGateways.entries()) {
+            const answerWithinMs =
+                index === last
+                    ? config.mediaFetchTimeoutMs
+                    : config.mediaFallbackAfterMs;
             try {
                 // Validated BEFORE it is retained: a body the caller rejects
                 // must not be cached as this CID's answer for the session.
                 return await retain(
                     url,
-                    await checked(await fetchWithLimits(`${gateway}/${path}`))
+                    await checked(
+                        await fetchWithLimits(
+                            `${gateway}/${path}`,
+                            answerWithinMs
+                        )
+                    )
                 );
             } catch (error) {
                 if (error instanceof MediaTooLarge) throw error;

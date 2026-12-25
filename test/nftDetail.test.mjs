@@ -165,7 +165,7 @@ test(
     "unreachable image media gets its own state and a retry",
     { skip: !hasBuild },
     async () => {
-        // routeOffline aborts every non-origin request, so both IPFS gateways are
+        // routeOffline aborts every non-origin request, so every IPFS gateway is
         // down by construction. Today this renders <img src={undefined}>: no
         // skeleton, no message, nothing.
         const { server, origin } = await startStaticServer();

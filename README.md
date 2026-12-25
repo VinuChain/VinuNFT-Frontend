@@ -257,7 +257,9 @@ deployment. `/api/version` answering is what catches that.
 Monitored:
 
 - deployed contract state against pinned invariants (`yarn verify:deployed`)
-- IPFS gateway reachability (`scripts/check-gateways.mjs`)
+- IPFS gateways (`scripts/check-gateways.mjs`): fails when fewer than two serve
+  ImageNFT #1's metadata and image, or when any is rate-limiting, unusable or
+  dead
 - product journeys against the deployed contracts (`yarn verify:readiness`)
 - production uptime, `/api/version` presence, and deployed SHA against the
   branch head (`scripts/check-production.mjs`, using the repository variable
