@@ -95,21 +95,26 @@ function configuredStore(store) {
     };
 }
 
-test("a bucket refuses past its limit and the next window starts clean", async () => {
+/**
+ * Stops the clock until the test ends, so that all its calls fall in one
+ * window. Only the date: timers stay real. It stops at the real time, because
+ * the endpoint refuses a signature that is not recent.
+ */
+const freezeClock = (t) =>
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+
+test("a bucket refuses past its limit and the next window starts clean", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const windowMs = 300;
         const buckets = [{ key: "wallet:a", limit: 2 }];
 
-        // Start at a window boundary, or the three calls below can straddle two
-        // windows and the third is legitimately allowed.
-        await sleep(windowMs - (Date.now() % windowMs));
-
         assert.equal(await consumeRateLimit(buckets, windowMs), null);
         assert.equal(await consumeRateLimit(buckets, windowMs), null);
         assert.equal(await consumeRateLimit(buckets, windowMs), "wallet:a");
 
-        await sleep(windowMs);
+        t.mock.timers.tick(windowMs);
         assert.equal(
             await consumeRateLimit(buckets, windowMs),
             null,
@@ -118,7 +123,8 @@ test("a bucket refuses past its limit and the next window starts clean", async (
     });
 });
 
-test("the global bucket refuses while the per-wallet bucket still has room", async () => {
+test("the global bucket refuses while the per-wallet bucket still has room", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const buckets = [
@@ -131,7 +137,8 @@ test("the global bucket refuses while the per-wallet bucket still has room", asy
     });
 });
 
-test("the per-IP bucket refuses two different wallets behind one address", async () => {
+test("the per-IP bucket refuses two different wallets behind one address", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const shared = { key: "ip:shared", limit: 1 };
@@ -153,7 +160,8 @@ test("the per-IP bucket refuses two different wallets behind one address", async
     });
 });
 
-test("concurrent consumers cannot exceed the limit", async () => {
+test("concurrent consumers cannot exceed the limit", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const buckets = [{ key: "wallet:e", limit: 5 }];
@@ -277,7 +285,8 @@ test("a deployment with no store configured refuses rather than falling back", a
     );
 });
 
-test("the in-memory fallback is only reachable outside a deployment", async () => {
+test("the in-memory fallback is only reachable outside a deployment", async (t) => {
+    freezeClock(t);
     await withEnv(
         {
             UPSTASH_REDIS_REST_URL: undefined,
@@ -331,7 +340,8 @@ async function silently(run) {
     }
 }
 
-test("the endpoint refuses an upload the store reports as over limit", async () => {
+test("the endpoint refuses an upload the store reports as over limit", async (t) => {
+    freezeClock(t);
     const wallet = ethers.Wallet.createRandom();
     process.env.PINATA_API_JWT = "unused-in-this-test";
     process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES = wallet.address;
@@ -398,7 +408,8 @@ test("the endpoint refuses an upload when the store cannot answer", async () => 
     });
 });
 
-test("per-IP buckets separate clients behind the platform proxy", async () => {
+test("per-IP buckets separate clients behind the platform proxy", async (t) => {
+    freezeClock(t);
     const walletA = ethers.Wallet.createRandom();
     const walletB = ethers.Wallet.createRandom();
     process.env.PINATA_API_JWT = "unused-in-this-test";
@@ -428,7 +439,8 @@ test("per-IP buckets separate clients behind the platform proxy", async () => {
     });
 });
 
-test("upload counts live in the shared store, not in process memory", async () => {
+test("upload counts live in the shared store, not in process memory", async (t) => {
+    freezeClock(t);
     const wallet = ethers.Wallet.createRandom();
     process.env.PINATA_API_JWT = "unused-in-this-test";
     process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES = wallet.address;
@@ -466,7 +478,8 @@ test("upload counts live in the shared store, not in process memory", async () =
     });
 });
 
-test("preview and production do not share a window", async () => {
+test("preview and production do not share a window", async (t) => {
+    freezeClock(t);
     const store = fakeStore();
     await withEnv(configuredStore(store), async () => {
         const buckets = [{ key: "global", limit: 1 }];
