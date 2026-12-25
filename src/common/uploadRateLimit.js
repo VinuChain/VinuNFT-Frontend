@@ -129,7 +129,7 @@ export async function consumeRateLimit(buckets, windowMs) {
     const windowIndex = Math.floor(Date.now() / windowMs);
     // Namespaced by deployment environment: preview deployments share the
     // store with production, and without this a wallet testing uploads on a
-    // pull request would spend production's global window.
+    // preview would spend production's global window.
     const namespace = process.env.VERCEL_ENV || "development";
     const windowKeys = buckets.map(
         (bucket) =>
