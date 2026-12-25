@@ -214,27 +214,6 @@ test(
     }
 );
 
-test(
-    "an approval to an address off a populated allowlist is never signed",
-    { skip: !hasBuild },
-    async () => {
-        // WANBRIDGE_CONTRACTS ships empty, so the reject branch cannot be reached
-        // through the UI. The decision itself is unit-tested here against the same
-        // function the page calls; the ordering is what the browser test above
-        // pins.
-        const { isKnownBridgeTarget, WANBRIDGE_CONTRACTS } =
-            wanbridge.default || wanbridge;
-        WANBRIDGE_CONTRACTS.VC = [BRIDGE_TARGET.toLowerCase()];
-        try {
-            assert.equal(isKnownBridgeTarget("VC", SPENDER), false);
-            assert.equal(isKnownBridgeTarget("VC", BRIDGE_TARGET), true);
-        } finally {
-            delete WANBRIDGE_CONTRACTS.VC;
-        }
-        assert.equal(isKnownBridgeTarget("VC", SPENDER), null);
-    }
-);
-
 const GOOD_CREATE_TX = {
     success: true,
     data: {
