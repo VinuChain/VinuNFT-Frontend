@@ -115,6 +115,10 @@ test("the wrong-network alert offers a working switch, not just an instruction",
 
         await button.click();
         await waitForWalletCalls(page, "wallet_switchEthereumChain", 1);
+        const { params } = (await walletCalls(page)).find(
+            (c) => c.method === "wallet_switchEthereumChain"
+        );
+        assert.deepEqual(params, [{ chainId: "0xcf" }]);
         assert.deepEqual(errors, []);
     } finally {
         await context.close();
