@@ -13,6 +13,7 @@ import {
     waitForTextMatch,
     waitForWalletCalls,
     sends,
+    walletCalls,
     footerButton,
     openModal,
     BLOCK,
@@ -26,6 +27,11 @@ import {
 } from "./helpers/browserHarness.mjs";
 
 const NFT = config.contractAddresses.v1.text;
+const MARKETPLACE = config.contractAddresses.v1.marketplace;
+const nftIface = new ethers.utils.Interface([
+    "function isApprovedForAll(address,address)",
+    "function setApprovalForAll(address,bool)",
+]);
 const marketplaceIface = new ethers.utils.Interface([
     "function listToken(address,uint256,address,uint256,uint256)",
     "function editListing(address,uint256,uint256,uint256,int256,int256)",
@@ -89,17 +95,40 @@ async function fillListing(page, { paymentToken, price, amount = "1" }) {
 }
 
 test(
-    "an unapproved seller is asked to approve the marketplace, not to list",
+    "an unapproved seller approves the marketplace first, then can list",
     { skip: !hasBuild },
     async () => {
         const { page, context } = await openNft(
             listingFixture({ approvals: { [TEST_ACCOUNT]: false } })
         );
         try {
+            const approvalRead = nftIface.encodeFunctionData(
+                "isApprovedForAll",
+                [TEST_ACCOUNT, MARKETPLACE]
+            );
+            // "Approve Marketplace" is also the label before this read, so on its
+            // own it proves nothing.
+            await waitUntil(
+                async () =>
+                    (await walletCalls(page)).some(
+                        (c) => c.params?.[0]?.data === approvalRead
+                    ),
+                { label: "the seller's approval read" }
+            );
             await openModal(page, /^List$/);
-            // The label is decided by an isApprovedForAll read, so it settles
-            // after the card is on screen.
             await waitForTextMatch(footerButton(page), /Approve Marketplace/);
+
+            await footerButton(page).click();
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            const [{ params }] = await sends(page);
+            assert.equal(ethers.utils.getAddress(params[0].to), NFT);
+            const [operator, approved] = nftIface.decodeFunctionData(
+                "setApprovalForAll",
+                params[0].data
+            );
+            assert.equal(operator, MARKETPLACE);
+            assert.equal(approved, true);
+            await waitForTextMatch(footerButton(page), /^List$/);
         } finally {
             await context.close();
         }
@@ -127,6 +156,10 @@ test(
 
             const listings = await sends(page);
             assert.equal(listings.length, 1);
+            assert.equal(
+                ethers.utils.getAddress(listings[0].params[0].to),
+                MARKETPLACE
+            );
             const decoded = marketplaceIface.decodeFunctionData(
                 "listToken",
                 listings[0].params[0].data
@@ -235,9 +268,11 @@ test(
             await footerButton(page).click();
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
 
+            const [tx] = (await sends(page))[0].params;
+            assert.equal(ethers.utils.getAddress(tx.to), MARKETPLACE);
             const decoded = marketplaceIface.decodeFunctionData(
                 "editListing",
-                (await sends(page))[0].params[0].data
+                tx.data
             );
             assert.equal(decoded[0], NFT);
             assert.equal(decoded[1].toNumber(), 1);
@@ -264,9 +299,11 @@ test(
             await page.locator("button", { hasText: /^Delist$/ }).click();
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
 
+            const [tx] = (await sends(page))[0].params;
+            assert.equal(ethers.utils.getAddress(tx.to), MARKETPLACE);
             const decoded = marketplaceIface.decodeFunctionData(
                 "delistToken",
-                (await sends(page))[0].params[0].data
+                tx.data
             );
             assert.deepEqual(
                 [decoded[0], decoded[1].toNumber(), decoded[2].toNumber()],

@@ -183,9 +183,11 @@ test(
             await footerButton(page).click();
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
 
+            const [tx] = (await sends(page))[0].params;
+            assert.equal(ethers.utils.getAddress(tx.to), NFT);
             const decoded = nftIface.decodeFunctionData(
                 "safeTransferFrom",
-                (await sends(page))[0].params[0].data
+                tx.data
             );
             assert.equal(decoded[0], TEST_ACCOUNT, "from the owner");
             assert.equal(decoded[1], RECIPIENT);
@@ -211,9 +213,11 @@ test(
             await footerButton(page).click();
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
 
+            const [tx] = (await sends(page))[0].params;
+            assert.equal(ethers.utils.getAddress(tx.to), NFT);
             const decoded = nftIface.decodeFunctionData(
                 "burn",
-                (await sends(page))[0].params[0].data
+                tx.data
             );
             assert.equal(decoded[0], TEST_ACCOUNT);
             assert.equal(decoded[1].toNumber(), 1);

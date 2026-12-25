@@ -78,6 +78,10 @@ test("markdown link syntax cannot smuggle a javascript URL", () => {
     assert.ok(out.includes("click me"), "the link text should still render");
 });
 
+test("markdown link syntax cannot smuggle a data URL", () => {
+    assertInert(sanitizeMarkdown("[x](data:text/html,hi)"), "md data link");
+});
+
 test("markdown image syntax cannot smuggle a javascript URL", () => {
     assertInert(sanitizeMarkdown("![alt](javascript:alert(1))"), "md image");
 });
@@ -182,7 +186,14 @@ async function previewPipeline() {
 
 test("the markdown editor preview plugins neutralise every hostile fixture", async () => {
     const pipeline = await previewPipeline();
-    for (const [label, payload] of HOSTILE) {
+    // remark-rehype drops raw HTML before the plugins run, so only Markdown's
+    // own link and image syntax proves they do anything.
+    const markdown = [
+        ["javascript link", "[x](javascript:alert(1))"],
+        ["data link", "[x](data:text/html,hi)"],
+        ["javascript image", "![x](javascript:alert(1))"],
+    ];
+    for (const [label, payload] of [...HOSTILE, ...markdown]) {
         const out = String(pipeline.processSync(`text\n\n${payload}\n`));
         assertInert(out, `preview/${label}`);
     }
