@@ -1,15 +1,16 @@
 # Rich Text Minting
 
-## Current State
+## Recommended MVP
 
-Markdown minting is enabled. HTML minting is disabled.
+Enable markdown first and keep HTML minting disabled. Markdown already uses the
+existing `MultiEditor` preview and detail pages already render markdown through
+`rehypeSanitize(schemas.validMarkdown)`.
 
 ## Sanitizer
 
-Markdown preview and NFT detail rendering use `schemas.validMarkdown`, through
-`src/common/sanitize.js`. HTML rendering remains dormant in the mint UI and must
-continue to use `HTMLViewer` with the `validHTML` sanitizer if it is enabled
-later.
+Markdown preview and NFT detail rendering use `schemas.validMarkdown`. HTML
+rendering remains dormant in the mint UI and must continue to use `HTMLViewer`
+with the `validHTML` sanitizer if it is enabled later.
 
 ## Disallowed Content
 
