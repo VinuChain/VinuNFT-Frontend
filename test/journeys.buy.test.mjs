@@ -1540,12 +1540,19 @@ async function overlapCreatorReads(page, older, newer) {
                 }
                 window.__creatorReads.push("sent");
                 if (read === 0) await released;
-                // Marked once the page has had time to act on the answer.
-                setTimeout(() => (window.__creatorReads[read] = "ended"), 500);
-                if (ends[read] === "succeeds") return original(args);
-                throw Object.assign(new Error("Internal JSON-RPC error."), {
-                    code: -32603,
-                });
+                try {
+                    if (ends[read] === "succeeds") return await original(args);
+                    throw Object.assign(new Error("Internal JSON-RPC error."), {
+                        code: -32603,
+                    });
+                } finally {
+                    // Counted from the answer itself, so the page has it and
+                    // has had time to act on it.
+                    setTimeout(
+                        () => (window.__creatorReads[read] = "ended"),
+                        500
+                    );
+                }
             };
             for (const handler of wallet._events.accountsChanged) {
                 handler([account]);
