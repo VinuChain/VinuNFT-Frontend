@@ -63,9 +63,9 @@ test("connect-src allows the chain RPC the app actually reads from", { skip: !ha
     assert.ok(connect.includes(new URL(config.rpc).origin), connect);
 });
 
-test("img-src allows blob:, which is how token images are rendered", { skip: !hasBuild }, () => {
-    // Media is fetched with a byte cap and handed to <img> via
-    // URL.createObjectURL; without blob: every image NFT is blocked.
+test("img-src allows blob:, which is how card images are rendered", { skip: !hasBuild }, () => {
+    // Card images are fetched with a byte cap and handed to <img> via
+    // URL.createObjectURL; without blob: every image card is blocked.
     assert.match(directive(builtCsp(), "img-src"), /\bblob:/);
 });
 

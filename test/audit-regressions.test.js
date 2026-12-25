@@ -350,7 +350,7 @@ test("CSP policy in add_csp.js includes required restrictive directives", () => 
     // built page's directive matches it byte for byte.
     assert.equal(cspScript.includes("frameAncestorsDirective()"), true);
     assert.match(read("vercel.json"), /"frame-ancestors 'self'"/);
-    // img-src must permit blob:, which is how token images reach <img> after
+    // img-src must permit blob:, which is how card images reach <img> after
     // being fetched with a byte cap via URL.createObjectURL.
     assert.equal(cspScript.includes("blob:"), true);
 
