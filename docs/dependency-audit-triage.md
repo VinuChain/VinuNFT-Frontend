@@ -132,7 +132,7 @@ cannot be in a graph that resolves no `net`, `tls` or `http`.
 
 ### `styled-components` build plugin — 5, incl. both criticals
 
-`react-drag-drop-files` (4) and `web3modal` (1) both pull
+`react-drag-drop-files` (4, uninstalled 2026-12-25) and `web3modal` (1) both pull
 `styled-components` -> `@babel/traverse` critical and
 `babel-plugin-styled-components` -> `lodash`. `@babel/traverse`'s arbitrary code
 execution requires an attacker to control source code being *compiled*; the
@@ -147,16 +147,14 @@ Missing buffer bounds check in v3/v5/v6 **when `buf` is provided**. Nothing in
 `src/` calls `uuid`; both callers use v4 with no `buf`. The fix is uuid 11, well
 outside both packages' declared ranges.
 
-### `@babel/runtime` moderate x2 (`@geoffcox/react-splitter`, `gatsby-plugin-react-helmet`)
+### `@babel/runtime` moderate x2 (`@geoffcox/react-splitter`, uninstalled 2026-12-25, and `gatsby-plugin-react-helmet`)
 
 ReDoS in transpiled `.replace` with named capturing groups. It fires only when
 attacker-controlled input reaches such a call; the helmet plugin transpiles tag
 props built from validated route parameters (`src/common/socialPreview.js`).
-`@geoffcox/react-splitter` is no longer imported by anything: it reached the
-bundle only through the HTML editor, which was deleted as unreachable UI. It
-still sits in `package.json` alongside `react-ace` and `ace-builds`, which are
-now equally unimported; removing the three declarations belongs to VN-DEPS-001,
-which owns that file and its ratcheted baseline.
+`@geoffcox/react-splitter` reached the bundle only through the HTML editor,
+which was deleted as unreachable UI, and has since been uninstalled (see
+2026-12-25).
 
 ### `query-string` -> `decode-uri-component` moderate x1
 
@@ -513,3 +511,18 @@ only). This closes GHSA-26pv-57r2-4g6r (`allowAbsoluteUrls` bypass; patched
 `>=1.22.0`), which reached `yarn audit` after the 1.21.1 bump above and took
 moderate to 24. 1.23.0 also drops its `proxy-from-env` dependency. The
 baseline is unchanged at low 9, moderate 23, high 22, critical 0.
+
+## 2026-12-25: eight unused or replaced dependencies removed
+
+| Root removed | Why |
+|---|---|
+| `ace-builds`, `react-ace`, `@geoffcox/react-splitter` | only the deleted HTML editor used them |
+| `react-drag-drop-files`, `react-modal` | imported by nothing |
+| `@fortawesome/fontawesome-svg-core`, `@fortawesome/free-solid-svg-icons`, `@fortawesome/react-fontawesome` | drew two icons, now inline SVGs in `TransactionNotifications.js` and `mint.js` |
+
+`yarn.lock` loses 21 entries and gains or upgrades none. Audited packages fall
+from 1596 to 1574. The advisory counts do not move, because none of the removed
+packages carries an open advisory: every one still counted comes in through
+`gatsby` (45) or `ethers` (9). The baseline therefore already equals the
+observed count and stays at low 9, moderate 23, high 22, critical 0.
+`styled-components` now enters only through `web3modal`.

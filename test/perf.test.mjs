@@ -13,6 +13,7 @@ import {
     TEST_ACCOUNT,
     installMockWallet,
     connectWallet,
+    waitUntil,
 } from "./helpers/browserHarness.mjs";
 
 // Performance budgets. Two rules decide what is asserted and what is only
@@ -26,24 +27,34 @@ const STATS = join(PUBLIC_DIR, "webpack.stats.json");
 // Gatsby's chunk groups are the browser-observed load set: app (the scripts in
 // index.html) plus the route's own group, which carries the async chunks
 // webpack fetches immediately. Reading index.html's <script> tags instead
-// reports ~355 KB and misses ~85% of the bytes, including the 1.5 MB chunk
-// that ethers pulls in.
+// misses most of the bytes, including the two largest shared chunks (web3modal,
+// and the one holding parse5 and joi).
 const ROUTE_CHUNK = {
     "/": "component---src-pages-index-js",
     "/marketplace/": "component---src-pages-marketplace-js",
     "/activity/": "component---src-pages-activity-js",
     "/address/": "component---src-pages-address-js",
     "/media/": "component---src-pages-media-js",
+    "/vault/": "component---src-pages-vault-js",
+    "/nft/": "component---src-pages-nft-index-js",
+    "/mint/": "component---src-pages-mint-js",
+    "/bridge/": "component---src-pages-bridge-js",
 };
 
-// Measured 2026-09-01 against the build in public/: 10 files, 2,902,695 raw /
-// 964,493 gzip on "/", peaking at 972,581 gzip on /activity/. The ceiling is
-// that plus ~8%: enough headroom for ordinary churn, tight enough that one
-// more top-level dependency of any size trips it. It is a regression budget,
-// NOT a statement that ~965 KB of gzipped JS before a single interaction is
-// good — it is not, and the cause is `ethers` imported statically at
-// src/pages/index.js and src/common/marketplaceDiscovery.js.
-const GZIP_BUDGET = 1_050_000;
+// Measured 2026-12-25: 565,450 gzip on "/", peaking at 624,248 gzip on /nft/
+// (11 files, 1,803,105 raw). The ceiling is that peak plus ~7%: enough headroom
+// for ordinary churn, tight enough that one more top-level dependency of any
+// size trips it. It is a regression budget, NOT a statement that ~565 KB of
+// gzipped JS before a single interaction is good. It is not. The causes, from
+// the build's source maps (raw bytes):
+//   - the Markdown stack: @uiw/react-md-editor and refractor put ~280 KB of
+//     gzip on every route until they moved behind the dynamic import in
+//     src/pages/mint.js. What is left is the sanitizer's own remark, rehype and
+//     parse5 (parse5 alone is 187 KB);
+//   - web3modal 1.9 (427 KB), which bundles its own copy of React 16;
+//   - ethers 5 (~285 KB with bn.js and its hash libraries), imported across src/;
+//   - joi (150 KB), through src/common/schemas.js.
+const GZIP_BUDGET = 670_000;
 
 function weighRoute(path) {
     const stats = JSON.parse(readFileSync(STATS, "utf8"));
@@ -98,6 +109,42 @@ before(async () => {
 after(async () => {
     await browser?.close();
     server?.close();
+});
+
+// The budget proves the editor is off first load; this proves it still arrives.
+// A failed load falls back to a plain textarea, so without this an editor
+// upgrade or CSP change that breaks the chunk would leave every check green.
+test("/mint/ fetches the Markdown editor only when Markdown is chosen", { skip: !hasBuild }, async () => {
+    const context = await browser.newContext();
+    try {
+        const page = await context.newPage();
+        await routeOffline(page, origin);
+        const editorFiles = new Set();
+        page.on("request", (r) => {
+            const { origin: from, pathname } = new URL(r.url());
+            if (from !== origin || !pathname.endsWith(".js")) return;
+            const source = readFileSync(join(PUBLIC_DIR, pathname), "utf8");
+            if (source.includes("w-md-editor")) editorFiles.add(pathname);
+        });
+        await page.goto(`${origin}/mint/`, { waitUntil: "domcontentloaded" });
+        // Retried, because a choice made before hydration is lost.
+        await waitUntil(
+            async () => {
+                await page.locator("#content").selectOption("text/plain");
+                return (await page.locator("textarea.textarea").count()) === 1;
+            },
+            { label: "the plain text editor" }
+        );
+        await page.locator("textarea.textarea").fill("# Kept");
+        assert.deepEqual([...editorFiles], []);
+
+        await page.locator("#content").selectOption("text/markdown");
+        await page.locator(".w-md-editor h1").waitFor();
+        assert.equal(editorFiles.size, 1);
+        assert.equal(await page.locator(".w-md-editor textarea").inputValue(), "# Kept");
+    } finally {
+        await context.close();
+    }
 });
 
 // routeOffline answers every eth_call with zero, which makes lastTokenId 0 and

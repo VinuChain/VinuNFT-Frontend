@@ -6,8 +6,7 @@ import "@uiw/react-markdown-preview/markdown.css";
 import { set, useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
 import { schemas } from "../common";
-import { MintConfirmModal, MultiEditor } from "../components";
-import { Header } from "../components";
+import { Header, MintConfirmModal } from "../components";
 import { Helmet } from "react-helmet";
 
 import "bulma/css/bulma.min.css";
@@ -21,8 +20,6 @@ import ValidatedInput from "../components/ValidatedInput";
 import { estimateTextMintFee, mintNft } from "../common/minting";
 import { navigate } from "gatsby";
 import { ethers } from "ethers";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faUpload } from "@fortawesome/free-solid-svg-icons";
 
 const allowedFileTypes = ["JPG", "PNG", "GIF"];
 
@@ -32,6 +29,62 @@ const defaultValues = {
     useCustomRecipient: false,
     dataType: "image",
 };
+
+function PlainTextEditor({ value, setValue }) {
+    return (
+        <textarea
+            style={{ fontFamily: "monospace" }}
+            className="textarea"
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            placeholder="Content of your artwork"
+        ></textarea>
+    );
+}
+
+// The Markdown editor is ~750 KB of JS, so it is fetched only when a creator
+// picks Markdown. The fetch can fail (offline, or a deploy replaced the
+// file since this page loaded), and React.lazy would then unmount the whole
+// form, so a failure falls back to the plain textarea and keeps the text.
+function MarkdownEditor({ value, setValue }) {
+    const [Editor, setEditor] = useState(null);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+        if (failed) return;
+        let cancelled = false;
+        import("../components/MultiEditor").then(
+            (module) => {
+                if (!cancelled) setEditor(() => module.default);
+            },
+            () => {
+                if (!cancelled) setFailed(true);
+            }
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, [failed]);
+
+    if (Editor) return <Editor value={value} setValue={setValue} />;
+    if (!failed) return <p role="status">Loading the Markdown editor…</p>;
+    return (
+        <>
+            <PlainTextEditor value={value} setValue={setValue} />
+            <p className="help" role="alert">
+                The Markdown editor could not load. You can write Markdown here
+                without a preview, or{" "}
+                <button
+                    type="button"
+                    className="button is-small"
+                    onClick={() => setFailed(false)}
+                >
+                    try again
+                </button>
+            </p>
+        </>
+    );
+}
 
 export default function Mint() {
     const {
@@ -279,9 +332,20 @@ export default function Mint() {
                                         />
                                         <span className="file-cta">
                                             <span className="file-icon">
-                                                <FontAwesomeIcon
-                                                    icon={faUpload}
-                                                />
+                                                <svg
+                                                    aria-hidden="true"
+                                                    focusable="false"
+                                                    viewBox="0 0 16 16"
+                                                    width="1em"
+                                                    height="1em"
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    strokeWidth="2"
+                                                    strokeLinecap="round"
+                                                    strokeLinejoin="round"
+                                                >
+                                                    <path d="M8 10.5v-9M4.5 5L8 1.5 11.5 5M1.5 10.5v4h13v-4" />
+                                                </svg>
                                             </span>
                                             <span className="file-label">
                                                 {" "}
@@ -307,9 +371,13 @@ export default function Mint() {
                                         <></>
                                     )}
                                 </div>
+                            ) : watchDataType === "text/markdown" ? (
+                                <MarkdownEditor
+                                    value={text}
+                                    setValue={setText}
+                                />
                             ) : (
-                                <MultiEditor
-                                    dataType={watchDataType}
+                                <PlainTextEditor
                                     value={text}
                                     setValue={setText}
                                 />

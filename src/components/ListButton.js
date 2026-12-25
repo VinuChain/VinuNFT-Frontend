@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ethers } from "ethers";
 import { v1 } from "../common/abi";
-import { ListModal } from ".";
+import ListModal from "./ListModal";
 import config from "../config";
 import { useReadProvider, useWalletProvider } from "../common/provider";
 import { useTransactionHelper } from "../common/transaction_status";
