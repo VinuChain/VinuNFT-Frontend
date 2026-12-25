@@ -24,8 +24,8 @@ function HeroSource({ src, isLast, alt, onGiveUp }) {
         return watchHeroDownload({
             isLast,
             // The browser knows an image's size as soon as its first bytes are
-            // in, long before it has loaded. (Not an SVG's, which counts as
-            // silent until it is complete.)
+            // in, long before it has loaded. (Not an SVG's, nor an AVIF's
+            // outside Chromium: those count as silent until complete.)
             hasStarted: () => ref.current.naturalWidth > 0,
             giveUp: onGiveUp,
         });
