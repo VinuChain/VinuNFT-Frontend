@@ -38,12 +38,15 @@ jobs:
         run: yarn verify:deployed
       # always(): a drifted pin must not hide the gateway result, they are
       # independent failures.
-      - name: Configured IPFS gateways are reachable
+      # Fails when fewer than two serve the app's media, or when one is
+      # rate-limiting, unusable or dead. A fallback that only looks configured is
+      # not a fallback.
+      - name: Configured IPFS gateways serve the app's media
         if: always()
         run: node scripts/check-gateways.mjs
       # The journeys themselves, read-only, against the deployed contracts.
       # Independent of the two above for the same reason: a paused marketplace
-      # and an unreachable gateway are different incidents.
+      # and a failing gateway are different incidents.
       - name: Product journeys still work against the deployed contracts
         if: always()
         run: yarn verify:readiness

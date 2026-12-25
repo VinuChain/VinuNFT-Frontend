@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 const ipfs = await import("../src/common/ipfs.js");
 const { maybeFetchIpfs, isAllowedHttpsUrl, UnsupportedMediaSource, MediaTooLarge } =
     ipfs.default || ipfs;
 const cfg = await import("../src/config.js");
 const config = cfg.default || cfg;
+const { checkGateway, findProblems, CONTENT, PROBE_TIMEOUT_MS } = await import(
+    "../scripts/check-gateways.mjs"
+);
 
 const realFetch = globalThis.fetch;
 function stubFetch(handler) {
@@ -103,6 +111,92 @@ test("a non-ok gateway response is treated as a failure and falls through", asyn
     );
     assert.equal(await (await maybeFetchIpfs("ipfs://QmNonOk")).text(), "second");
     assert.equal(calls.length, 2);
+});
+
+test("every configured gateway is tried, in the configured order, until one answers", async () => {
+    const last = config.ipfsGateways.at(-1);
+    const calls = stubFetch((url) =>
+        url.startsWith(last) ? okResponse("from the last") : new Response("", { status: 429 })
+    );
+    assert.equal(await (await maybeFetchIpfs("ipfs://QmInOrder")).text(), "from the last");
+    assert.deepEqual(
+        calls,
+        config.ipfsGateways.map((gateway) => `${gateway}/QmInOrder`)
+    );
+});
+
+/** A request that never answers, and fails only when the caller aborts it. */
+const hang = (init) =>
+    new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(init.signal.reason));
+    });
+
+/** Run with other media time limits, then put the real ones back. */
+async function withLimits(limits, run) {
+    const { mediaFetchTimeoutMs, mediaFallbackAfterMs } = config;
+    Object.assign(config, limits);
+    try {
+        await run();
+    } finally {
+        Object.assign(config, { mediaFetchTimeoutMs, mediaFallbackAfterMs });
+    }
+}
+
+test("a silent gateway is given up early, but the last one gets the full limit", async () => {
+    // A gateway without the file hangs. Waiting the full limit on each would
+    // cost a fresh upload, which only the last gateway may have, 20 s.
+    assert.ok(config.mediaFallbackAfterMs < config.mediaFetchTimeoutMs / 2);
+    const last = config.ipfsGateways.at(-1);
+    await withLimits({ mediaFallbackAfterMs: 20, mediaFetchTimeoutMs: 5000 }, async () => {
+        const calls = stubFetch(async (url, init) => {
+            if (!url.startsWith(last)) return hang(init);
+            await new Promise((done) => setTimeout(done, 100));
+            init.signal.throwIfAborted();
+            return okResponse("slow but there");
+        });
+        assert.equal(await (await maybeFetchIpfs("ipfs://QmHangs")).text(), "slow but there");
+        assert.equal(calls.length, config.ipfsGateways.length);
+    });
+});
+
+test("a download that has started is not cut off by the wait for a first answer", async () => {
+    await withLimits({ mediaFallbackAfterMs: 20, mediaFetchTimeoutMs: 5000 }, async () => {
+        const calls = stubFetch((_url, init) => {
+            const body = new ReadableStream({
+                async start(controller) {
+                    await new Promise((done) => setTimeout(done, 100));
+                    if (init.signal.aborted) controller.error(init.signal.reason);
+                    else {
+                        controller.enqueue(new TextEncoder().encode("a big file"));
+                        controller.close();
+                    }
+                },
+            });
+            return new Response(body, { headers: { "content-type": "text/plain" } });
+        });
+        assert.equal(await (await maybeFetchIpfs("ipfs://QmSlowBody")).text(), "a big file");
+        assert.equal(calls.length, 1);
+    });
+});
+
+test("a gateway that answers and then stalls is cut off at the full limit", async () => {
+    await withLimits({ mediaFallbackAfterMs: 20, mediaFetchTimeoutMs: 60 }, async () => {
+        const calls = stubFetch((url, init) =>
+            url.startsWith(config.ipfsGateways[0])
+                ? new Response(
+                      new ReadableStream({
+                          start(controller) {
+                              init.signal.addEventListener("abort", () =>
+                                  controller.error(init.signal.reason)
+                              );
+                          },
+                      })
+                  )
+                : okResponse("the next one")
+        );
+        assert.equal(await (await maybeFetchIpfs("ipfs://QmStalls")).text(), "the next one");
+        assert.equal(calls.length, 2);
+    });
 });
 
 test("an ipfs:// path with a subpath is preserved through the gateway", async () => {
@@ -300,4 +394,188 @@ test("a rejected body is not cached, so a later read is not stuck with it", asyn
     });
     assert.equal(served, before, "a validated answer is cached like any other");
     assert.equal(before, 2, "anti-vacuity: the bad gateway was actually tried");
+});
+
+// --- the scheduled gateway monitor (scripts/check-gateways.mjs) --------------
+
+// The document uri(1) names, byte for byte.
+const METADATA_1 =
+    '{"name":"Retro VinuChain","description":"Retro VinuChain","image":"ipfs://bafybeicrijzk4m3mv5se6yh2wdugqyhoml45kxjwlqrnnduazjmcq6srrm"}';
+const GATEWAY = "https://gateway.example/ipfs";
+const metadataOnly = [CONTENT[0]];
+const limits = { answerWithinMs: 1000, limitMs: 1000 };
+const cors = { "access-control-allow-origin": "*" };
+const check = (content = metadataOnly, override = {}) =>
+    checkGateway(GATEWAY, { ...limits, ...override }, content);
+const noConnection = (code) => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: { code } });
+};
+
+test("the monitor's pinned metadata is the real document, and it names the pinned image", async () => {
+    const calls = stubFetch((_url, init) => {
+        // Asked the way the site's own pages ask: a gateway may answer an
+        // origin by name, or refuse one it does not like.
+        assert.equal(new Headers(init.headers).get("origin"), "https://www.vinunft.org");
+        return okResponse(METADATA_1, cors);
+    });
+    assert.equal((await check()).state, "served");
+    assert.deepEqual(calls, [`${GATEWAY}/${CONTENT[0].cid}`]);
+    assert.equal(JSON.parse(METADATA_1).image, `ipfs://${CONTENT[1].cid}`);
+});
+
+test("an answer a browser on the site could not use, twice, makes a gateway unusable", async () => {
+    const redirected = () => {
+        const response = okResponse(METADATA_1, cors);
+        Object.defineProperties(response, {
+            redirected: { value: true },
+            url: { value: `https://elsewhere.example/ipfs/${CONTENT[0].cid}` },
+        });
+        return response;
+    };
+    for (const [why, answer] of [
+        ["wrong bytes", () => okResponse("<html>please wait</html>", cors)],
+        ["no CORS header", () => okResponse(METADATA_1)],
+        ["CORS for another site", () => okResponse(METADATA_1, { "access-control-allow-origin": "https://x.example" })],
+        ["a redirect off its origin", redirected],
+        ["gone", () => new Response("", { status: 410 })],
+    ]) {
+        const calls = stubFetch(answer);
+        assert.equal((await check()).state, "unusable", why);
+        assert.equal(calls.length, 2, `${why} is confirmed by a second attempt`);
+    }
+});
+
+test("a gateway serves only if it has every file, not just the first", async () => {
+    for (const [status, state] of [[504, "degraded"], [404, "unusable"]]) {
+        stubFetch((url) =>
+            url.endsWith(CONTENT[0].cid) ? okResponse(METADATA_1, cors) : new Response("", { status })
+        );
+        assert.equal((await check(CONTENT)).state, state);
+    }
+});
+
+test("one blip is retried, but a 429 is final", async () => {
+    const answers = [() => noConnection("ECONNRESET"), () => okResponse(METADATA_1, cors)];
+    stubFetch(() => answers.shift()());
+    assert.equal((await check()).state, "served");
+
+    const limited = stubFetch(() => new Response("slow down", { status: 429 }));
+    assert.equal((await check(CONTENT)).state, "rate-limited");
+    assert.equal(limited.length, 1, "a rate limiter must not be asked again");
+});
+
+test("dead and unusable need both attempts to agree, and the log keeps both", async () => {
+    for (const pair of [
+        [() => new Response("", { status: 504 }), () => noConnection("ECONNRESET")],
+        [() => noConnection("ECONNRESET"), () => okResponse("<html>", cors)],
+    ]) {
+        stubFetch(() => pair.shift()());
+        const { state, files } = await check();
+        assert.equal(state, "degraded");
+        assert.match(files[0].detail, /ECONNRESET/);
+        assert.match(files[0].detail, /HTTP (504|200)/);
+    }
+});
+
+test("a host that never connects is dead, one that is only slow is not", async () => {
+    stubFetch(() => noConnection("UND_ERR_CONNECT_TIMEOUT"));
+    assert.equal((await check()).state, "dead");
+    // Node gives up on connecting after 10 s (undici's default, checked about
+    // every half second). Aborting before that would report it as slow.
+    assert.ok(PROBE_TIMEOUT_MS >= 12000);
+
+    stubFetch((_url, init) => hang(init));
+    // AbortSignal.timeout() is unref'd, so without a live handle Node would
+    // exit before it fires.
+    const alive = setInterval(() => {}, 1000);
+    try {
+        assert.equal((await check(metadataOnly, { probeTimeoutMs: 20 })).state, "degraded");
+    } finally {
+        clearInterval(alive);
+    }
+});
+
+test("the right bytes too late for the app do not count as serving", async () => {
+    for (const late of [{ answerWithinMs: 20 }, { limitMs: 20 }]) {
+        stubFetch(async () => {
+            await new Promise((done) => setTimeout(done, 60));
+            return okResponse(METADATA_1, cors);
+        });
+        const { state, files } = await check(metadataOnly, late);
+        assert.equal(state, "degraded");
+        assert.match(files[0].detail, /too slow for the app/);
+    }
+});
+
+test("the monitor fails on fewer than two serving, and on any single bad gateway", () => {
+    const results = (...states) => states.map((state) => ({ gateway: `gw-${state}`, state }));
+
+    assert.deepEqual(findProblems(results("served", "served", "served")), []);
+    assert.deepEqual(
+        findProblems(results("served", "served", "degraded")),
+        [],
+        "one outage with a working fallback is not a page"
+    );
+
+    for (const [states, problems] of [
+        [["served", "degraded", "degraded"], [/only 1 of 3/]],
+        [["degraded", "degraded"], [/only 0 of 2/]],
+        [["served", "served", "rate-limited"], [/gw-rate-limited answered HTTP 429/]],
+        [["served", "served", "unusable"], [/gw-unusable answered twice/]],
+        [["served", "served", "dead"], [/gw-dead did not answer/]],
+        [["served", "rate-limited"], [/only 1 of 2/, /gw-rate-limited answered HTTP 429/]],
+    ]) {
+        const found = findProblems(results(...states));
+        assert.equal(found.length, problems.length, found.join("\n"));
+        problems.forEach((pattern, i) => assert.match(found[i], pattern));
+    }
+});
+
+test("the monitor command exits 1 on a problem and 0 without one, also through a symlink", () => {
+    // The whole point of the monitor is its exit code, so run the real command
+    // with only the network replaced.
+    const dir = mkdtempSync(join(tmpdir(), "check-gateways-"));
+    const preload = (name, source) => {
+        writeFileSync(join(dir, name), source);
+        return pathToFileURL(join(dir, name)).href;
+    };
+    const limited = preload(
+        "limited.mjs",
+        `globalThis.fetch = async () => new Response("", { status: 429 });`
+    );
+    // The pinned image is 1.6 MB, so instead of its bytes this answers with the
+    // pinned hash and makes sha256 the identity.
+    const healthy = preload(
+        "healthy.mjs",
+        `import crypto from "node:crypto";
+        import { syncBuiltinESMExports } from "node:module";
+        const pins = ${JSON.stringify(Object.fromEntries(CONTENT.map((f) => [f.cid, f.sha256])))};
+        crypto.createHash = () => ({ update(body) { this.body = body; return this; }, digest() { return String(this.body); } });
+        syncBuiltinESMExports();
+        globalThis.fetch = async (url) =>
+            new Response(pins[url.split("/").at(-1)], { headers: { "access-control-allow-origin": "*" } });`
+    );
+    try {
+        // A junction on Windows (no privilege needed), a symlink elsewhere.
+        symlinkSync(resolve("scripts"), join(dir, "scripts"), "junction");
+        for (const scripts of ["scripts", join(dir, "scripts")]) {
+            const run = (stub) =>
+                spawnSync(
+                    process.execPath,
+                    ["--import", stub, join(scripts, "check-gateways.mjs")],
+                    { encoding: "utf8" }
+                );
+            const bad = run(limited);
+            assert.equal(bad.status, 1, bad.stderr);
+            for (const gateway of config.ipfsGateways) assert.ok(bad.stderr.includes(gateway));
+            assert.match(bad.stderr, /FAIL: .*answered HTTP 429/);
+
+            const good = run(healthy);
+            assert.equal(good.status, 0, good.stderr);
+            const n = config.ipfsGateways.length;
+            assert.ok(good.stdout.includes(`${n}/${n} configured IPFS gateways served`), good.stdout);
+        }
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });
