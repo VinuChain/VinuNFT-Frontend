@@ -133,7 +133,8 @@ test("many other clients push out an expired client, but not one over its limit"
     );
 });
 
-const FORWARDED = { "x-forwarded-for": "198.51.100.1, 198.51.100.2" };
+// With spaces and an empty last entry, neither of which is part of an address.
+const FORWARDED = { "x-forwarded-for": " 198.51.100.1 , 198.51.100.2, " };
 const TRUSTED = { TRUSTED_CLIENT_IP_HEADER: "X-Client-IP" };
 const VERCEL = { VERCEL: "1" };
 
@@ -195,6 +196,8 @@ for (const [what, env, headers, socket, key] of [
         "172.15.0.1",
         "172.32.0.1",
         "192.169.0.1",
+        "198.18.0.1",
+        "203.168.0.1",
         "::ffff:203.0.113.1",
         "2001:db8::1",
     ].map((socket) => [
@@ -213,7 +216,7 @@ for (const [what, env, headers, socket, key] of [
     ],
     ["no address at all", {}, FORWARDED, undefined, "socket:unknown"],
 ]) {
-    test(`a client is told apart by ${what}`, (t) => {
+    test(`the key for ${what}`, (t) => {
         const names = ["TRUSTED_CLIENT_IP_HEADER", "VERCEL"];
         const previous = names.map((name) => process.env[name]);
         const set = (name, value) => {
@@ -234,7 +237,7 @@ test("a request with no socket is still counted", () => {
     assert.equal(clientKey({ headers: {} }), "socket:unknown");
 });
 
-test("a body is read as an object, and one that cannot be parsed is null", () => {
+test("a JSON body is parsed, no body is an empty object, and a bad one is null", () => {
     assert.deepEqual(parseBody({ body: '{"a":1}' }), { a: 1 });
     assert.deepEqual(parseBody({ body: { a: 1 } }), { a: 1 });
     assert.deepEqual(parseBody({}), {});
