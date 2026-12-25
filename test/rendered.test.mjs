@@ -1796,7 +1796,7 @@ for (const [label, viewport] of [
                     assert.ok(seen.banner.right <= viewport.width, said);
                     assert.equal(seen.sideways, false, said);
                     for (const { width, height } of [seen.close, seen.toggle]) {
-                        assert.ok(width >= 24 && height >= 24, said);
+                        assert.deepEqual([width, height], [24, 24], said);
                     }
 
                     // The end of the message is reachable, and the close
@@ -2733,6 +2733,12 @@ for (const { toasts = 1, network, ...viewport } of [
                 // Further down, the page's end pushes a header this tall away.
                 await page.evaluate(() => scrollTo(0, 0));
                 const inMenu = await burger.isVisible();
+                if (viewport.height < 600 && viewport.width < 560) {
+                    // The menu reaches the corner of a window this short, so a
+                    // toast lies on its last links. It does without an error.
+                    await dismissToast.click();
+                    await countToasts(--shown);
+                }
                 if (inMenu) await burger.click();
                 if (viewport.width < 560) {
                     const links = page.locator(".vinunft-header__menu a");
@@ -2740,12 +2746,6 @@ for (const { toasts = 1, network, ...viewport } of [
                     for (const link of await links.all()) {
                         assert.equal(await coveredBy(link), null);
                     }
-                }
-                if (network) {
-                    // The menu reaches the corner of a window this short, so a
-                    // toast lies on the button below. It does without an error.
-                    await dismissToast.click();
-                    await countToasts(--shown);
                 }
                 await page
                     .locator("button", { hasText: "Change Wallet" })
