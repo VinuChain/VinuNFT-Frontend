@@ -18,21 +18,25 @@ import { readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-/** Seconds per file, measured in CI run 51447606000 (serial, ubuntu-latest). */
+/**
+ * Seconds per file, measured in CI run 51447606000 (serial, ubuntu-latest). The
+ * files that load a whole paced scan (marketplaceIndex, wallet, perf) and
+ * journeys.tx are from run 51839040474.
+ */
 export const WEIGHTS = {
     "test/rendered.test.mjs": 59,
-    "test/wallet.test.mjs": 44,
+    "test/wallet.test.mjs": 71,
     "test/nftDetail.test.mjs": 43,
     "test/modals.test.mjs": 39,
     "test/marketplacePage.test.mjs": 15,
-    "test/journeys.tx.test.mjs": 14,
+    "test/journeys.tx.test.mjs": 27,
     "test/journeys.ownership.test.mjs": 10,
     "test/journeys.listing.test.mjs": 9,
     "test/journeys.mint.test.mjs": 9,
-    "test/perf.test.mjs": 9,
+    "test/perf.test.mjs": 66,
     "test/journeys.buy.test.mjs": 6,
     "test/bridgeApproval.test.mjs": 4,
-    "test/marketplaceIndex.test.mjs": 4,
+    "test/marketplaceIndex.test.mjs": 130,
     "test/harness.test.mjs": 3,
     "test/journeys.textcontent.test.mjs": 2,
     "test/contentSafety.test.mjs": 1,

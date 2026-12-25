@@ -1,7 +1,8 @@
 import { ethers } from "ethers";
 import config from "../config";
 import { v1 } from "./abi";
-import { queryFilterChunked, REORG_RESCAN_DEPTH } from "./eventScan";
+import { formatError, isTransportFailure } from "./error";
+import { readWithRetry, REORG_RESCAN_DEPTH, scanContracts } from "./eventScan";
 import {
     annotateSale,
     emptyState,
@@ -30,6 +31,11 @@ import { formatTokenAmount } from "./utils";
  */
 const SCANNED = ["marketplace", "text", "image"];
 
+/** What the pages show when the RPC would not answer the scan. */
+export const INDEX_BUSY =
+    "VinuChain's public RPC is busy, so the index could not load. Nothing is " +
+    "lost on chain. Try Refresh in a minute.";
+
 /** Collections this app can render. The marketplace accepts any `_nftAddress`. */
 const RENDERABLE = ["text", "image"];
 
@@ -54,55 +60,52 @@ export function _resetIndex() {
  * The index, current to the head block it reports.
  *
  * Concurrent callers share one pass — the marketplace and profile routes both
- * want the same index, and two simultaneous cold scans would double the ~375
+ * want the same index, and two simultaneous cold scans would double the ~135
  * range requests for identical data. A later call re-reads only the delta:
  * eventScan caches each contract's decoded pass, and `ingest` is set-assignment
  * on the canonical event id, so re-folding what is already indexed is free and
  * cannot double-count.
+ *
+ * Rejects with a message fit to show: the pages render it as it is.
  */
 export async function loadIndex(readProvider) {
     if (!inflight) {
-        inflight = refresh(readProvider).finally(() => {
-            inflight = null;
-        });
+        inflight = refresh(readProvider)
+            .catch((error) => {
+                throw new Error(loadFailure(error));
+            })
+            .finally(() => {
+                inflight = null;
+            });
     }
     return inflight;
 }
 
-async function refresh(readProvider) {
-    const headBlock = await readProvider.getBlockNumber();
+function loadFailure(error) {
+    if (!isTransportFailure(error)) {
+        return formatError(error);
+    }
+    console.error(error);
+    return INDEX_BUSY;
+}
 
-    // All three scans resolve or none is ingested. queryFilterChunked already
-    // rejects rather than returning a partial range set; ingesting whichever
-    // contracts happened to succeed would put that honesty straight back into
-    // a subset the UI cannot tell from the whole marketplace.
-    const scans = await Promise.all(
-        SCANNED.map(async (name) => {
-            const address = config.contractAddresses.v1[name];
-            const fromBlock = config.firstBlocks.v1[name];
-            const contract = new ethers.Contract(
-                address,
-                v1[name],
-                readProvider
-            );
-            return {
-                address,
-                fromBlock,
-                // `rescanTail`: this fold is rewound and rebuilt from the
-                // tail below, which is only an improvement if the tail that
-                // comes back was actually re-read. Every other caller reads
-                // through the cache unchanged.
-                logs: await queryFilterChunked(
-                    contract,
-                    {},
-                    fromBlock,
-                    headBlock,
-                    undefined,
-                    { rescanTail: true }
-                ),
-            };
-        })
+async function refresh(readProvider) {
+    const headBlock = await readWithRetry(readProvider, () =>
+        readProvider.getBlockNumber()
     );
+
+    // All three contracts are read by one scan, which resolves whole or not at
+    // all. Ingesting whichever ranges happened to succeed would be a subset the
+    // UI cannot tell from the whole marketplace.
+    const targets = SCANNED.map((name) => ({
+        contract: new ethers.Contract(
+            config.contractAddresses.v1[name],
+            v1[name],
+            readProvider
+        ),
+        fromBlock: config.firstBlocks.v1[name],
+    }));
+    const scans = await scanContracts(targets, headBlock);
 
     let next = indexState ?? emptyState();
     // The tail eventScan just re-read is the only part of the chain that can
@@ -125,9 +128,13 @@ async function refresh(readProvider) {
             )
         );
     }
-    for (const { address, fromBlock, logs } of scans) {
-        next = ingest(next, logs, { address, fromBlock, toBlock: headBlock });
-    }
+    targets.forEach(({ contract, fromBlock }, i) => {
+        next = ingest(next, scans[i], {
+            address: contract.address,
+            fromBlock,
+            toBlock: headBlock,
+        });
+    });
 
     // Creator is `authorOf`, a contract read: neither NFT ABI declares an event
     // that carries one, so no fold can produce it.
@@ -161,9 +168,15 @@ async function refresh(readProvider) {
  * `TokenPurchased` carries no legs and the deployed marketplace emits no
  * fee-change event, while `decreasePlatformFeePercentage` can move the rate at
  * any time. Multiplying volume by today's rate would therefore misreport every
- * sale executed under a different one — an estimate dressed as history. This
- * RPC serves archive state, so the rate and the royalty are read AT THE SALE'S
- * BLOCK instead, and fed to the same `settlementBreakdown` the buy flow uses.
+ * sale executed under a different one — an estimate dressed as history. So
+ * the rate and the royalty are read AT THE SALE'S BLOCK instead, and fed to the
+ * same `settlementBreakdown` the buy flow uses.
+ *
+ * The public RPC keeps state up to block 14,700,096 and for about the last 15
+ * blocks; blocks sampled between answered `missing trie node` (2026-12-26). A
+ * sale outside that window shows no fee split for now.
+ * https://github.com/VinuChain/VinuNFT-Frontend/issues/55 will take the split
+ * from the sale's receipt, which the RPC answers at any block.
  *
  * The reads are sequential by necessity: `royaltyInfo` is quoted on the
  * remainder AFTER the platform fee (Marketplace.sol:166), so the fee has to be

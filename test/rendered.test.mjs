@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    BLOCK,
     hasBuild,
     useBrowser,
     browser,
@@ -16,6 +17,8 @@ import {
     chainAnswers,
     connectWallet,
     installMockWallet,
+    waitForWalletCalls,
+    pickInjectedWallet,
     nftPageAnswers,
 } from "./helpers/browserHarness.mjs";
 
@@ -454,7 +457,8 @@ test(
 async function openWithRoutes(path, register) {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await routeOffline(page, origin);
+    // A low head, so each scan is one range: these tests check wording only.
+    await routeOffline(page, origin, { rpc: { eth_blockNumber: BLOCK } });
     await register(page);
     await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
     await waitForHydration(page).catch(() => {});
@@ -2255,32 +2259,43 @@ for (const { how, menu, ...options } of [
                 // It starts at the last link, so it does not reach that again.
                 assert.deepEqual(up.inPage.reverse(), down.inPage.slice(0, -1));
 
+                if (options.network && options.height >= 540) {
+                    // From far down the page, the alert's button does not
+                    // move it.
+                    const button = page.locator(
+                        ".vinunft-header__network-alert button"
+                    );
+                    const far = await page.evaluate(() => {
+                        scrollTo(0, 400);
+                        return scrollY;
+                    });
+                    assert.ok(far > 200, `only ${far}px down`);
+                    await button.focus();
+                    assert.equal(await coveredBy(button), null);
+                    await button.click({ trial: true });
+                    assert.equal(await page.evaluate(() => scrollY), far);
+                }
                 if (options.long) {
-                    // Another error starts closed.
-                    await mint.evaluate((node) => node.click());
-                    await waitUntil(
-                        async () =>
-                            (await toggle.count()) === 1 &&
-                            (await toggle.getAttribute("aria-expanded")) ===
-                                "false",
-                        { label: "a new error that is closed" }
+                    // Another error takes the place of this one, closed.
+                    await page.evaluate(() => {
+                        window.ethereum.request = async () => {
+                            throw new Error("Declined");
+                        };
+                    });
+                    await page
+                        .locator("button", { hasText: "Change Wallet" })
+                        .first()
+                        .evaluate((node) => node.click());
+                    await pickInjectedWallet(page);
+                    await waitForTextMatch(
+                        error.locator(".standard-error-body"),
+                        /^You rejected/
+                    );
+                    assert.equal(
+                        await page.locator(`${ERROR_BANNER}.is-open`).count(),
+                        0
                     );
                 }
-                if (!options.network || options.height < 540) return;
-
-                // From far down the page, the alert's button does not move it.
-                const button = page.locator(
-                    ".vinunft-header__network-alert button"
-                );
-                const far = await page.evaluate(() => {
-                    scrollTo(0, 400);
-                    return scrollY;
-                });
-                assert.ok(far > 200, `only ${far}px down`);
-                await button.focus();
-                assert.equal(await coveredBy(button), null);
-                await button.click({ trial: true });
-                assert.equal(await page.evaluate(() => scrollY), far);
             } finally {
                 await context.close();
             }
@@ -2347,6 +2362,12 @@ for (const { how, menu, ...options } of [
                     });
                 }
                 assert.ok(sent > 1, "the button was never in view");
+                assert.equal(
+                    await page
+                        .locator(".vinunft-header__menu.is-active")
+                        .count(),
+                    menu ? 1 : 0
+                );
             } finally {
                 await context.close();
             }
