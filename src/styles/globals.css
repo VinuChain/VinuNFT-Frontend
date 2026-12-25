@@ -1263,9 +1263,11 @@ div:has(> .message.is-danger)::after {
     transition: none;
 }
 
-/* The same room for a control reached by keyboard. */
+/* The same room for a control reached by keyboard, and 3rem more: Firefox does
+ * not scroll to one that is partly in view, so its height has to fit as well.
+ * The tallest link in the footer is 50px. */
 html:has(.standard-error-body) {
-    scroll-padding-bottom: calc(var(--page-error-height) + 1.5rem);
+    scroll-padding-bottom: calc(var(--page-error-height) + 4.5rem);
 }
 
 /* Transaction toasts use the bottom right corner, 21rem of it with their gap.
