@@ -5,7 +5,16 @@ import {
     startStaticServer,
     routeOffline,
     waitForHydration,
+    waitForTextMatch,
     waitUntil,
+    CONDITION_TIMEOUT,
+    TEST_ACCOUNT,
+    answerCall,
+    appConfig,
+    chainAnswers,
+    connectWallet,
+    installMockWallet,
+    nftPageAnswers,
 } from "./helpers/browserHarness.mjs";
 
 const ROUTES = [
@@ -583,3 +592,955 @@ for (const [path, label] of [
         }
     );
 }
+
+// --- the server HTML paints, and nothing it paints moves ---------------------
+
+for (const path of ["/", "/marketplace/"]) {
+    test(
+        `the built ${path} HTML is visible before any script runs`,
+        { skip: !hasBuild },
+        async () => {
+            const html = await (await fetch(`${origin}${path}`)).text();
+            // Markup only: the inlined stylesheet is Bulma's, whose tooltips
+            // and menus carry `visibility:hidden` rules of their own.
+            const markup = html.replace(/<style[^>]*>[\s\S]*?<\/style>/g, "");
+            assert.ok(
+                markup.includes("<h1"),
+                "the page content is prerendered"
+            );
+            assert.doesNotMatch(markup, /visibility:\s*hidden/i);
+
+            const context = await browser.newContext({
+                javaScriptEnabled: false,
+            });
+            try {
+                const page = await context.newPage();
+                await routeOffline(page, origin);
+                await page.goto(`${origin}${path}`);
+                assert.equal(
+                    await page.locator("h1").first().isVisible(),
+                    true
+                );
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "buttons look busy until they work, and then the first click counts",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext({
+            viewport: { width: 1280, height: 800 },
+        });
+        let release;
+        const held = new Promise((resolve) => (release = resolve));
+        try {
+            const page = await context.newPage();
+            await installMockWallet(page);
+            await routeOffline(page, origin);
+            await page.route(`${origin}/**/*.js`, async (route) => {
+                await held;
+                await route.continue();
+            });
+            await page.goto(`${origin}/`, { waitUntil: "commit" });
+
+            const connect = page
+                .locator("button", { hasText: /connect wallet/i })
+                .first();
+            const link = page.locator('.vinunft-header__nav a[href^="/mint"]');
+            const look = (locator) =>
+                locator.evaluate((node) => {
+                    const { cursor, opacity } = getComputedStyle(node);
+                    const { x, y, width, height } =
+                        node.getBoundingClientRect();
+                    return {
+                        cursor,
+                        opacity: Number(opacity),
+                        box: [x, y, width, height],
+                    };
+                });
+
+            await connect.waitFor({ timeout: CONDITION_TIMEOUT });
+            assert.equal(
+                await connect.evaluate(
+                    (node) => getComputedStyle(node).animationDelay
+                ),
+                "0.3s",
+                "a fast load must not flash the busy look"
+            );
+            await waitUntil(async () => (await look(connect)).opacity === 0.5, {
+                label: "the busy look",
+            });
+            const busy = await look(connect);
+            assert.equal(busy.cursor, "progress");
+            // A link needs no script, so it must not claim to be waiting.
+            assert.equal((await look(link)).opacity, 1);
+
+            release();
+            await waitForHydration(page);
+            const ready = await look(connect);
+            assert.equal(ready.opacity, 1);
+            assert.notEqual(ready.cursor, "progress");
+            assert.deepEqual(ready.box, busy.box, "the busy look moved it");
+
+            await connect.click();
+            await page
+                .locator("text=Connect to your MetaMask Wallet")
+                .first()
+                .waitFor({ timeout: CONDITION_TIMEOUT });
+        } finally {
+            release();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "form controls and tabs look busy until they work, and a hidden one stays hidden",
+    { skip: !hasBuild },
+    async () => {
+        // Without JavaScript the page is never hydrated, so the look stays.
+        const context = await browser.newContext({ javaScriptEnabled: false });
+        try {
+            for (const [path, selectors] of [
+                ["/mint/", ["label.file-label", "input.input", "select"]],
+                ["/marketplace/", ["input.input", "select", "[type=checkbox]"]],
+                ["/nft/", ["[role=tab]"]],
+                // A link, but one with nowhere to go yet.
+                ["/address/", ["main a.button"]],
+            ]) {
+                const page = await context.newPage();
+                await routeOffline(page, origin);
+                await page.goto(`${origin}${path}`);
+                const opacity = (selector) =>
+                    page
+                        .locator(selector)
+                        .first()
+                        .evaluate((node) =>
+                            Number(getComputedStyle(node).opacity)
+                        );
+                for (const selector of selectors) {
+                    await waitUntil(
+                        async () => (await opacity(selector)) === 0.5,
+                        { label: `the busy look on ${path} ${selector}` }
+                    );
+                }
+                if (path === "/mint/") {
+                    assert.equal(await opacity(".file-input"), 0);
+                }
+                await page.close();
+            }
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "the footer starts below the first screen, so arriving data moves nothing visible",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext({
+            viewport: PHONE,
+            javaScriptEnabled: false,
+        });
+        try {
+            const page = await context.newPage();
+            await routeOffline(page, origin);
+            await page.goto(`${origin}/`);
+            const { y } = await page.locator("footer").boundingBox();
+            assert.ok(y >= PHONE.height, `the footer starts at ${y}`);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a page that needs its URL claims nothing about it until it can",
+    { skip: !hasBuild },
+    async () => {
+        const profile = `/address/?address=${TEST_ACCOUNT}`;
+        const served = await browser.newContext({ javaScriptEnabled: false });
+        const live = await browser.newContext();
+        const open = async (context, path) => {
+            const page = await context.newPage();
+            await routeOffline(page, origin);
+            await page.goto(`${origin}${path}`);
+            return page;
+        };
+        try {
+            // The server HTML: neither an error nor somebody's choice.
+            const address = await open(served, profile);
+            assert.equal(await address.locator(".is-danger").count(), 0);
+            assert.equal(
+                await address.locator("h1").innerText(),
+                "Address Profile"
+            );
+            const bridge = await open(served, "/bridge/?direction=out");
+            assert.equal(
+                await bridge.locator(".bridge-direction .is-active").count(),
+                0
+            );
+
+            const fields = (page) =>
+                page
+                    .locator(".media-kit-card__actions input")
+                    .evaluateAll((nodes) =>
+                        nodes.map((node) => ({
+                            value: node.value,
+                            height: node.getBoundingClientRect().height,
+                        }))
+                    );
+            const servedFields = await fields(await open(served, "/media/"));
+            assert.ok(servedFields.length > 0, "the media kit has URL fields");
+            assert.ok(servedFields.every(({ value }) => value === ""));
+            const media = await open(live, "/media/");
+            await waitUntil(
+                async () =>
+                    (
+                        await fields(media)
+                    ).every(({ value }) => value.startsWith(`${origin}/`)),
+                { label: "every media URL to be a whole one" }
+            );
+            assert.deepEqual(
+                (await fields(media)).map(({ height }) => height),
+                servedFields.map(({ height }) => height),
+                "a field changed height when its URL arrived"
+            );
+
+            // Hydrated: the query's own answer, right or wrong.
+            for (const [path, selector, text] of [
+                [profile, ".address-profile__address", /^0x12BD/i],
+                [
+                    "/address/?address=0x123",
+                    ".notification.is-danger",
+                    /Invalid address/,
+                ],
+                ["/address/", ".notification.is-danger", /Invalid address/],
+                [
+                    "/bridge/?direction=out",
+                    ".bridge-direction .is-active",
+                    /^Out of VinuChain$/,
+                ],
+                [
+                    "/bridge/",
+                    ".bridge-direction .is-active",
+                    /^Into VinuChain$/,
+                ],
+            ]) {
+                const page = await open(live, path);
+                await waitForHydration(page);
+                await waitForTextMatch(page.locator(selector), text);
+                await page.close();
+            }
+        } finally {
+            await served.close();
+            await live.close();
+        }
+    }
+);
+
+test(
+    "a profile never says it is empty before it has been read",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext();
+        let release;
+        const held = new Promise((resolve) => (release = resolve));
+        try {
+            const page = await context.newPage();
+            // Every node ever added, so a state replaced within one frame is
+            // seen as well.
+            await page.addInitScript(() => {
+                window.__claims = 0;
+                new MutationObserver((records) => {
+                    for (const { addedNodes } of records) {
+                        for (const { textContent } of addedNodes) {
+                            if (textContent.includes("None in the index.")) {
+                                window.__claims++;
+                            }
+                        }
+                    }
+                }).observe(document, { childList: true, subtree: true });
+            });
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: EARLY_BLOCK,
+                    eth_getLogs: async () => {
+                        await held;
+                        return [];
+                    },
+                },
+            });
+            await page.goto(`${origin}/address/?address=${TEST_ACCOUNT}`);
+            await waitForTextMatch(
+                page.locator(".address-profile__address"),
+                /^0x12BD/i
+            );
+            // Long enough for the profile's own effects to have run.
+            await page.waitForTimeout(500);
+            const claims = () => page.evaluate(() => window.__claims);
+            assert.equal(await claims(), 0);
+            // Anti-vacuity: once read, an empty profile does say so.
+            release();
+            await waitUntil(async () => (await claims()) > 0, {
+                label: "the empty profile",
+            });
+        } finally {
+            release();
+            await context.close();
+        }
+    }
+);
+
+const onChain = (metadata) =>
+    `data:application/json;base64,${Buffer.from(
+        JSON.stringify(metadata)
+    ).toString("base64")}`;
+
+/** A block just above the contracts' creation, so event scans are one range. */
+const EARLY_BLOCK = "0x222e00";
+
+for (const [label, viewport] of [
+    ["a phone", PHONE],
+    ["a desktop", { width: 1280, height: 800 }],
+]) {
+    test(
+        `an NFT card is the same height loading, failed and loaded on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const text = (name, description) =>
+                onChain({ name, description, text_uri: "data:text/plain,hi" });
+            const uris = {
+                text: {
+                    5: text("Loaded", "One line."),
+                    4: text("Long name ".repeat(12), "Long words ".repeat(60)),
+                    3: text("Bare", ""),
+                    2: "ftp://refused.example/metadata.json",
+                    1: null, // held: this card never leaves its skeletons
+                },
+                image: {
+                    // Media refused, metadata fine.
+                    2: onChain({
+                        name: "Pic",
+                        image: "ftp://refused.example/a",
+                    }),
+                    // Creator unreadable: "0x" below.
+                    1: onChain({ name: "Unchecked", image: "ipfs://QmUnread" }),
+                },
+            };
+            const entries = Object.entries(uris).flatMap(([nft, byId]) => [
+                {
+                    to: nft,
+                    fn: "lastTokenId",
+                    returns: [Object.keys(byId).length],
+                },
+                ...Object.entries(byId).flatMap(([id, uri]) => [
+                    { to: nft, fn: "uri", args: [id], returns: [uri ?? ""] },
+                    {
+                        to: nft,
+                        fn: "authorOf",
+                        args: [id],
+                        returns: [TEST_ACCOUNT],
+                    },
+                ]),
+            ]);
+            const answers = chainAnswers(entries);
+            const keyOf = (fn, nft) =>
+                Object.keys(
+                    chainAnswers([
+                        fn === "uri"
+                            ? { to: nft, fn, args: [1], returns: [""] }
+                            : {
+                                  to: nft,
+                                  fn,
+                                  args: [1],
+                                  returns: [TEST_ACCOUNT],
+                              },
+                    ])
+                )[0];
+            const heldUri = keyOf("uri", "text");
+            answers[keyOf("authorOf", "image")] = "0x";
+
+            let release;
+            const held = new Promise((resolve) => (release = resolve));
+            const context = await browser.newContext({ viewport });
+            try {
+                const page = await context.newPage();
+                await routeOffline(page, origin, {
+                    rpc: {
+                        eth_call: async (body) => {
+                            const { to, data } = body.params[0];
+                            if (`${to}:${data}`.toLowerCase() === heldUri) {
+                                await held;
+                            }
+                            return answerCall(answers, body);
+                        },
+                    },
+                });
+                await page.goto(`${origin}/`, {
+                    waitUntil: "domcontentloaded",
+                });
+                const cards = page.locator(".card[role=link]");
+                await waitUntil(
+                    async () => {
+                        const texts = await cards.allInnerTexts();
+                        const has = (re) => texts.some((t) => re.test(t));
+                        return (
+                            texts.length === 7 &&
+                            has(/One line\./) &&
+                            has(/Long words/) &&
+                            has(/Bare/) &&
+                            has(/Metadata unavailable/) &&
+                            has(/Media unavailable/) &&
+                            has(/Creator unavailable/)
+                        );
+                    },
+                    { label: "every card but the held one to settle" }
+                );
+                const states = await cards.evaluateAll((nodes) =>
+                    nodes.map((node) => ({
+                        card: node.getAttribute("aria-label").slice(0, 40),
+                        skeletons: node.querySelectorAll(
+                            ".react-loading-skeleton"
+                        ).length,
+                        height: node.getBoundingClientRect().height,
+                    }))
+                );
+                // Anti-vacuity: one of them really is still loading.
+                assert.ok(
+                    states.some((s) => s.skeletons > 10),
+                    JSON.stringify(states)
+                );
+                assert.equal(
+                    new Set(states.map((s) => Math.round(s.height))).size,
+                    1,
+                    `cards differ in height: ${JSON.stringify(states)}`
+                );
+            } finally {
+                release();
+                await context.close();
+            }
+        }
+    );
+}
+
+// --- the item page's hero image ----------------------------------------------
+
+const [FIRST_GATEWAY, SECOND_GATEWAY] = appConfig.ipfsGateways;
+const HERO_CID = "QmHeroImage";
+const HERO = "img.imageNft";
+/** 1x1, so nothing but the reserved box can give the image its size. */
+const PIXEL = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    "base64"
+);
+const CORS = { "access-control-allow-origin": "*" };
+const servePixel = (route) =>
+    route.fulfill({
+        status: 200,
+        contentType: "image/png",
+        headers: CORS,
+        body: PIXEL,
+    });
+
+/**
+ * Open image token 1 with `image` as its on-chain metadata's image.
+ * `gateways` maps a gateway to a route handler; the rest stay offline.
+ */
+async function openHero({
+    held,
+    image,
+    gateways = {},
+    viewport = PHONE,
+    clock,
+    wallet,
+    started,
+}) {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    const requests = [];
+    page.on("request", (request) => requests.push(request.url()));
+    const cancelled = [];
+    page.on("requestfailed", (request) => cancelled.push(request.url()));
+    if (clock) await page.clock.install();
+    if (started) {
+        // A mocked answer arrives all at once, so this stands in for the size
+        // a browser reports while the rest is still downloading.
+        await page.addInitScript((url) => {
+            const real = Object.getOwnPropertyDescriptor(
+                HTMLImageElement.prototype,
+                "naturalWidth"
+            );
+            Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+                get() {
+                    return this.src === url ? 640 : real.get.call(this);
+                },
+            });
+        }, started);
+    }
+    const answers = nftPageAnswers({
+        nftType: "image",
+        id: 1,
+        uri: onChain({ name: "Hero", description: "d", image }),
+    });
+    if (wallet) {
+        await installMockWallet(page, {
+            chain: { answers, blockNumber: EARLY_BLOCK },
+        });
+    }
+    await routeOffline(page, origin, {
+        rpc: {
+            eth_blockNumber: EARLY_BLOCK,
+            eth_call: async (body) => {
+                await held;
+                return answerCall(answers, body);
+            },
+        },
+    });
+    for (const [gateway, handler] of Object.entries(gateways)) {
+        await page.route(`${gateway}/**`, handler);
+    }
+    await page.goto(`${origin}/nft/?type=image&id=1`, {
+        waitUntil: "domcontentloaded",
+    });
+    return {
+        page,
+        context,
+        requests,
+        cancelled,
+        src: () =>
+            page
+                .locator(HERO)
+                .getAttribute("src", { timeout: CONDITION_TIMEOUT }),
+        loaded: () =>
+            waitUntil(
+                () =>
+                    page.evaluate((selector) => {
+                        const img = document.querySelector(selector);
+                        return Boolean(img?.complete && img.naturalWidth);
+                    }, HERO),
+                { label: "the hero image to load" }
+            ),
+    };
+}
+
+test(
+    "the item image is a direct, prioritised <img> on the first gateway",
+    { skip: !hasBuild },
+    async () => {
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: { [FIRST_GATEWAY]: servePixel },
+        });
+        try {
+            await hero.loaded();
+            const img = hero.page.locator(HERO);
+            assert.equal(await hero.src(), `${FIRST_GATEWAY}/${HERO_CID}`);
+            assert.equal(await img.getAttribute("fetchpriority"), "high");
+            assert.notEqual(await img.getAttribute("loading"), "lazy");
+            // No cookies to or from the gateway.
+            assert.equal(await img.getAttribute("crossorigin"), "anonymous");
+            assert.equal(
+                await hero.page.locator('img[src^="blob:"]').count(),
+                0
+            );
+            // One request for the file, by the <img>: nothing fetches it twice.
+            assert.deepEqual(
+                hero.requests.filter((url) => url.includes(HERO_CID)),
+                [`${FIRST_GATEWAY}/${HERO_CID}`]
+            );
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+for (const [label, answer] of [
+    ["refuses the connection", (route) => route.abort()],
+    [
+        // Playwright adds the header when a mock leaves it out, so a missing one
+        // is tested as one that names another site: the browser refuses both.
+        "sends no CORS header this site can use",
+        (route) =>
+            route.fulfill({
+                status: 200,
+                contentType: "image/png",
+                headers: {
+                    "access-control-allow-origin": "https://other.example",
+                },
+                body: PIXEL,
+            }),
+    ],
+    [
+        "answers 200 with an HTML page",
+        (route) =>
+            route.fulfill({
+                status: 200,
+                contentType: "text/html",
+                headers: CORS,
+                body: "<html>Rate limited</html>",
+            }),
+    ],
+]) {
+    test(
+        `the item image moves to the next gateway when the first ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const hero = await openHero({
+                image: `ipfs://${HERO_CID}`,
+                gateways: {
+                    [FIRST_GATEWAY]: answer,
+                    [SECOND_GATEWAY]: servePixel,
+                },
+            });
+            try {
+                await hero.loaded();
+                assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+                assert.deepEqual(
+                    hero.requests.filter((url) => url.includes(HERO_CID)),
+                    [FIRST_GATEWAY, SECOND_GATEWAY].map(
+                        (g) => `${g}/${HERO_CID}`
+                    )
+                );
+            } finally {
+                await hero.context.close();
+            }
+        }
+    );
+}
+
+test(
+    "the item image moves to the next gateway when the first stays silent",
+    { skip: !hasBuild },
+    async () => {
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: {
+                [FIRST_GATEWAY]: () => {}, // accepted, never answered
+                [SECOND_GATEWAY]: servePixel,
+            },
+            clock: true,
+        });
+        try {
+            assert.equal(await hero.src(), `${FIRST_GATEWAY}/${HERO_CID}`);
+            await hero.page.clock.fastForward(
+                appConfig.mediaFallbackAfterMs / 2
+            );
+            assert.equal(
+                await hero.src(),
+                `${FIRST_GATEWAY}/${HERO_CID}`,
+                "a slow gateway keeps its time to answer"
+            );
+            await hero.page.clock.fastForward(appConfig.mediaFallbackAfterMs);
+            await hero.loaded();
+            assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+            // Given up on means stopped, not left downloading out of sight.
+            await waitUntil(
+                () => hero.cancelled.includes(`${FIRST_GATEWAY}/${HERO_CID}`),
+                { label: "the first download to be cancelled" }
+            );
+            // A loaded image is never timed out again.
+            await hero.page.clock.fastForward(
+                appConfig.mediaFetchTimeoutMs * 2
+            );
+            assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+test(
+    "an item image that has started to arrive keeps its gateway for the whole limit",
+    { skip: !hasBuild },
+    async () => {
+        const first = `${FIRST_GATEWAY}/${HERO_CID}`;
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: {
+                [FIRST_GATEWAY]: () => {},
+                [SECOND_GATEWAY]: servePixel,
+            },
+            clock: true,
+            started: first,
+        });
+        try {
+            assert.equal(await hero.src(), first);
+            const past = appConfig.mediaFallbackAfterMs + 1000;
+            await hero.page.clock.fastForward(past);
+            // Long enough for a switch to have been painted.
+            await hero.page.waitForTimeout(500);
+            assert.equal(await hero.src(), first);
+            await hero.page.clock.fastForward(
+                appConfig.mediaFetchTimeoutMs - past
+            );
+            await hero.loaded();
+            assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+test(
+    "leaving the item cancels an image that is still downloading",
+    { skip: !hasBuild },
+    async () => {
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: { [FIRST_GATEWAY]: () => {} },
+        });
+        try {
+            await hero.src();
+            await waitForHydration(hero.page);
+            // A client-side navigation: the document, and with it anything
+            // still loading, survives. window.__same proves that it did.
+            await hero.page.evaluate(() => {
+                window.__same = true;
+                window.___navigate("/media/");
+            });
+            await hero.page.locator(HERO).waitFor({
+                state: "detached",
+                timeout: CONDITION_TIMEOUT,
+            });
+            await waitUntil(
+                () => hero.cancelled.includes(`${FIRST_GATEWAY}/${HERO_CID}`),
+                { label: "the download to be cancelled" }
+            );
+            assert.equal(await hero.page.evaluate(() => window.__same), true);
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+test(
+    "the item image still falls back when it is loaded again after connecting a wallet",
+    { skip: !hasBuild },
+    async () => {
+        const first = `${FIRST_GATEWAY}/${HERO_CID}`;
+        const second = `${SECOND_GATEWAY}/${HERO_CID}`;
+        const asked = (hero, url) =>
+            hero.requests.filter((request) => request === url).length;
+        let served = 0;
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: {
+                // Works once, then accepts and never answers.
+                [FIRST_GATEWAY]: (route) =>
+                    served++ ? undefined : servePixel(route),
+                [SECOND_GATEWAY]: servePixel,
+            },
+            viewport: { width: 1280, height: 800 },
+            clock: true,
+            wallet: true,
+        });
+        try {
+            await hero.loaded();
+            assert.equal(await hero.src(), first);
+            // Chromium would show the copy it still holds in memory. This drops
+            // it, so the image really is requested again.
+            const cdp = await hero.context.newCDPSession(hero.page);
+            await cdp.send("Network.enable");
+            await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+            await connectWallet(hero.page);
+            await waitUntil(() => asked(hero, first) === 2, {
+                label: "the image to be loaded again through the wallet",
+            });
+            await hero.page.clock.fastForward(appConfig.mediaFetchTimeoutMs);
+            await waitUntil(async () => (await hero.src()) === second, {
+                label: "the next gateway",
+            });
+            await hero.loaded();
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+for (const [label, viewport] of [
+    ["a phone", PHONE],
+    ["a desktop", { width: 1280, height: 800 }],
+]) {
+    // On-chain metadata only: an external URI is long enough to wrap, which adds
+    // a line once it is known (https://github.com/VinuChain/VinuNFT-Frontend/issues/118).
+    test(
+        `the provenance list of an on-chain token keeps its height on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const place = (page) =>
+                page.locator(".nft-provenance").evaluate((list) => {
+                    const top = list.getBoundingClientRect().top;
+                    const below =
+                        list.nextElementSibling.getBoundingClientRect().top;
+                    return {
+                        labels: [...list.querySelectorAll("dt")].map((dt) =>
+                            dt.textContent.trim()
+                        ),
+                        skeletons: list.querySelectorAll(
+                            ".react-loading-skeleton"
+                        ).length,
+                        below: Math.round(below + window.scrollY),
+                        height: Math.round(below - top),
+                    };
+                });
+            const staticContext = await browser.newContext({
+                viewport,
+                javaScriptEnabled: false,
+            });
+            let release;
+            const held = new Promise((resolve) => (release = resolve));
+            const item = await openHero({
+                image: `ipfs://${HERO_CID}`,
+                gateways: { [FIRST_GATEWAY]: servePixel },
+                viewport,
+                held,
+            });
+            try {
+                const page = await staticContext.newPage();
+                await routeOffline(page, origin);
+                await page.goto(`${origin}/nft/`);
+                const served = await place(page);
+                assert.equal(served.skeletons, 4, JSON.stringify(served));
+
+                await waitForHydration(item.page);
+                await waitForTextMatch(
+                    item.page.locator(".nft-provenance dd").nth(1),
+                    /^1$/
+                );
+                const loading = await place(item.page);
+                assert.equal(loading.skeletons, 2, JSON.stringify(loading));
+                assert.equal(loading.below, served.below, "hydration moved it");
+
+                release();
+                await waitUntil(
+                    async () => (await place(item.page)).skeletons === 0,
+                    { label: "the provenance list to fill in" }
+                );
+                // From the list's own top: lines above it settle later too.
+                const loaded = await place(item.page);
+                assert.equal(
+                    loaded.height,
+                    served.height,
+                    "the values moved it"
+                );
+                assert.deepEqual(loading.labels, served.labels);
+                assert.deepEqual(loaded.labels, served.labels);
+            } finally {
+                release();
+                await item.context.close();
+                await staticContext.close();
+            }
+        }
+    );
+}
+
+for (const [label, viewport] of [
+    ["a phone", PHONE],
+    ["a desktop", { width: 1280, height: 800 }],
+]) {
+    test(
+        `the item image's box is reserved from the server HTML on, on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const media = ".column.is-two-thirds";
+            const boxOf = (page, selector) =>
+                page
+                    .locator(selector)
+                    .first()
+                    .evaluate((node) => {
+                        const { top, width, height } =
+                            node.getBoundingClientRect();
+                        const below = document
+                            .querySelector(".nft-content-disclosure")
+                            .getBoundingClientRect().top;
+                        return {
+                            top: Math.round(top + window.scrollY),
+                            width: Math.round(width),
+                            height: Math.round(height),
+                            // Where everything under the media starts.
+                            below: Math.round(below + window.scrollY),
+                        };
+                    });
+
+            const staticContext = await browser.newContext({
+                viewport,
+                javaScriptEnabled: false,
+            });
+            let release;
+            const held = new Promise((resolve) => (release = resolve));
+            const hero = await openHero({
+                image: `ipfs://${HERO_CID}`,
+                viewport,
+                gateways: {
+                    [FIRST_GATEWAY]: async (route) => {
+                        await held;
+                        await servePixel(route);
+                    },
+                },
+            });
+            const failed = await openHero({
+                image: "https://evil.example/track.png",
+                viewport,
+            });
+            try {
+                const page = await staticContext.newPage();
+                await routeOffline(page, origin);
+                await page.goto(`${origin}/nft/`);
+                const served = await boxOf(page, `${media} .box`);
+
+                await hero.src();
+                const loading = await boxOf(hero.page, HERO);
+                release();
+                await hero.loaded();
+                const loaded = await boxOf(hero.page, HERO);
+
+                assert.ok(served.height > 200, JSON.stringify(served));
+                assert.ok(served.width > 200, JSON.stringify(served));
+                assert.deepEqual(loading, served, "hydration moved the page");
+                assert.deepEqual(loaded, served, "the image moved the page");
+
+                await failed.page
+                    .locator(".nft-media-unavailable")
+                    .waitFor({ timeout: CONDITION_TIMEOUT });
+                assert.deepEqual(
+                    await boxOf(failed.page, ".nft-media-unavailable"),
+                    served,
+                    "a failure moved the page"
+                );
+            } finally {
+                await failed.context.close();
+                release();
+                await hero.context.close();
+                await staticContext.close();
+            }
+        }
+    );
+}
+
+test(
+    "an item image outside the allowlist renders no <img> and sends no request",
+    { skip: !hasBuild },
+    async () => {
+        const hero = await openHero({
+            image: "https://evil.example/track.png",
+        });
+        try {
+            await hero.page
+                .locator(".nft-media-unavailable")
+                .waitFor({ timeout: CONDITION_TIMEOUT });
+            assert.equal(await hero.page.locator(HERO).count(), 0);
+            assert.deepEqual(
+                hero.requests.filter((url) => url.includes("evil.example")),
+                []
+            );
+        } finally {
+            await hero.context.close();
+        }
+    }
+);

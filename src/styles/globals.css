@@ -95,6 +95,29 @@ button {
     text-align: center;
 }
 
+/*
+ * Controls that only work once React has hydrated look busy until then
+ * (Wrapper.js sets data-hydrated). Delayed, so a fast load never flashes it;
+ * opacity and cursor only, so nothing moves. Links work from the HTML alone
+ * and are left as they are, except one that has no address to go to yet.
+ */
+@keyframes vinunft-not-ready {
+    to {
+        cursor: progress;
+        opacity: 0.5;
+    }
+}
+
+/* Not .file-input: Bulma keeps it invisible under its label. */
+html:not([data-hydrated]) button,
+html:not([data-hydrated]) a.button:not([href]),
+html:not([data-hydrated]) [role="tab"],
+html:not([data-hydrated]) input:not(.file-input),
+html:not([data-hydrated]) select,
+html:not([data-hydrated]) label.file-label {
+    animation: vinunft-not-ready 150ms 300ms forwards;
+}
+
 .navbar {
     margin: 0.15em;
 }
@@ -406,8 +429,74 @@ button {
     width: 1.9rem;
 }
 
+/*
+ * An NFT card is one height from its first skeleton to its last read, so a
+ * card that fills in or fails moves nothing below it. The preview above these
+ * has a fixed height of its own (NFTCard.js). Line-based minimums rather than
+ * fixed heights: a reader who raises the line height gets a taller card, not
+ * clipped text. The `.card` prefix outranks Bulma's own line heights, which
+ * land after this file in the bundled CSS.
+ */
+.card .nft-card__title,
+.card .nft-card__author,
+.card .nft-card__description {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+.card .nft-card__title {
+    -webkit-line-clamp: 2;
+    line-height: 1.25;
+    min-height: 2.5em;
+}
+
+.card .nft-card__author {
+    -webkit-line-clamp: 1;
+    line-height: 1.5;
+    min-height: 1.5em;
+}
+
+.card .nft-card__description {
+    -webkit-line-clamp: 3;
+    line-height: 1.5;
+    min-height: 4.5em;
+}
+
+/* The format is known only with the metadata. Bulma's .tag is 2em of 0.75rem;
+ * flex, because on a text line its baseline makes the row a pixel taller. */
+.card .nft-card__type {
+    align-items: center;
+    display: flex;
+    justify-content: flex-end;
+    min-height: 1.5rem;
+}
+
+/*
+ * The item page's media box: one square of the media column, capped so a
+ * whole image fits on screen. The server HTML cannot know which kind of token
+ * the query names, so the box it paints and the hero image that replaces it
+ * reserve the same height, and the same margin below it. Never under 20.5rem:
+ * that box's twelve skeleton lines and padding, which would otherwise outgrow
+ * it on a narrow phone.
+ */
+:root {
+    --nft-media-height: max(20.5rem, min(100vw - 3.5rem, 80vh));
+}
+
 .imageNft {
+    display: block;
+    height: var(--nft-media-height);
+    margin-bottom: 1.5rem;
+    object-fit: contain;
     width: 100%;
+}
+
+/* The box around text media, its skeleton and a media failure: only the item
+   page has this column. Longer text still grows it. */
+.column.is-two-thirds > div > .box {
+    min-height: var(--nft-media-height);
 }
 
 .vinunft-page,
@@ -1076,12 +1165,20 @@ button {
     }
 }
 
+/* Bulma's columns sit side by side from here, the media column two thirds wide. */
+@media screen and (min-width: 769px) {
+    :root {
+        --nft-media-height: max(
+            20.5rem,
+            min((100vw - 2rem) * 2 / 3 - 1.5rem, 80vh)
+        );
+    }
+}
+
+/* Small art keeps its own size on a wide screen instead of being blown up. */
 @media screen and (min-width: 1000px) {
     .imageNft {
-        width: unset;
-        max-width: 100%;
-        display: block;
-        margin: auto;
+        object-fit: scale-down;
     }
 }
 
@@ -1158,5 +1255,10 @@ input[type="radio"] {
 .vinunft-address a {
     align-items: center;
     display: inline-flex;
+    min-height: 24px;
+}
+
+/* The contract, whose link is that tall: its placeholder has to be as well. */
+.nft-provenance dd:first-of-type {
     min-height: 24px;
 }

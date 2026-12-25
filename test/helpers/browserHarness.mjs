@@ -624,20 +624,25 @@ export const waitForWalletCalls = (
     );
 
 /**
- * Wait for Gatsby's client runtime, which is the floor under everything React
- * does on the page.
+ * Wait until React has hydrated the page, which is when its controls start to
+ * work. The server HTML is visible before that, so a control being on screen
+ * does not mean a click on it does anything.
  *
- * A floor, not a settle: it says the bundle has loaded and hydration is under
- * way, not that any chain read has come back. Anything that depends on data
- * needs its own condition on top.
+ * `data-hydrated` is set by an effect in src/Wrapper.js, so it says hydration
+ * has committed. A floor, not a settle: no chain read need have come back.
+ * Anything that depends on data needs its own condition on top.
  */
 export const waitForHydration = (page) =>
-    page.waitForFunction(() => typeof window.___navigate === "function", null, {
-        timeout: CONDITION_TIMEOUT,
-    });
+    page.waitForFunction(
+        () => document.documentElement.hasAttribute("data-hydrated"),
+        null,
+        { timeout: CONDITION_TIMEOUT }
+    );
 
 /** Drive the Web3Modal picker through to the injected wallet. */
 export async function connectWallet(page) {
+    // The button is in the server HTML, so it is visible before it works.
+    await waitForHydration(page);
     // Below the desktop breakpoint the header collapses and the wallet control
     // lives inside the burger menu — which only opens once React has hydrated,
     // so the burger is clicked until the control it reveals actually appears.

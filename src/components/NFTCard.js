@@ -24,12 +24,6 @@ const styles = {
         width: "52ch",
         maxWidth: "90%",
     },
-    description: {
-        display: "-webkit-box",
-        WebkitLineClamp: 3,
-        WebkitBoxOrient: "vertical",
-        overflow: "hidden",
-    },
     cardPreview: {
         height: "20ch",
         overflow: "hidden",
@@ -243,7 +237,7 @@ export default function NFTCard({ id, type }) {
             <div className="card-content">
                 <div className="media">
                     <div className="media-content">
-                        <p className="title is-4 mb-0">
+                        <p className="title is-4 mb-0 nft-card__title">
                             {contentHidden
                                 ? `${type} NFT #${id}`
                                 : tokenData?.name ||
@@ -255,7 +249,7 @@ export default function NFTCard({ id, type }) {
                                       <Skeleton />
                                   ))}
                         </p>
-                        <span className="subtitle is-6">
+                        <span className="subtitle is-6 mt-0 nft-card__author">
                             {effectiveTokenAuthor !== null ? (
                                 <span>
                                     by{" "}
@@ -273,7 +267,7 @@ export default function NFTCard({ id, type }) {
                     </div>
                 </div>
 
-                <div className="content is-italic" style={styles.description}>
+                <div className="content is-italic nft-card__description">
                     {contentHidden ? (
                         ""
                     ) : tokenData ? (
@@ -284,7 +278,7 @@ export default function NFTCard({ id, type }) {
                         <Skeleton />
                     )}
                 </div>
-                <div className="has-text-right">
+                <div className="has-text-right nft-card__type">
                     <TypeTag
                         type={type === "image" ? "image" : tokenData?.text_uri}
                         isUri={true}

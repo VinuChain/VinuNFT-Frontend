@@ -51,13 +51,18 @@ import {
     tokenAddressToId,
     tokenAllowancesState,
 } from "../../common/user";
-import { fetchTokenMetadata, getTokenContent } from "../../common/nftInfo";
+import {
+    fetchTokenMetadata,
+    getTokenContent,
+    heroImageSources,
+} from "../../common/nftInfo";
 import {
     contentDecision,
     visibleListings,
     REPORT_URL,
 } from "../../common/contentPolicy";
 import ContentNotice from "../../components/ContentNotice";
+import NFTHeroImage from "../../components/NFTHeroImage";
 import { queryFilterChunked } from "../../common/eventScan";
 
 // Fixed, non-derived copy. A media or metadata failure must never echo the
@@ -425,6 +430,17 @@ function NFTDetail({ location }) {
         if (contentHidden !== false) return;
 
         try {
+            if (macroNftType === "image") {
+                const sources = heroImageSources(newTokenData);
+                if (sources) {
+                    setTokenContent(sources);
+                    setTokenType("image");
+                } else {
+                    setMediaError(NO_MEDIA);
+                }
+                return;
+            }
+
             const tokenContent = await getTokenContent(
                 macroNftType,
                 newTokenData
@@ -862,13 +878,12 @@ function NFTDetail({ location }) {
                                         </div>
                                     ) : routeKnown &&
                                       macroNftType === "image" ? (
-                                        <img
-                                            src={tokenContent}
+                                        <NFTHeroImage
+                                            sources={tokenContent}
                                             alt={imageAltText}
-                                            style={{
-                                                objectFit: "contain",
-                                            }}
-                                            className="imageNft"
+                                            onUnavailable={() =>
+                                                setMediaError(MEDIA_UNAVAILABLE)
+                                            }
                                         />
                                     ) : (
                                         <div className="box">
@@ -996,77 +1011,78 @@ function NFTDetail({ location }) {
                                 created it. Nothing here is taken from metadata
                                 except the source label, which names its own
                                 origin. */}
-                            {routeKnown ? (
-                                <dl className="nft-provenance is-size-7">
-                                    <dt className="has-text-weight-semibold">
-                                        Contract
-                                    </dt>
-                                    <dd className="mb-2">
+                            <dl className="nft-provenance is-size-7">
+                                <dt className="has-text-weight-semibold">
+                                    Contract
+                                </dt>
+                                <dd className="mb-2">
+                                    {routeKnown ? (
                                         <Address
                                             address={nftAddress}
                                             external
                                             shorten
                                             nChar={8}
                                         />
-                                    </dd>
-                                    <dt className="has-text-weight-semibold">
-                                        Token ID
-                                    </dt>
-                                    <dd className="mb-2">{id}</dd>
-                                    <dt className="has-text-weight-semibold">
-                                        Metadata
-                                    </dt>
-                                    <dd className="mb-2">
-                                        {metadataError ? (
-                                            "Unavailable"
-                                        ) : metadataSource ? (
-                                            metadataSource.source ===
-                                            "on-chain" ? (
-                                                "On-chain (data: URI stored in the contract)"
-                                            ) : (
-                                                <>
-                                                    External:{" "}
-                                                    <code>
-                                                        {metadataSource.uri.slice(
-                                                            0,
-                                                            80
-                                                        )}
-                                                    </code>
-                                                </>
-                                            )
+                                    ) : (
+                                        <Skeleton width={160} />
+                                    )}
+                                </dd>
+                                <dt className="has-text-weight-semibold">
+                                    Token ID
+                                </dt>
+                                <dd className="mb-2">
+                                    {routeKnown ? id : <Skeleton width={160} />}
+                                </dd>
+                                <dt className="has-text-weight-semibold">
+                                    Metadata
+                                </dt>
+                                <dd className="mb-2">
+                                    {metadataError ? (
+                                        "Unavailable"
+                                    ) : metadataSource ? (
+                                        metadataSource.source === "on-chain" ? (
+                                            "On-chain (data: URI stored in the contract)"
                                         ) : (
-                                            <Skeleton width={160} />
-                                        )}
-                                    </dd>
-                                    <dt className="has-text-weight-semibold">
-                                        Minted in
-                                    </dt>
-                                    <dd className="mb-2">
-                                        {historyRows === undefined ? (
-                                            <Skeleton width={160} />
-                                        ) : mintRow ? (
-                                            <a
-                                                target="_blank"
-                                                rel="noreferrer"
-                                                style={{
-                                                    textDecoration: "underline",
-                                                }}
-                                                href={
-                                                    config.blockExplorer.url +
-                                                    "/tx/" +
-                                                    mintRow.transactionHash
-                                                }
-                                            >
-                                                block {mintRow.blockNumber}
-                                            </a>
-                                        ) : (
-                                            "No mint event found in the scanned range"
-                                        )}
-                                    </dd>
-                                </dl>
-                            ) : (
-                                <Skeleton count={4} />
-                            )}
+                                            <>
+                                                External:{" "}
+                                                <code>
+                                                    {metadataSource.uri.slice(
+                                                        0,
+                                                        80
+                                                    )}
+                                                </code>
+                                            </>
+                                        )
+                                    ) : (
+                                        <Skeleton width={160} />
+                                    )}
+                                </dd>
+                                <dt className="has-text-weight-semibold">
+                                    Minted in
+                                </dt>
+                                <dd className="mb-2">
+                                    {historyRows === undefined ? (
+                                        <Skeleton width={160} />
+                                    ) : mintRow ? (
+                                        <a
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            style={{
+                                                textDecoration: "underline",
+                                            }}
+                                            href={
+                                                config.blockExplorer.url +
+                                                "/tx/" +
+                                                mintRow.transactionHash
+                                            }
+                                        >
+                                            block {mintRow.blockNumber}
+                                        </a>
+                                    ) : (
+                                        "No mint event found in the scanned range"
+                                    )}
+                                </dd>
+                            </dl>
                             <p className="is-size-7 nft-muted">
                                 Contract, token ID, edition size, creator,
                                 royalty, listings, owners and history are read

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import { Helmet } from "react-helmet";
 import { useTransactionStatus } from "./common/transaction_status";
 import { ToastContainer, toast } from "react-toastify";
@@ -73,10 +73,13 @@ const FOOTER_LINKS = [
 ];
 
 export default function Wrapper({ children, props }) {
-    const [visibility, setVisibility] = useState("hidden");
-
+    // The server HTML is on screen before React has attached a single handler.
+    // Effects run once hydration has committed, so this is when buttons start
+    // to work; until then globals.css gives them a busy look. On <html>, which
+    // React does not render, so nothing re-renders and the mark outlives a
+    // client-side navigation.
     useEffect(() => {
-        setVisibility("visible");
+        document.documentElement.setAttribute("data-hydrated", "");
     }, []);
 
     return (
@@ -110,8 +113,10 @@ export default function Wrapper({ children, props }) {
             ) : (
                 <></>
             )}
-            <div style={{ visibility: visibility }}>
-                <div style={{ minHeight: "90vh" }}>{children}</div>
+            <div>
+                {/* A full screen, so the footer starts below it and nothing
+                    visible moves when the page's data arrives. */}
+                <div style={{ minHeight: "100vh" }}>{children}</div>
                 <TransactionNotifications />
                 <footer className="vinunft-footer">
                     <div className="vinunft-footer__inner">

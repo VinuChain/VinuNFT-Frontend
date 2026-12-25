@@ -1,4 +1,9 @@
-import { maybeFetchIpfs } from "./ipfs";
+import config from "../config";
+import {
+    isAllowedHttpsUrl,
+    maybeFetchIpfs,
+    UnsupportedMediaSource,
+} from "./ipfs";
 import schemas from "./schemas";
 
 // Derive the render MIME type from the on-chain URI — never from the remote
@@ -104,4 +109,85 @@ async function getTokenContent(nftType, tokenData) {
     }
 }
 
-export { deriveTokenType, fetchTokenMetadata, getTokenContent };
+/**
+ * The item page's hero image, as URLs an `<img>` can try in order.
+ *
+ * Builds strings and sends nothing: the browser streams, decodes and caches
+ * the image itself, where getTokenContent has to download the whole file
+ * before it has a `blob:` URL to paint. Returns null when the metadata names
+ * no image, and throws UnsupportedMediaSource before anything is rendered.
+ *
+ * What getTokenContent's bounded fetch protects against, and where each part
+ * went for a direct `<img>` (src/components/NFTHeroImage.js):
+ *
+ * (a) Source allowlist: kept, here. `ipfs://` resolves only to the configured
+ *     gateways, an https URL must already be on one of them, `data:` never
+ *     leaves the tab, and any other source throws.
+ * (b) A gateway answering with an HTML error page: replaced by the `<img>`
+ *     `error` event. HTML does not decode as an image, so the next gateway is
+ *     tried without reading a Content-Type header. Lost with the fetch: its
+ *     status check. A gateway that sends an error status with a real image as
+ *     the body has that image shown, because an `<img>` hides the status.
+ * (c) `mediaFetchTimeoutMs` and `mediaFallbackAfterMs`: kept, as timers that
+ *     cancel the download and move to the next gateway when the image has not
+ *     loaded, or has not started to arrive, in that time.
+ *     Leaving the item cancels it too. WebKit (Safari) moves on just the same
+ *     but lets the abandoned download run to its end: only window.stop() ends
+ *     it there, and that would stop the page's chain reads as well. The image
+ *     shown is still the right one; only bandwidth is wasted.
+ * (d) `maxMediaFetchBytes`: retired for the hero only. It stops
+ *     `response.blob()` from buffering an unbounded body in JS memory. An
+ *     `<img>` streams into the browser's image decoder with no JS buffer.
+ *     Anyone can put a file of any size on IPFS, so what bounds the download
+ *     is the time in (c), not the origins in (a). In Safari, where (c) cannot
+ *     cancel, that bound is lost until the visitor leaves the site.
+ */
+function heroImageSources(tokenData) {
+    const url = tokenData?.image;
+    if (!url) return null;
+
+    if (typeof url === "string") {
+        // Minters store SVGs unescaped. The scripted fetch read everything
+        // after the comma as the file, but a URL ends at "#" and drops line
+        // breaks and tabs, which would cut the image short.
+        if (url.startsWith("data:")) {
+            return [url.replace(/[#\t\n\r]/g, (c) => encodeURIComponent(c))];
+        }
+        if (url.startsWith("ipfs://")) {
+            const path = url.slice("ipfs://".length).replace(/^ipfs\//, "");
+            return config.ipfsGateways.map((gateway) => `${gateway}/${path}`);
+        }
+        // The parsed URL, so the `<img>` requests exactly what was checked.
+        if (isAllowedHttpsUrl(url)) return [new URL(url).href];
+    }
+
+    throw new UnsupportedMediaSource(url);
+}
+
+/**
+ * Decide when to stop waiting for one hero source, with the limits the scripted
+ * fetch uses: `mediaFallbackAfterMs` for a gateway that has sent nothing, and
+ * `mediaFetchTimeoutMs` for the whole download. The last source gets the whole
+ * limit either way, because nothing is left to try. Returns a function that
+ * ends the watch.
+ */
+function watchHeroDownload({ isLast, hasStarted, giveUp }) {
+    const limit = setTimeout(giveUp, config.mediaFetchTimeoutMs);
+    const silence = isLast
+        ? null
+        : setTimeout(() => {
+              if (!hasStarted()) giveUp();
+          }, config.mediaFallbackAfterMs);
+    return () => {
+        clearTimeout(limit);
+        clearTimeout(silence);
+    };
+}
+
+export {
+    deriveTokenType,
+    fetchTokenMetadata,
+    getTokenContent,
+    heroImageSources,
+    watchHeroDownload,
+};
