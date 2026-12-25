@@ -49,6 +49,12 @@ const ALL_LOGS = Object.values(fixture.logs).flat();
 const FIRST_BLOCK = 2232056;
 const RANGES = Math.ceil((HEAD - FIRST_BLOCK + 1) / 100001);
 
+/**
+ * Node counts timers in whole milliseconds, so one can fire up to 1 ms early on
+ * the finer clock these tests read. A few ms allow for that.
+ */
+const TIMER_EARLY_MS = 5;
+
 /** A 429 as a browser reports it: no CORS header, so no response at all. */
 const maskedThrottle = () =>
     Object.assign(
@@ -377,7 +383,10 @@ test("a 429 on the first attempt of every range costs exactly one more attempt e
     const [first, second] = provider.logRequests
         .filter(({ fromBlock }) => fromBlock === FIRST_BLOCK)
         .map(({ at }) => at);
-    assert.ok(second - first >= 300, `retried after ${second - first} ms`);
+    assert.ok(
+        second - first >= 300 - TIMER_EARLY_MS,
+        `retried after ${second - first} ms`
+    );
 });
 
 test("a range that fails three times fails the load, keeps the old index and stops the scan", async (t) => {
@@ -397,7 +406,10 @@ test("a range that fails three times fails the load, keeps the old index and sto
     const asked = provider.logRequests.filter((r) => r.fromBlock === refused);
     assert.equal(asked.length, 3);
     const [a, b, c] = asked.map(({ at }) => at);
-    assert.ok(b - a >= 300 && c - b >= 600, `pauses ${b - a} and ${c - b} ms`);
+    assert.ok(
+        b - a >= 300 - TIMER_EARLY_MS && c - b >= 600 - TIMER_EARLY_MS,
+        `pauses ${b - a} and ${c - b} ms`
+    );
 
     // Nothing more is sent once the load has rejected.
     const sent = provider.counts.getLogs;
