@@ -818,21 +818,24 @@ export const sends = async (page) =>
 export const sentHash = (page) =>
     page.evaluate(() => Object.keys(window.__chainState.sent).pop());
 
-/** Decline the first eth_sendTransaction as a user would, then pass through. */
-export const declineFirstSend = (page) =>
-    page.evaluate(() => {
+/**
+ * Decline the first eth_sendTransaction as a user would, then pass through.
+ * Wallets word it differently, and ethers rewrites some of them.
+ */
+export const declineFirstSend = (page, message = "User rejected the request.") =>
+    page.evaluate((message) => {
         const original = window.ethereum.request.bind(window.ethereum);
         let declined = false;
         window.ethereum.request = async (args) => {
             if (args.method === "eth_sendTransaction" && !declined) {
                 declined = true;
-                const error = new Error("User rejected the request.");
+                const error = new Error(message);
                 error.code = 4001;
                 throw error;
             }
             return original(args);
         };
-    });
+    }, message);
 
 export const bodyText = async (page) =>
     (await page.textContent("body")).replace(/\s+/g, " ");

@@ -4,6 +4,7 @@ import { joiResolver } from "@hookform/resolvers/joi";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { ethers } from "ethers";
+import { useRecoilState } from "recoil";
 import {
     currentWalletProvider,
     defaultReadProvider,
@@ -13,15 +14,23 @@ import config from "../config";
 import { useTransactionHelper } from "../common/transaction_status";
 import { formatTokenAmount } from "../common/utils";
 import {
+    BUSY_PHASES,
+    clearFailure,
+    endStep,
+    moveStep,
+    noteFailure,
+    openSteps,
     planPurchase,
+    purchaseStepsState,
     purchaseTotal,
-    quoteWrapFee,
+    quoteFees,
     readFunds,
-    requireVinuChain,
+    sendApproval,
     sendDeposit,
     shortfall,
-    stepFailure,
-    unresolvedHash,
+    startStep,
+    stepOutcome,
+    stepsOf,
     withTimeout,
 } from "../common/wrap";
 import BridgeShortcut from "./BridgeShortcut";
@@ -46,10 +55,13 @@ const STATE_LABELS = {
     signing: "Confirm in your wallet...",
     mining: "Waiting for VinuChain...",
     failed: "Not done",
+    unsure: "Check your wallet",
     unknown: "Result unknown",
 };
 
-const BUSY_PHASES = ["checking", "signing", "mining"];
+// How long a sent step may take before the buyer is told its result is unknown.
+// It is still watched after that. Blocks take seconds.
+const RESULT_WAIT_MS = 90000;
 
 export default function BuyModal({
     nftType,
@@ -65,27 +77,28 @@ export default function BuyModal({
     const [walletProvider] = useWalletProvider();
     const handleTransaction = useTransactionHelper();
 
-    // Balance, allowance and VC, read together. null until they arrive; a read
-    // that failed is `readFailed`, so it is never mistaken for one still going.
-    const [funds, setFunds] = useState(null);
-    const [readFailed, setReadFailed] = useState(false);
-    const latestRead = useRef(0);
-    // The block of the last step that mined; no later read may be older.
-    const minBlock = useRef(0);
+    // The connected account, as the wallet last named it. Its steps are shared
+    // with every other listing's dialog.
+    const [owner, setOwner] = useState(null);
+    const [allSteps, setSteps] = useRecoilState(purchaseStepsState);
+    const latestSteps = useRef(allSteps);
+    latestSteps.current = allSteps;
+    const { activity, lastWrap, ended } = stepsOf(allSteps, owner);
+    const wrapped = lastWrap?.amount ?? null;
 
-    // { amount, fee }: the fee is null when the node would not quote one.
-    const [wrapQuote, setWrapQuote] = useState(null);
-    // The last wrap that mined, so its step stays on the list.
-    const [lastWrap, setLastWrap] = useState(null);
-    // The step under way, or how the last one ended:
-    // { run: { step, amount, owner }, phase, message?, hash? }.
-    const [lastActivity, setActivity] = useState(null);
-    // Both belong to the account that signed, not to one switched to since.
-    const isCurrent = (run) => !funds || funds.owner === run.owner;
-    const wrapped = lastWrap && isCurrent(lastWrap) ? lastWrap.amount : null;
-    const activity =
-        lastActivity && isCurrent(lastActivity.run) ? lastActivity : null;
-    const busy = BUSY_PHASES.includes(activity?.phase);
+    // Balance, allowance and VC, read together. null until they arrive; a read
+    // that failed is `readFailed`, so it is never mistaken for one still going:
+    // "wallet" if the wallet named no account, "funds" if VinuChain's read did.
+    const [funds, setFunds] = useState(null);
+    const [readFailed, setReadFailed] = useState(null);
+    const latestRead = useRef(0);
+    // A step has ended since these funds were read, so they are being read again.
+    const refreshing = funds !== null && funds.ended !== ended;
+    const busy = refreshing || BUSY_PHASES.includes(activity?.phase);
+
+    // { amount, fees }: the fees are null when the node would not quote them.
+    const [feeQuote, setFeeQuote] = useState(null);
+    const footerRef = useRef(null);
 
     // Settlement terms, read from the same contracts that will perform the
     // split. null until loaded, so a breakdown is never shown as a guess.
@@ -124,44 +137,54 @@ export default function BuyModal({
         ? fundsPlan.missing.toString()
         : null;
     // A quote for another amount is not this one's.
-    const quote = wrapQuote?.amount === wrapAmount ? wrapQuote : null;
+    const quote = feeQuote?.amount === wrapAmount ? feeQuote : null;
     const plan =
-        fundsPlan && quote?.fee
+        fundsPlan && quote?.fees
             ? planPurchase({
                   tokenId: paymentToken,
                   total,
                   funds,
-                  wrapFee: quote.fee,
+                  fees: quote.fees,
                   wrapped,
               })
             : fundsPlan;
 
     /** Resolves to the funds, or null if the read failed or was overtaken. */
-    async function loadFunds() {
-        // Not the hook's provider: a step can end after the wallet has changed.
+    async function loadFunds({ opening = false } = {}) {
+        // Not the hook's provider: the wallet can have changed since.
         const provider = currentWalletProvider();
         const read = ++latestRead.current;
-        setReadFailed(false);
+        setReadFailed(null);
         if (!provider) return null;
+        let failure = "wallet";
         try {
-            const next = await withTimeout(
-                provider
-                    .getSigner()
-                    .getAddress()
-                    .then((owner) =>
-                        readFunds(defaultReadProvider, owner, paymentToken, {
-                            minBlock: minBlock.current,
-                        })
-                    )
+            const account = await withTimeout(
+                provider.getSigner().getAddress()
             );
             if (read !== latestRead.current) return null;
+            failure = "funds";
+            if (opening) {
+                setOwner(account);
+                setSteps(openSteps(account));
+            }
+            const seen = stepsOf(latestSteps.current, account);
+            const next = {
+                ...(await withTimeout(
+                    readFunds(defaultReadProvider, account, paymentToken, {
+                        minBlock: seen.minBlock,
+                    })
+                )),
+                ended: seen.ended,
+            };
+            if (read !== latestRead.current) return null;
+            setOwner(account);
             setFunds(next);
             return next;
         } catch (e) {
             console.log(e);
             if (read === latestRead.current) {
                 setFunds(null);
-                setReadFailed(true);
+                setReadFailed(failure);
             }
             return null;
         }
@@ -170,27 +193,34 @@ export default function BuyModal({
     // Every listing mounts a closed modal, so nothing is read until it opens.
     useEffect(() => {
         if (!isOpen || !walletProvider) return undefined;
-        // A step that outlived the dialog is still under way.
-        if (!busy && activity?.phase !== "unknown") {
-            setActivity(null);
-            setLastWrap(null);
-        }
+        setOwner(null);
         setFunds(null);
-        loadFunds();
+        loadFunds({ opening: true });
         return () => {
             latestRead.current++;
         };
     }, [isOpen, walletProvider, paymentToken]);
+
+    // Whichever dialog started the step, the open one reads again when it ends.
+    useEffect(() => {
+        if (isOpen && refreshing) loadFunds();
+    }, [isOpen, refreshing, ended]);
 
     useEffect(() => {
         if (!isOpen || !wrapAmount || funds.native.lt(wrapAmount)) {
             return undefined;
         }
         let stale = false;
-        withTimeout(quoteWrapFee(defaultReadProvider, funds.owner, wrapAmount))
+        withTimeout(
+            quoteFees(defaultReadProvider, funds.owner, {
+                amount: wrapAmount,
+                total,
+                approved: funds.allowance.gte(total),
+            })
+        )
             .catch(() => null)
-            .then((fee) => {
-                if (!stale) setWrapQuote({ amount: wrapAmount, fee });
+            .then((fees) => {
+                if (!stale) setFeeQuote({ amount: wrapAmount, fees });
             });
         return () => {
             stale = true;
@@ -199,139 +229,125 @@ export default function BuyModal({
 
     // A failure is about the amount it was tried with.
     useEffect(() => {
-        setActivity((latest) => (latest?.phase === "failed" ? null : latest));
+        if (owner) setSteps(clearFailure(owner));
     }, [watchAmount]);
 
     const retryReads = () => {
-        setWrapQuote(null);
+        // The Retry button goes away, so keep the keyboard in the dialog.
+        footerRef.current.focus();
+        setFeeQuote(null);
         setFunds(null);
-        loadFunds();
+        loadFunds({ opening: owner === null });
     };
-
-    // The step mined, so nothing read before its block counts any more.
-    const seenBlock = (receipt) => {
-        minBlock.current = Math.max(
-            minBlock.current,
-            receipt?.blockNumber ?? 0
-        );
-    };
-
-    // Applies only while `run` is still the step on record: one that ends after
-    // another account has started its own must not overwrite it.
-    const updateRun = (run, next) =>
-        setActivity((latest) =>
-            latest?.run === run ? next && { run, ...next } : latest
-        );
-
-    async function finishStep(run, receipt) {
-        seenBlock(receipt);
-        if (run.step === "wrap") setLastWrap(run);
-        await loadFunds();
-        updateRun(run, null);
-    }
 
     async function runStep(run, send, name) {
         let sentHash = null;
-        setActivity({ run, phase: "signing" });
-        const { success, receipt, error } = await handleTransaction(
-            async () => {
-                const transaction = await send();
-                sentHash = transaction.hash;
-                updateRun(run, { phase: "mining", hash: sentHash });
-                return transaction;
-            },
-            name
-        );
-        if (success) {
-            await finishStep(run, receipt);
-            return;
+        let slow;
+        const onHash = (hash) => {
+            sentHash = hash;
+            setSteps(moveStep(run, { phase: "mining", hash }));
+            slow = setTimeout(
+                () => setSteps(moveStep(run, { phase: "unknown", hash })),
+                RESULT_WAIT_MS
+            );
+        };
+        const result = await handleTransaction(() => send(onHash), name);
+        clearTimeout(slow);
+        const { receipt, ...outcome } = stepOutcome(run.step, result, sentHash);
+        if (outcome.phase === "done") {
+            setSteps(endStep(run, receipt));
+        } else if (receipt) {
+            setSteps(endStep(run, receipt, outcome));
+        } else {
+            setSteps(moveStep(run, outcome));
         }
-        // Sent, but the result could not be read. Offering the step again
-        // here could wrap the same amount twice.
-        const hash = unresolvedHash(error, sentHash);
-        if (hash) {
-            updateRun(run, { phase: "unknown", hash });
-            return;
-        }
-        if (error?.receipt) {
-            seenBlock(error.receipt);
-            await loadFunds();
-        }
-        updateRun(run, {
-            phase: "failed",
-            message: stepFailure(run.step, error),
-            // Only a transaction that mined has a receipt. If the wallet
-            // replaced ours, this is the one that did.
-            hash: error?.receipt?.transactionHash,
-        });
     }
 
     async function checkAgain() {
         const { run, hash } = activity;
-        updateRun(run, { phase: "mining", hash });
+        setSteps(moveStep(run, { phase: "mining", hash }));
         const receipt = await withTimeout(
             defaultReadProvider.getTransactionReceipt(hash)
         ).catch(() => null);
         if (!receipt) {
-            updateRun(run, { phase: "unknown", hash });
-        } else if (receipt.status === 0) {
-            seenBlock(receipt);
-            await loadFunds();
-            updateRun(run, {
-                phase: "failed",
-                message: stepFailure(run.step, { code: "CALL_EXCEPTION" }),
-                hash,
-            });
-        } else {
-            await finishStep(run, receipt);
+            setSteps(moveStep(run, { phase: "unknown", hash }));
+            return;
         }
+        const { phase, message } = stepOutcome(
+            run.step,
+            { success: true, receipt },
+            hash
+        );
+        setSteps(
+            endStep(
+                run,
+                receipt,
+                phase === "done" ? null : { phase, message, hash }
+            )
+        );
     }
 
     async function wrap() {
-        const { owner } = funds;
-        const run = { step: "wrap", amount: plan.missing, owner };
-        setActivity({ run, phase: "checking" });
+        const amount = plan.missing;
+        const run = {
+            step: "wrap",
+            amount,
+            owner: funds.owner,
+            label: stepLabels.wrap,
+        };
+        setSteps(startStep(run, "checking"));
         // Read again right before signing, so the wrap is the shortfall as it
         // is now and not as it was when the dialog opened.
         const fresh = await loadFunds();
-        if (!fresh) {
-            updateRun(run, null);
+        if (!fresh || fresh.owner !== run.owner) {
+            setSteps(moveStep(run, null));
+            if (fresh) {
+                setSteps(
+                    noteFailure(
+                        { ...run, owner: fresh.owner },
+                        "Your wallet moved to another account, so nothing was sent. Check the new amounts and try again."
+                    )
+                );
+            }
             return;
         }
-        if (
-            fresh.owner !== owner ||
-            !shortfall(total, fresh.balance).eq(run.amount)
-        ) {
-            updateRun(run, {
-                phase: "failed",
-                message:
-                    "Your balance changed, so nothing was sent. Check the new amounts and try again.",
-            });
+        if (!shortfall(total, fresh.balance).eq(amount)) {
+            setSteps(
+                moveStep(run, {
+                    phase: "failed",
+                    message:
+                        "Your balance changed, so nothing was sent. Check the new amounts and try again.",
+                })
+            );
             return;
         }
+        setSteps(moveStep(run, { phase: "signing" }));
         await runStep(
             run,
-            () => sendDeposit(walletProvider, owner, run.amount),
-            `Wrap ${formatVc(run.amount)} ${VC}`
+            (onHash) => sendDeposit(walletProvider, run.owner, amount, onHash),
+            `Wrap ${formatVc(amount)} ${VC}`
         );
     }
 
     async function approve() {
-        const { owner } = funds;
-        const send = async () => {
-            await requireVinuChain(walletProvider);
-            return new ethers.Contract(
-                config.tokens[paymentToken].address,
-                ["function approve(address,uint256)"],
-                walletProvider.getSigner()
-            ).approve(config.contractAddresses.v1.marketplace, total, {
-                from: owner,
-            });
+        const run = {
+            step: "approve",
+            amount: total,
+            owner: funds.owner,
+            label: stepLabels.approve,
         };
+        setSteps(startStep(run, "signing"));
         await runStep(
-            { step: "approve", amount: total, owner },
-            send,
-            `Approve ${totalAmount} ${paymentTokenSymbol}`
+            run,
+            (onHash) =>
+                sendApproval(
+                    walletProvider,
+                    run.owner,
+                    paymentToken,
+                    total,
+                    onHash
+                ),
+            stepLabels.approve
         );
     }
 
@@ -393,14 +409,14 @@ export default function BuyModal({
               })()
             : null;
     const quoteFailed =
-        !busy && plan?.needsWrap && plan.affordable && quote?.fee === null;
+        !busy && plan?.needsWrap && plan.affordable && quote?.fees === null;
     const disableAction =
         (!isValid && isDirty) ||
         !validAmount() ||
         busy ||
         !plan?.affordable ||
-        // The fee has to be on screen before the wallet asks for a signature.
-        (plan.needsWrap && !quote?.fee);
+        // The fees have to be on screen before the wallet asks for a signature.
+        (plan.needsWrap && !quote?.fees);
 
     const stepLabels = {
         wrap: `Wrap ${formatVc(
@@ -409,15 +425,26 @@ export default function BuyModal({
         approve: `Approve ${totalAmount} ${paymentTokenSymbol}`,
         buy: "Buy the NFT",
     };
-    const stepState = ({ id, state }) =>
-        activity?.run.step === id && state !== "done" ? activity.phase : state;
+    // A step still open may be from another listing's dialog, for its amount.
+    const inProgress =
+        BUSY_PHASES.includes(activity?.phase) || activity?.phase === "unknown";
+    if (inProgress) stepLabels[activity.run.step] = activity.run.label;
+    const stepState = ({ id, state }) => {
+        if (activity?.run.step === id && state !== "done") {
+            return activity.phase;
+        }
+        return refreshing && state === "current" ? "checking" : state;
+    };
 
     const footer = () => {
         if (activity?.phase === "unknown") {
             return { label: "Check again", onClick: checkAgain };
         }
         if (busy) {
-            return { label: STATE_LABELS[activity.phase], disabled: true };
+            return {
+                label: STATE_LABELS[inProgress ? activity.phase : "checking"],
+                disabled: true,
+            };
         }
         if (total && !plan) {
             return {
@@ -458,7 +485,7 @@ export default function BuyModal({
                         step="1"
                         min="1"
                         // Not `disabled`: the form drops a disabled field's value.
-                        readOnly={busy || activity?.phase === "unknown"}
+                        readOnly={busy || inProgress}
                         errors={errors}
                         register={register}
                     />
@@ -547,10 +574,11 @@ export default function BuyModal({
                         >
                             <p>
                                 <b>Error</b>:{" "}
-                                {readFailed
-                                    ? "We couldn't read your balance from VinuChain."
-                                    : "We couldn't get the network fee for the wrap from VinuChain."}{" "}
-                                Check your connection and try again.
+                                {readFailed === "wallet"
+                                    ? "Your wallet didn't share an account. Unlock it and try again."
+                                    : readFailed
+                                    ? "We couldn't read your balance from VinuChain. Check your connection and try again."
+                                    : "We couldn't get the network fees from VinuChain. Check your connection and try again."}
                             </p>
                             <button
                                 type="button"
@@ -563,19 +591,33 @@ export default function BuyModal({
                     ) : (
                         <></>
                     )}
-                    {hasValidTotal && plan && !busy && !plan.affordable ? (
-                        <p className="notification is-danger mt-4">
+                    {hasValidTotal &&
+                    plan &&
+                    !busy &&
+                    !inProgress &&
+                    !plan.affordable ? (
+                        <p className="notification is-danger mt-4" role="alert">
                             <b>Error</b>: Insufficient balance.{" "}
-                            {plan.needsWrap && quote?.fee
-                                ? `Wrapping also needs about ${formatVc(
-                                      quote.fee
-                                  )} ${VC} for the network fee. `
+                            {plan.needsWrap && quote?.fees
+                                ? `You also need about ${formatVc(
+                                      quote.fees.wrap.add(quote.fees.later)
+                                  )} ${VC} for the network fees of all the steps. `
                                 : ""}
                         </p>
                     ) : (
                         <></>
                     )}
-                    {hasValidTotal && plan && (busy || plan.affordable) ? (
+                    {hasValidTotal && plan?.needsWrap ? (
+                        <p className="mt-4">
+                            This listing is paid in WVC, which is {VC} in token
+                            form. 1 {VC} always wraps into 1 WVC.
+                        </p>
+                    ) : (
+                        <></>
+                    )}
+                    {hasValidTotal &&
+                    plan &&
+                    (busy || inProgress || plan.affordable) ? (
                         <ol
                             className="mt-4 ml-5"
                             aria-label="Steps to buy"
@@ -586,6 +628,7 @@ export default function BuyModal({
                                 <li
                                     key={step.id}
                                     className="mb-2"
+                                    aria-atomic="true"
                                     data-step={step.id}
                                     data-state={stepState(step)}
                                 >
@@ -595,10 +638,12 @@ export default function BuyModal({
                                     </strong>
                                     {step.id === "wrap" && plan.needsWrap ? (
                                         <p className="is-size-7">
-                                            {quote?.fee
+                                            {quote?.fees
                                                 ? `Network fee: about ${formatVc(
-                                                      quote.fee
-                                                  )} ${VC}. Approving and buying each have their own fee, so keep some ${VC} for them.`
+                                                      quote.fees.wrap
+                                                  )} ${VC}. The steps after it cost up to about ${formatVc(
+                                                      quote.fees.later
+                                                  )} ${VC} more.`
                                                 : quoteFailed
                                                 ? "Network fee: unavailable"
                                                 : "Network fee: Loading..."}
@@ -612,7 +657,7 @@ export default function BuyModal({
                     ) : (
                         <></>
                     )}
-                    {activity?.phase === "failed" ? (
+                    {["failed", "unsure"].includes(activity?.phase) ? (
                         <p
                             className="notification is-danger"
                             role="alert"
@@ -628,10 +673,11 @@ export default function BuyModal({
                     )}
                     {activity?.phase === "unknown" ? (
                         <p className="notification is-warning" role="alert">
-                            Your wallet sent this step, but we couldn't read its
-                            result. Check again before you do anything else, so
-                            you don't pay twice. If your wallet says it was
-                            cancelled, reload this page.
+                            Your wallet sent "{activity.run.label}", but we
+                            couldn't read its result yet. Check again before you
+                            do anything else, so you don't pay twice. If your
+                            wallet says it was cancelled or sped up, reload this
+                            page.
                         </p>
                     ) : (
                         <></>
@@ -639,7 +685,7 @@ export default function BuyModal({
                     {validAmount() ? (
                         <></>
                     ) : (
-                        <p className="notification is-danger">
+                        <p className="notification is-danger" role="alert">
                             <b>Error</b>:
                             {watchAmount <= maxAmount
                                 ? ` Cannot buy more tokens than the seller's balance (${sellerBalance}).`
@@ -656,11 +702,22 @@ export default function BuyModal({
                     )}
                 </section>
                 <footer className="modal-card-foot">
+                    {/* Not `disabled`: this button has the focus while a step
+                        runs, and a disabled one would drop it. */}
                     <button
+                        ref={footerRef}
+                        type="button"
                         className="button is-black"
-                        disabled={action.disabled}
-                        onClick={action.onClick}
-                        style={{ height: "auto", whiteSpace: "normal" }}
+                        aria-disabled={Boolean(action.disabled)}
+                        onClick={action.disabled ? undefined : action.onClick}
+                        style={{
+                            height: "auto",
+                            whiteSpace: "normal",
+                            ...(action.disabled && {
+                                opacity: 0.5,
+                                cursor: "not-allowed",
+                            }),
+                        }}
                     >
                         {action.label}
                     </button>
