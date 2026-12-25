@@ -6,6 +6,12 @@ import {
     routeOffline,
     waitForHydration,
     waitUntil,
+    CONDITION_TIMEOUT,
+    TEST_ACCOUNT,
+    answerCall,
+    appConfig,
+    chainAnswers,
+    nftPageAnswers,
 } from "./helpers/browserHarness.mjs";
 
 const ROUTES = [
@@ -583,3 +589,417 @@ for (const [path, label] of [
         }
     );
 }
+
+// --- the server HTML paints, and nothing it paints moves ---------------------
+
+for (const path of ["/", "/marketplace/"]) {
+    test(
+        `the built ${path} HTML is visible before any script runs`,
+        { skip: !hasBuild },
+        async () => {
+            const html = await (await fetch(`${origin}${path}`)).text();
+            // Markup only: the inlined stylesheet is Bulma's, whose tooltips
+            // and menus carry `visibility:hidden` rules of their own.
+            const markup = html.replace(/<style[^>]*>[\s\S]*?<\/style>/g, "");
+            assert.ok(
+                markup.includes("<h1"),
+                "the page content is prerendered"
+            );
+            assert.doesNotMatch(markup, /visibility:\s*hidden/i);
+
+            const context = await browser.newContext({
+                javaScriptEnabled: false,
+            });
+            try {
+                const page = await context.newPage();
+                await routeOffline(page, origin);
+                await page.goto(`${origin}${path}`);
+                assert.equal(
+                    await page.locator("h1").first().isVisible(),
+                    true
+                );
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+const onChain = (metadata) =>
+    `data:application/json;base64,${Buffer.from(
+        JSON.stringify(metadata)
+    ).toString("base64")}`;
+
+/** A block just above the contracts' creation, so event scans are one range. */
+const EARLY_BLOCK = "0x222e00";
+
+for (const [label, viewport] of [
+    ["a phone", PHONE],
+    ["a desktop", { width: 1280, height: 800 }],
+]) {
+    test(
+        `an NFT card is the same height loading, failed and loaded on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const text = (name, description) =>
+                onChain({ name, description, text_uri: "data:text/plain,hi" });
+            const uris = {
+                text: {
+                    5: text("Loaded", "One line."),
+                    4: text("Long name ".repeat(12), "Long words ".repeat(60)),
+                    3: text("Bare", ""),
+                    2: "ftp://refused.example/metadata.json",
+                    1: null, // held: this card never leaves its skeletons
+                },
+                image: {
+                    // Media refused, metadata fine.
+                    2: onChain({
+                        name: "Pic",
+                        image: "ftp://refused.example/a",
+                    }),
+                    // Creator unreadable: "0x" below.
+                    1: onChain({ name: "Unchecked", image: "ipfs://QmUnread" }),
+                },
+            };
+            const entries = Object.entries(uris).flatMap(([nft, byId]) => [
+                {
+                    to: nft,
+                    fn: "lastTokenId",
+                    returns: [Object.keys(byId).length],
+                },
+                ...Object.entries(byId).flatMap(([id, uri]) => [
+                    { to: nft, fn: "uri", args: [id], returns: [uri ?? ""] },
+                    {
+                        to: nft,
+                        fn: "authorOf",
+                        args: [id],
+                        returns: [TEST_ACCOUNT],
+                    },
+                ]),
+            ]);
+            const answers = chainAnswers(entries);
+            const keyOf = (fn, nft) =>
+                Object.keys(
+                    chainAnswers([
+                        fn === "uri"
+                            ? { to: nft, fn, args: [1], returns: [""] }
+                            : {
+                                  to: nft,
+                                  fn,
+                                  args: [1],
+                                  returns: [TEST_ACCOUNT],
+                              },
+                    ])
+                )[0];
+            const heldUri = keyOf("uri", "text");
+            answers[keyOf("authorOf", "image")] = "0x";
+
+            let release;
+            const held = new Promise((resolve) => (release = resolve));
+            const context = await browser.newContext({ viewport });
+            try {
+                const page = await context.newPage();
+                await routeOffline(page, origin, {
+                    rpc: {
+                        eth_call: async (body) => {
+                            const { to, data } = body.params[0];
+                            if (`${to}:${data}`.toLowerCase() === heldUri) {
+                                await held;
+                            }
+                            return answerCall(answers, body);
+                        },
+                    },
+                });
+                await page.goto(`${origin}/`, {
+                    waitUntil: "domcontentloaded",
+                });
+                const cards = page.locator(".card[role=link]");
+                await waitUntil(
+                    async () => {
+                        const texts = await cards.allInnerTexts();
+                        const has = (re) => texts.some((t) => re.test(t));
+                        return (
+                            texts.length === 7 &&
+                            has(/One line\./) &&
+                            has(/Long words/) &&
+                            has(/Bare/) &&
+                            has(/Metadata unavailable/) &&
+                            has(/Media unavailable/) &&
+                            has(/Creator unavailable/)
+                        );
+                    },
+                    { label: "every card but the held one to settle" }
+                );
+                const states = await cards.evaluateAll((nodes) =>
+                    nodes.map((node) => ({
+                        card: node.getAttribute("aria-label").slice(0, 40),
+                        skeletons: node.querySelectorAll(
+                            ".react-loading-skeleton"
+                        ).length,
+                        height: node.getBoundingClientRect().height,
+                    }))
+                );
+                // Anti-vacuity: one of them really is still loading.
+                assert.ok(
+                    states.some((s) => s.skeletons > 10),
+                    JSON.stringify(states)
+                );
+                assert.equal(
+                    new Set(states.map((s) => Math.round(s.height))).size,
+                    1,
+                    `cards differ in height: ${JSON.stringify(states)}`
+                );
+            } finally {
+                release();
+                await context.close();
+            }
+        }
+    );
+}
+
+// --- the item page's hero image ----------------------------------------------
+
+const [FIRST_GATEWAY, SECOND_GATEWAY] = appConfig.ipfsGateways;
+const HERO_CID = "QmHeroImage";
+const HERO = "img.imageNft";
+/** 1x1, so nothing but the reserved box can give the image its size. */
+const PIXEL = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    "base64"
+);
+const servePixel = (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: PIXEL });
+
+/**
+ * Open image token 1 with `image` as its on-chain metadata's image.
+ * `gateways` maps a gateway to a route handler; the rest stay offline.
+ */
+async function openHero({ image, gateways = {}, viewport = PHONE, clock }) {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    const requests = [];
+    page.on("request", (request) => requests.push(request.url()));
+    if (clock) await page.clock.install();
+    const answers = nftPageAnswers({
+        nftType: "image",
+        id: 1,
+        uri: onChain({ name: "Hero", description: "d", image }),
+    });
+    await routeOffline(page, origin, {
+        rpc: {
+            eth_blockNumber: EARLY_BLOCK,
+            eth_call: (body) => answerCall(answers, body),
+        },
+    });
+    for (const [gateway, handler] of Object.entries(gateways)) {
+        await page.route(`${gateway}/**`, handler);
+    }
+    await page.goto(`${origin}/nft/?type=image&id=1`, {
+        waitUntil: "domcontentloaded",
+    });
+    return {
+        page,
+        context,
+        requests,
+        src: () =>
+            page
+                .locator(HERO)
+                .getAttribute("src", { timeout: CONDITION_TIMEOUT }),
+        loaded: () =>
+            waitUntil(
+                () =>
+                    page.evaluate((selector) => {
+                        const img = document.querySelector(selector);
+                        return Boolean(img?.complete && img.naturalWidth);
+                    }, HERO),
+                { label: "the hero image to load" }
+            ),
+    };
+}
+
+test(
+    "the item image is a direct, prioritised <img> on the first gateway",
+    { skip: !hasBuild },
+    async () => {
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: { [FIRST_GATEWAY]: servePixel },
+        });
+        try {
+            await hero.loaded();
+            const img = hero.page.locator(HERO);
+            assert.equal(await hero.src(), `${FIRST_GATEWAY}/${HERO_CID}`);
+            assert.equal(await img.getAttribute("fetchpriority"), "high");
+            assert.notEqual(await img.getAttribute("loading"), "lazy");
+            assert.equal(
+                await hero.page.locator('img[src^="blob:"]').count(),
+                0
+            );
+            // One request for the file, by the <img>: nothing fetches it twice.
+            assert.deepEqual(
+                hero.requests.filter((url) => url.includes(HERO_CID)),
+                [`${FIRST_GATEWAY}/${HERO_CID}`]
+            );
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+for (const [label, answer] of [
+    ["refuses the connection", (route) => route.abort()],
+    [
+        "answers 200 with an HTML page",
+        (route) =>
+            route.fulfill({
+                status: 200,
+                contentType: "text/html",
+                body: "<html>Rate limited</html>",
+            }),
+    ],
+]) {
+    test(
+        `the item image moves to the next gateway when the first ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const hero = await openHero({
+                image: `ipfs://${HERO_CID}`,
+                gateways: {
+                    [FIRST_GATEWAY]: answer,
+                    [SECOND_GATEWAY]: servePixel,
+                },
+            });
+            try {
+                await hero.loaded();
+                assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+                assert.deepEqual(
+                    hero.requests.filter((url) => url.includes(HERO_CID)),
+                    [FIRST_GATEWAY, SECOND_GATEWAY].map(
+                        (g) => `${g}/${HERO_CID}`
+                    )
+                );
+            } finally {
+                await hero.context.close();
+            }
+        }
+    );
+}
+
+test(
+    "the item image moves to the next gateway when the first times out",
+    { skip: !hasBuild },
+    async () => {
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: {
+                [FIRST_GATEWAY]: () => {}, // accepted, never answered
+                [SECOND_GATEWAY]: servePixel,
+            },
+            clock: true,
+        });
+        try {
+            assert.equal(await hero.src(), `${FIRST_GATEWAY}/${HERO_CID}`);
+            await hero.page.clock.fastForward(
+                appConfig.mediaFetchTimeoutMs / 2
+            );
+            assert.equal(
+                await hero.src(),
+                `${FIRST_GATEWAY}/${HERO_CID}`,
+                "a slow gateway keeps its full timeout"
+            );
+            await hero.page.clock.fastForward(appConfig.mediaFetchTimeoutMs);
+            await hero.loaded();
+            assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+            // A loaded image is never timed out again.
+            await hero.page.clock.fastForward(
+                appConfig.mediaFetchTimeoutMs * 2
+            );
+            assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+for (const [label, viewport] of [
+    ["a phone", PHONE],
+    ["a desktop", { width: 1280, height: 800 }],
+]) {
+    test(
+        `the item image's box is reserved from the server HTML on, on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const media = ".column.is-two-thirds";
+            const boxOf = (page, selector) =>
+                page
+                    .locator(selector)
+                    .first()
+                    .evaluate((node) => {
+                        const { top, height } = node.getBoundingClientRect();
+                        return {
+                            top: Math.round(top + window.scrollY),
+                            height: Math.round(height),
+                        };
+                    });
+
+            const staticContext = await browser.newContext({
+                viewport,
+                javaScriptEnabled: false,
+            });
+            let release;
+            const held = new Promise((resolve) => (release = resolve));
+            const hero = await openHero({
+                image: `ipfs://${HERO_CID}`,
+                viewport,
+                gateways: {
+                    [FIRST_GATEWAY]: async (route) => {
+                        await held;
+                        await servePixel(route);
+                    },
+                },
+            });
+            try {
+                const page = await staticContext.newPage();
+                await routeOffline(page, origin);
+                await page.goto(`${origin}/nft/`);
+                const served = await boxOf(page, `${media} .box`);
+
+                await hero.src();
+                const loading = await boxOf(hero.page, HERO);
+                release();
+                await hero.loaded();
+                const loaded = await boxOf(hero.page, HERO);
+
+                assert.ok(served.height > 200, JSON.stringify(served));
+                assert.deepEqual(loading, served, "hydration moved the box");
+                assert.deepEqual(loaded, served, "the image moved the box");
+            } finally {
+                release();
+                await hero.context.close();
+                await staticContext.close();
+            }
+        }
+    );
+}
+
+test(
+    "an item image outside the allowlist renders no <img> and sends no request",
+    { skip: !hasBuild },
+    async () => {
+        const hero = await openHero({
+            image: "https://evil.example/track.png",
+        });
+        try {
+            await hero.page
+                .locator(".nft-media-unavailable")
+                .waitFor({ timeout: CONDITION_TIMEOUT });
+            assert.equal(await hero.page.locator(HERO).count(), 0);
+            assert.deepEqual(
+                hero.requests.filter((url) => url.includes("evil.example")),
+                []
+            );
+        } finally {
+            await hero.context.close();
+        }
+    }
+);

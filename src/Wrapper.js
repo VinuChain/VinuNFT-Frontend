@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Helmet } from "react-helmet";
 import { useTransactionStatus } from "./common/transaction_status";
 import { ToastContainer, toast } from "react-toastify";
@@ -73,12 +73,6 @@ const FOOTER_LINKS = [
 ];
 
 export default function Wrapper({ children, props }) {
-    const [visibility, setVisibility] = useState("hidden");
-
-    useEffect(() => {
-        setVisibility("visible");
-    }, []);
-
     return (
         <div>
             <Helmet>
@@ -110,7 +104,7 @@ export default function Wrapper({ children, props }) {
             ) : (
                 <></>
             )}
-            <div style={{ visibility: visibility }}>
+            <div>
                 <div style={{ minHeight: "90vh" }}>{children}</div>
                 <TransactionNotifications />
                 <footer className="vinunft-footer">

@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+const unwrap = (mod) => mod.default || mod;
+const { heroImageSources } = unwrap(await import("../src/common/nftInfo.js"));
+const config = unwrap(await import("../src/config.js"));
+
+const CID = "bafybeicrijzk4m3mv5se6yh2wdugqyhoml45kxjwlqrnnduazjmcq6srrm";
+
+// The hero's URLs are built, never probed. Anything that reaches the network
+// while building them is recorded, and every test asserts there was nothing.
+const realFetch = globalThis.fetch;
+let requests;
+test.beforeEach(() => {
+    requests = [];
+    globalThis.fetch = async (url) => {
+        requests.push(String(url));
+        return new Response("unexpected");
+    };
+});
+test.afterEach(() => {
+    globalThis.fetch = realFetch;
+    assert.deepEqual(requests, [], "building hero sources must send nothing");
+});
+
+test("an ipfs image resolves to every configured gateway, in order", () => {
+    assert.ok(config.ipfsGateways.length > 1, "fallback needs two gateways");
+    const expected = config.ipfsGateways.map((g) => `${g}/${CID}`);
+    assert.deepEqual(heroImageSources({ image: `ipfs://${CID}` }), expected);
+    // The doubled form some minters store names the same file.
+    assert.deepEqual(
+        heroImageSources({ image: `ipfs://ipfs/${CID}` }),
+        expected
+    );
+    assert.deepEqual(
+        heroImageSources({ image: `ipfs://${CID}/art/1.png` }),
+        expected.map((url) => `${url}/art/1.png`)
+    );
+});
+
+test("an https image on a configured gateway passes, as the one source", () => {
+    for (const gateway of config.ipfsGateways) {
+        const url = `${gateway}/${CID}`;
+        assert.deepEqual(heroImageSources({ image: url }), [url]);
+    }
+});
+
+test("an inline data: image passes unchanged", () => {
+    const url = "data:image/png;base64,iVBORw0KGgo=";
+    assert.deepEqual(heroImageSources({ image: url }), [url]);
+});
+
+test("any other source throws instead of naming a URL", () => {
+    const gatewayHost = new URL(config.ipfsGateways[0]).host;
+    for (const image of [
+        "https://evil.example/track.png",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:8545/",
+        `http://${gatewayHost}/ipfs/${CID}`,
+        `https://${gatewayHost}.evil.example/ipfs/${CID}`,
+        `https://${gatewayHost}@evil.example/ipfs/${CID}`,
+        `//${gatewayHost}/ipfs/${CID}`,
+        "javascript:alert(1)",
+        "blob:https://www.vinunft.org/1",
+        "/vinunft.png",
+        CID,
+        { evil: 1 },
+    ]) {
+        assert.throws(
+            () => heroImageSources({ image }),
+            { name: "UnsupportedMediaSource" },
+            `should refuse ${JSON.stringify(image)}`
+        );
+    }
+});
+
+test("metadata that names no image has no sources, which is not a refusal", () => {
+    for (const tokenData of [null, undefined, {}, { image: "" }]) {
+        assert.equal(heroImageSources(tokenData), null);
+    }
+});

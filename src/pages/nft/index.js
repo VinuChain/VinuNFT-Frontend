@@ -51,13 +51,18 @@ import {
     tokenAddressToId,
     tokenAllowancesState,
 } from "../../common/user";
-import { fetchTokenMetadata, getTokenContent } from "../../common/nftInfo";
+import {
+    fetchTokenMetadata,
+    getTokenContent,
+    heroImageSources,
+} from "../../common/nftInfo";
 import {
     contentDecision,
     visibleListings,
     REPORT_URL,
 } from "../../common/contentPolicy";
 import ContentNotice from "../../components/ContentNotice";
+import NFTHeroImage from "../../components/NFTHeroImage";
 import { queryFilterChunked } from "../../common/eventScan";
 
 // Fixed, non-derived copy. A media or metadata failure must never echo the
@@ -425,6 +430,17 @@ function NFTDetail({ location }) {
         if (contentHidden !== false) return;
 
         try {
+            if (macroNftType === "image") {
+                const sources = heroImageSources(newTokenData);
+                if (sources) {
+                    setTokenContent(sources);
+                    setTokenType("image");
+                } else {
+                    setMediaError(NO_MEDIA);
+                }
+                return;
+            }
+
             const tokenContent = await getTokenContent(
                 macroNftType,
                 newTokenData
@@ -862,13 +878,12 @@ function NFTDetail({ location }) {
                                         </div>
                                     ) : routeKnown &&
                                       macroNftType === "image" ? (
-                                        <img
-                                            src={tokenContent}
+                                        <NFTHeroImage
+                                            sources={tokenContent}
                                             alt={imageAltText}
-                                            style={{
-                                                objectFit: "contain",
-                                            }}
-                                            className="imageNft"
+                                            onUnavailable={() =>
+                                                setMediaError(MEDIA_UNAVAILABLE)
+                                            }
                                         />
                                     ) : (
                                         <div className="box">

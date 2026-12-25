@@ -1,4 +1,9 @@
-import { maybeFetchIpfs } from "./ipfs";
+import config from "../config";
+import {
+    isAllowedHttpsUrl,
+    maybeFetchIpfs,
+    UnsupportedMediaSource,
+} from "./ipfs";
 import schemas from "./schemas";
 
 // Derive the render MIME type from the on-chain URI — never from the remote
@@ -104,4 +109,50 @@ async function getTokenContent(nftType, tokenData) {
     }
 }
 
-export { deriveTokenType, fetchTokenMetadata, getTokenContent };
+/**
+ * The item page's hero image, as URLs an `<img>` can try in order.
+ *
+ * Builds strings and sends nothing: the browser streams, decodes and caches
+ * the image itself, where getTokenContent has to download the whole file
+ * before it has a `blob:` URL to paint. Returns null when the metadata names
+ * no image, and throws UnsupportedMediaSource before anything is rendered.
+ *
+ * What getTokenContent's bounded fetch protects against, and where each part
+ * went for a direct `<img>` (src/components/NFTHeroImage.js):
+ *
+ * (a) Source allowlist: kept, here. `ipfs://` resolves only to the configured
+ *     gateways, an https URL must already be on one of them, `data:` never
+ *     leaves the tab, and any other source throws.
+ * (b) A gateway answering with an HTML error page: replaced by the `<img>`
+ *     `error` event. HTML does not decode as an image, so the next gateway is
+ *     tried without reading a Content-Type header.
+ * (c) `mediaFetchTimeoutMs`: kept, as a timer that moves to the next gateway
+ *     when the image has not finished loading in that time.
+ * (d) `maxMediaFetchBytes`: retired for the hero only. It stops
+ *     `response.blob()` from buffering an unbounded body in JS memory. An
+ *     `<img>` streams into the browser's image decoder with no JS buffer, and
+ *     only from the origins in (a).
+ */
+function heroImageSources(tokenData) {
+    const url = tokenData?.image;
+    if (!url) return null;
+
+    if (typeof url === "string") {
+        if (url.startsWith("data:")) return [url];
+        if (url.startsWith("ipfs://")) {
+            const path = url.slice("ipfs://".length).replace(/^ipfs\//, "");
+            return config.ipfsGateways.map((gateway) => `${gateway}/${path}`);
+        }
+        // The parsed URL, so the `<img>` requests exactly what was checked.
+        if (isAllowedHttpsUrl(url)) return [new URL(url).href];
+    }
+
+    throw new UnsupportedMediaSource(url);
+}
+
+export {
+    deriveTokenType,
+    fetchTokenMetadata,
+    getTokenContent,
+    heroImageSources,
+};

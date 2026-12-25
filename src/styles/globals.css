@@ -406,8 +406,67 @@ button {
     width: 1.9rem;
 }
 
+/*
+ * An NFT card is one height from its first skeleton to its last read, so a
+ * card that fills in or fails moves nothing below it. The preview above these
+ * has a fixed height of its own (NFTCard.js). Line-based minimums rather than
+ * fixed heights: a reader who raises the line height gets a taller card, not
+ * clipped text. The `.card` prefix outranks Bulma's own line heights, which
+ * land after this file in the bundled CSS.
+ */
+.card .nft-card__title,
+.card .nft-card__author,
+.card .nft-card__description {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+.card .nft-card__title {
+    -webkit-line-clamp: 2;
+    line-height: 1.25;
+    min-height: 2.5em;
+}
+
+.card .nft-card__author {
+    -webkit-line-clamp: 1;
+    line-height: 1.5;
+    min-height: 1.5em;
+}
+
+.card .nft-card__description {
+    -webkit-line-clamp: 3;
+    line-height: 1.5;
+    min-height: 4.5em;
+}
+
+/* Bulma's .tag is 2em of 0.75rem: the format is known only with the metadata. */
+.card .nft-card__type {
+    min-height: 1.5rem;
+}
+
+/*
+ * The item page's media box: one square of the media column, capped so a
+ * whole image fits on screen. The server HTML cannot know which kind of token
+ * the query names, so the box it paints and the hero image that replaces it
+ * reserve the same height.
+ */
+:root {
+    --nft-media-height: min(100vw - 3.5rem, 80vh);
+}
+
 .imageNft {
+    display: block;
+    height: var(--nft-media-height);
+    object-fit: contain;
     width: 100%;
+}
+
+/* The box around text media, its skeleton and a media failure: only the item
+   page has this column. Longer text still grows it. */
+.column.is-two-thirds > div > .box {
+    min-height: var(--nft-media-height);
 }
 
 .vinunft-page,
@@ -1076,12 +1135,17 @@ button {
     }
 }
 
+/* Bulma's columns sit side by side from here, the media column two thirds wide. */
+@media screen and (min-width: 769px) {
+    :root {
+        --nft-media-height: min((100vw - 2rem) * 2 / 3 - 1.5rem, 80vh);
+    }
+}
+
+/* Small art keeps its own size on a wide screen instead of being blown up. */
 @media screen and (min-width: 1000px) {
     .imageNft {
-        width: unset;
-        max-width: 100%;
-        display: block;
-        margin: auto;
+        object-fit: scale-down;
     }
 }
 
