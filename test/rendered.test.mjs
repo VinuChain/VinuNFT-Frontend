@@ -2562,12 +2562,13 @@ test(
             await page.locator(".Toastify__toast").waitFor({ state: "hidden" });
             await error.locator("[aria-expanded]").click();
             await page.locator(".vinunft-header__burger").click();
-            const menu = await page
-                .locator(".vinunft-header__menu")
-                .boundingBox();
-            const opened = await error.boundingBox();
-            assert.ok(menu.y + menu.height > opened.y, "they are apart");
             await menuLinksInReach(page);
+            // The last in the menu, and low enough to meet the error.
+            const wallet = page.locator(".vinunft-header__menu button");
+            const box = await wallet.boundingBox();
+            const opened = await error.boundingBox();
+            assert.ok(box.y + box.height / 2 > opened.y, "they are apart");
+            assert.equal(await coveredBy(wallet), null);
         } finally {
             await context.close();
         }
