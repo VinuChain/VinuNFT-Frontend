@@ -107,13 +107,27 @@ const config = {
             name: "Ethereum",
         },
     },
-    standardIpfsGateway: "https://gateway.pinata.cloud/ipfs",
     // Tried in order when resolving an ipfs:// URI, so one gateway being down
     // degrades rather than blanks every image. Also the allowlist of https
     // hosts the app will fetch token media from at all: an NFT URI is
     // attacker-controlled (ImageNFT.mint accepts any string), so fetching
     // arbitrary hosts would turn every viewer's browser into a probe.
-    ipfsGateways: ["https://gateway.pinata.cloud/ipfs", "https://ipfs.io/ipfs"],
+    //
+    // A stopgap until the app has its own read gateway:
+    // https://github.com/VinuChain/VinuNFT-Frontend/issues/119 ends it, and
+    // https://github.com/VinuChain/VinuNFT-Frontend/issues/41 explains it. All
+    // three are free and keyless, and none is offered for production use (their
+    // pages, read 2026-12-25). Filebase is first because it is the only one that
+    // says what it does allow: light usage, up to 200 requests a minute. Orbitor
+    // is ChainSafe's, "not intended to be part of your critical path". Pinata
+    // says testing only and takes 4-8 s a file. It is last because uploads are
+    // pinned there, so it is the likeliest to have a file the others cannot find
+    // yet. scripts/check-gateways.mjs checks all three daily.
+    ipfsGateways: [
+        "https://ipfs.filebase.io/ipfs",
+        "https://ipfs.orbitor.dev/ipfs",
+        "https://gateway.pinata.cloud/ipfs",
+    ],
     // Caps on fetching token media: an unbounded response can exhaust the tab.
     mediaFetchTimeoutMs: 10000,
     // How long a gateway may stay silent before the next one is tried. A
