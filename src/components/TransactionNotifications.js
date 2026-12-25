@@ -98,7 +98,7 @@ export default function TransactionNotifications() {
                         {status.content || (
                             <div>
                                 <p>Transaction mined</p>
-                                {status.watched && (
+                                {status.stale && (
                                     <p>Reload the page to see the change.</p>
                                 )}
                                 {viewOnExplorer}

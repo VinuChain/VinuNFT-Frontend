@@ -89,9 +89,14 @@ export default function Activity() {
             allEvents.sort((a, b) => a.blockNumber - b.blockNumber);
 
             setEvents(allEvents);
+            // The feed is complete without this read, which only says how old
+            // it is, so its failure leaves the lag unknown and nothing else.
+            const newHead = await defaultReadProvider
+                .getBlockNumber()
+                .catch(() => null);
             setCoverage({
                 scannedThrough: headBlock,
-                lag: (await defaultReadProvider.getBlockNumber()) - headBlock,
+                lag: newHead === null ? null : newHead - headBlock,
             });
         } catch (e) {
             // Naming the failure is the point: an empty feed and an unreachable

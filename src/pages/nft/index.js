@@ -628,19 +628,23 @@ function NFTDetail({ location }) {
         if (!id) {
             return;
         }
+        // Only the latest read counts: an earlier one can still settle after it.
+        let current = true;
         setHistoryError(null);
-        // Answers arrive in order: a later scan of the same contracts waits for
-        // the one before it. An earlier read can still fail after this one
-        // started, so its error is cleared on success as well.
-        const show = (events) => {
-            setHistoryError(null);
-            setEvents(events);
+        queryEvents().then(
+            (events) => {
+                if (current) setEvents(events);
+            },
+            (e) => {
+                if (!current) return;
+                // Events from before this read no longer describe the token.
+                setEvents(null);
+                setHistoryError(formatError(e));
+            }
+        );
+        return () => {
+            current = false;
         };
-        queryEvents().then(show, (e) => {
-            // Events from before this read no longer describe the token.
-            setEvents(null);
-            setHistoryError(formatError(e));
-        });
     }, [updateTracker, id, reload, historyReload]);
 
     useEffect(() => {

@@ -57,8 +57,18 @@ async function uploadToIpfs(payload, auth) {
     });
 
     if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || "IPFS upload failed");
+        const body = await response.json().catch(() => null);
+        console.error("Upload refused", response.status, body);
+        // Pinata's own answers are passed through, and hold an object here. The
+        // code keeps formatError from reading "too many requests" as the RPC's.
+        throw Object.assign(
+            new Error(
+                typeof body?.error === "string"
+                    ? body.error
+                    : "The upload service refused this file. Try again later."
+            ),
+            { code: "UPLOAD_REFUSED" }
+        );
     }
 
     const result = await response.json();

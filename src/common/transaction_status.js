@@ -66,7 +66,8 @@ const transactionListenersState = atom({
     hash: string,
     errorMessage [only if status == 'error']: string
     unread [only if status == 'approved']: true once its result could not be read
-    watched [only if finished]: true if its page did not see it finish
+    stale [only if status == 'success']: true if the page still shows what was
+        there before the transaction
 }
 */
 // Pending = not approved yet
@@ -228,7 +229,7 @@ const restoreUnresolved = (
                     await watchReceipt(entry.hash, provider, retryMs)
                 );
                 if (resolved) {
-                    update(entry.id, { ...resolved, watched: true });
+                    update(entry.id, resolved);
                 }
             })
     );
@@ -437,7 +438,13 @@ const useTransactionHelper = () => {
                 restoreUnresolved(
                     [entry],
                     defaultReadProvider,
-                    updateTransactionStatus
+                    // Nothing on this page refreshes itself for it. A mint, the
+                    // one caller with a contentFunction, shows nothing to refresh.
+                    (id, resolved) =>
+                        updateTransactionStatus(id, {
+                            ...resolved,
+                            stale: !contentFunction,
+                        })
                 );
                 return { error: e, success: false };
             }

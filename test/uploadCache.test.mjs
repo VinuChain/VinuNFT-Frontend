@@ -82,16 +82,31 @@ test("an upload service that cannot be reached is not called a busy RPC", async 
     });
 });
 
-test("a refused upload says why", async (t) => {
-    t.mock.method(console, "error", () => {});
-    const { walletProvider } = harness();
-    globalThis.fetch = async () =>
-        new Response(JSON.stringify({ error: "Upload rate limit exceeded." }), {
-            status: 429,
-        });
+for (const [body, shown] of [
+    ['{"error":"Upload rate limit exceeded."}', "Upload rate limit exceeded."],
+    // Not the RPC's own "too many requests".
+    ['{"error":"Too many requests"}', "Too many requests"],
+    // Pinata's answers are passed through as they are.
+    [
+        '{"error":{"reason":"INVALID_CREDENTIALS","details":"No key"}}',
+        "The upload service refused this file. Try again later.",
+    ],
+    [
+        "<html><h1>502 Bad Gateway</h1></html>",
+        "The upload service refused this file. Try again later.",
+    ],
+]) {
+    test(`a refused upload says "${shown}" for ${body}`, async (t) => {
+        t.mock.method(console, "error", () => {});
+        const { walletProvider } = harness();
+        globalThis.fetch = async () => new Response(body, { status: 429 });
 
-    await assert.rejects(uploadJSONToIpfs({ name: "A" }, walletProvider), (e) => {
-        assert.equal(formatError(e), "Upload rate limit exceeded.");
-        return true;
+        await assert.rejects(
+            uploadJSONToIpfs({ name: "A" }, walletProvider),
+            (e) => {
+                assert.equal(formatError(e), shown);
+                return true;
+            }
+        );
     });
-});
+}
