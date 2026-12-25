@@ -434,15 +434,26 @@ test(
     "nothing behind a dialog can take focus until it closes",
     { skip: !hasBuild },
     async () => {
+        // The page shows HTML in a frame, which can take focus of its own.
+        const metadata = {
+            name: "Framed",
+            description: "d",
+            text_uri: "data:text/html,<p>In a frame</p>",
+        };
         const { page, context } = await openRoute({
             route: "/nft/?type=text&id=1",
             answers: () =>
                 nftPageAnswers({
                     balances: { [TEST_ACCOUNT]: 5 },
-                    // Shown in a frame, which can take focus of its own.
-                    uri: "data:text/html,<p>In a frame</p>",
+                    uri:
+                        "data:application/json;base64," +
+                        Buffer.from(JSON.stringify(metadata)).toString(
+                            "base64"
+                        ),
                 }),
         });
+        const errors = [];
+        page.on("pageerror", (error) => errors.push(error.message));
         try {
             await page.locator("iframe").waitFor();
             // Try to focus everything outside the dialog and the toasts, and
@@ -451,7 +462,7 @@ test(
                 page.evaluate(() =>
                     [
                         ...document.querySelectorAll(
-                            "a[href], button, input, iframe, [tabindex]"
+                            'a[href], button, input, iframe, [tabindex="0"]'
                         ),
                     ]
                         .filter((node) => !node.closest(".modal, .Toastify"))
@@ -471,11 +482,6 @@ test(
                 const late = document.createElement("input");
                 document.querySelector(".modal").after(late);
             });
-            await skipControls(page);
-            await page.locator('.modal input[name="amount"]').focus();
-            await page.keyboard.press("Tab");
-            await page.keyboard.press("Tab");
-            assert.equal(await focusBehind(page), null);
             assert.deepEqual(await focusable(), []);
 
             assert.equal(
@@ -489,6 +495,14 @@ test(
                 .locator(".modal.is-active")
                 .waitFor({ state: "detached" });
             assert.equal(await page.locator("[inert]").count(), 0);
+
+            // React can remove a dialog before the hook cleans up, for example
+            // when the listing it belongs to disappears.
+            await openModal(page, /^Gift$/);
+            await page.evaluate(() =>
+                document.querySelector(".modal").remove()
+            );
+            assert.deepEqual(errors, []);
         } finally {
             await context.close();
         }

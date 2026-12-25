@@ -37,7 +37,8 @@ export default function useModalFocus(onDismiss) {
         const coverPage = () => {
             for (
                 let node = card.parentElement;
-                node.parentElement !== document.body;
+                // Null once React has removed the dialog, just before cleanup.
+                node.parentElement && node.parentElement !== document.body;
                 node = node.parentElement
             ) {
                 for (const sibling of node.parentElement.children) {
@@ -53,6 +54,9 @@ export default function useModalFocus(onDismiss) {
             }
         };
         coverPage();
+        // A new listing's buttons must not work behind the dialog either.
+        const pageChanges = new MutationObserver(coverPage);
+        pageChanges.observe(document.body, { childList: true, subtree: true });
 
         const onKeyDown = (event) => {
             if (event.key === "Escape") {
@@ -61,8 +65,6 @@ export default function useModalFocus(onDismiss) {
                 return;
             }
             if (event.key !== "Tab") return;
-            // Cover what the page has added since.
-            coverPage();
 
             const active = document.activeElement;
             const nodes = focusable();
@@ -84,6 +86,7 @@ export default function useModalFocus(onDismiss) {
         document.addEventListener("keydown", onKeyDown, true);
         return () => {
             document.removeEventListener("keydown", onKeyDown, true);
+            pageChanges.disconnect();
             for (const node of behind) node.inert = false;
             // The modals unmount on close, so restoring here covers every exit
             // — Escape, the close button, the backdrop and the action buttons.
