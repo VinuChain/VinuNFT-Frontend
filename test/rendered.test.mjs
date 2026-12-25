@@ -1367,8 +1367,10 @@ for (const [label, viewport] of [
     ["a phone", PHONE],
     ["a desktop", { width: 1280, height: 800 }],
 ]) {
+    // On-chain metadata only: an external URI is long enough to wrap, which adds
+    // a line once it is known (https://github.com/VinuChain/VinuNFT-Frontend/issues/118).
     test(
-        `the provenance list keeps its height in every state on ${label}`,
+        `the provenance list of an on-chain token keeps its height on ${label}`,
         { skip: !hasBuild },
         async () => {
             const place = (page) =>
