@@ -67,8 +67,13 @@ const paymentBalance = (raw) =>
 
 useBrowser();
 
-async function openNft(answers, chainOverrides = {}, rpc = {}) {
-    const context = await browser.newContext();
+async function openNft(
+    answers,
+    chainOverrides = {},
+    rpc = {},
+    contextOptions = {}
+) {
+    const context = await browser.newContext(contextOptions);
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -805,23 +810,24 @@ test(
                 return working.eth_call(body);
             },
         });
+        const contractReads = async () => [
+            ...overHttp,
+            ...(await walletCalls(page)).filter((c) => c.method === "eth_call"),
+        ];
         const allowanceReads = async () =>
-            [
-                ...overHttp,
-                ...(await walletCalls(page)).filter(
-                    (c) => c.method === "eth_call"
-                ),
-            ].filter((c) => c.params[0].data.startsWith(ALLOWANCE)).length;
+            (await contractReads()).filter((c) =>
+                c.params[0].data.startsWith(ALLOWANCE)
+            ).length;
         try {
             // The page reads the account's own holding in the same pass that
             // used to read the allowances.
-            const holding = `00fdd58e${TEST_ACCOUNT.slice(2)
+            const holding = `0x00fdd58e${TEST_ACCOUNT.slice(2)
                 .toLowerCase()
                 .padStart(64, "0")}`;
             await waitUntil(
                 async () =>
-                    (await walletCalls(page)).some((c) =>
-                        c.params?.[0]?.data?.includes(holding)
+                    (await contractReads()).some((c) =>
+                        c.params[0].data.toLowerCase().startsWith(holding)
                     ),
                 { label: "the page to read the account's holding" }
             );
@@ -838,7 +844,7 @@ test(
 );
 
 test(
-    "switching account re-reads the funds and ignores the earlier account's late answer",
+    "after an account switch the dialog reads the new account and ignores a late answer for the old one",
     { skip: !hasBuild },
     async () => {
         const next = "0x000000000000000000000000000000000000bEEF";
@@ -886,6 +892,10 @@ test(
                     handler([account]);
                 }
             }, next);
+            // The page reloads its listings through the new account's provider,
+            // which closes the dialog.
+            await modalBody(page).waitFor({ state: "detached" });
+            await openBuyModal(page);
             await waitForTextMatch(modalBody(page), /Your balance: 1\.0 WVC/);
 
             release();
@@ -898,6 +908,116 @@ test(
             assert.equal(await footerButton(page).isDisabled(), true);
         } finally {
             release();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a read overtaken by reopening the dialog does not replace the newer one",
+    { skip: !hasBuild },
+    async () => {
+        const answers = {
+            ...buyFixture({ allowance: PLENTY }),
+            ...paymentBalance(vc("1").toString()),
+        };
+        let release;
+        const held = new Promise((resolve) => (release = resolve));
+        let reads = 0;
+        let answered = false;
+        let working;
+        const { page, context } = await openNft(answers, {}, {
+            eth_call: async (body) => {
+                working ??= walletChainRpc(page);
+                const answer = await working.eth_call(body);
+                if (isPaymentCall(body, BALANCE_OF) && ++reads === 1) {
+                    await held;
+                    answered = true;
+                }
+                return answer;
+            },
+        });
+        try {
+            await openBuyModal(page);
+            await waitUntil(() => reads === 1, { label: "the first read" });
+            await page.getByRole("button", { name: "Close" }).click();
+            await setChainAnswers(page, paymentBalance(vc("7").toString()));
+            await openBuyModal(page);
+            await waitForTextMatch(modalBody(page), /Your balance: 7\.0 WVC/);
+
+            release();
+            await waitUntil(() => answered, { label: "the late answer" });
+            await page.waitForTimeout(500);
+            assert.match(
+                await modalBody(page).textContent(),
+                /Your balance: 7\.0 WVC/
+            );
+        } finally {
+            release();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a wrap still pending when the page reloads is not sent a second time",
+    { skip: !hasBuild },
+    async () => {
+        const answers = { ...buyFixture(), ...paymentBalance("0") };
+        const { page, context } = await openNft(answers, {
+            ...nativeBalance("10"),
+            receipt: null,
+        });
+        try {
+            await openBuyModal(page);
+            await clickFooter(page, wrapLabel);
+            await footerReads(page, /^Waiting for VinuChain/);
+            // The reload clears the mock's memory of the first wrap, so carry
+            // over what a real wallet would still know.
+            const { sent, nonce } = await page.evaluate(
+                () => window.__chainState
+            );
+            await page.reload({ waitUntil: "domcontentloaded" });
+            await page.evaluate(
+                (kept) => Object.assign(window.__chainState, kept),
+                { sent, nonce }
+            );
+            await connectWallet(page);
+
+            await openBuyModal(page);
+            await clickFooter(page, wrapLabel);
+            await waitForTextMatch(alerts(page), /still waiting on VinuChain/);
+            assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "on a phone the toasts leave every step's button reachable",
+    { skip: !hasBuild },
+    async () => {
+        const answers = { ...buyFixture(), ...paymentBalance("0") };
+        const { page, context } = await openNft(
+            answers,
+            nativeBalance("10"),
+            {},
+            {
+                viewport: { width: 375, height: 812 },
+                isMobile: true,
+                hasTouch: true,
+            }
+        );
+        try {
+            await openBuyModal(page);
+            // Playwright's click fails if anything covers the button.
+            await clickFooter(page, wrapLabel);
+            await clickFooter(page, approveLabel);
+            await clickFooter(page, /^Buy$/);
+            await waitForWalletCalls(page, "eth_sendTransaction", 3);
+            await checkedSends(page);
+        } finally {
             await context.close();
         }
     }

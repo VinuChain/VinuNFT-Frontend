@@ -237,11 +237,13 @@ test("the wrap fee is quoted for this owner and amount, and never guessed", asyn
     assert.equal(await quoteWrapFee(provider, OWNER, big(5)), null);
 });
 
-function fakeWallet(chainId) {
+function fakeWallet(chainId, { mined = 3, pending = 3 } = {}) {
     const sent = [];
     return {
         sent,
         send: async () => chainId,
+        getTransactionCount: async (_, tag) =>
+            tag === "pending" ? pending : mined,
         getSigner: () => ({
             sendTransaction: async (request) => sent.push(request),
         }),
@@ -261,6 +263,15 @@ test("a deposit is sent only while the wallet is on VinuChain", async () => {
     // Some wallets answer with a number or a decimal string.
     await requireVinuChain(fakeWallet(207));
     await requireVinuChain(fakeWallet("207"));
+});
+
+test("a deposit waits for the account's pending transactions", async () => {
+    const waiting = fakeWallet("0xcf", { mined: 3, pending: 4 });
+    await assert.rejects(
+        sendDeposit(waiting, OWNER, big(5)),
+        /still waiting on VinuChain/
+    );
+    assert.deepEqual(waiting.sent, []);
 });
 
 test("a read that never answers ends in an error", async () => {

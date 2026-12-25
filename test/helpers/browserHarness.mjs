@@ -564,7 +564,13 @@ export function installMockWallet(
                         case "eth_getLogs":
                             return state.logs;
                         case "eth_getTransactionCount":
-                            return hex(state.nonce);
+                            // Held pending, a sent transaction counts only
+                            // towards the pending nonce.
+                            return hex(
+                                params?.[1] === "latest" && !state.receipt
+                                    ? state.nonce - Object.keys(state.sent).length
+                                    : state.nonce
+                            );
                         case "eth_sendTransaction": {
                             const tx = params?.[0] ?? {};
                             const nonce = state.nonce++;

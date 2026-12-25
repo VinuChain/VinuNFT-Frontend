@@ -433,222 +433,226 @@ export default function BuyModal({
     const action = footer();
 
     return (
-        <ModalCard title="Buy NFT" onDismiss={() => closeModal(null, null)}>
-            <section className="modal-card-body">
-                <p>Listed quantity: {maxAmount}</p>
-                {sellerBalance < maxAmount ? (
-                    <p>Seller's balance: {sellerBalance}</p>
-                ) : (
-                    <></>
-                )}
-                <p>Price: {price}</p>
-                <ValidatedInput
-                    label="Amount"
-                    name="amount"
-                    type="number"
-                    step="1"
-                    min="1"
-                    // Not `disabled`: the form drops a disabled field's value.
-                    readOnly={busy || activity?.phase === "unknown"}
-                    errors={errors}
-                    register={register}
-                />
-                {hasValidTotal ? (
-                    <>
-                        <p>
-                            Total: {totalAmount} {paymentTokenSymbol}
-                        </p>
-                        {funds ? (
+        // Above the transaction toasts (z-index 9999). On a phone they span the
+        // bottom of the screen and covered the button for the next step, while
+        // this dialog already shows how each step went.
+        <div style={{ position: "relative", zIndex: 10000 }}>
+            <ModalCard title="Buy NFT" onDismiss={() => closeModal(null, null)}>
+                <section className="modal-card-body">
+                    <p>Listed quantity: {maxAmount}</p>
+                    {sellerBalance < maxAmount ? (
+                        <p>Seller's balance: {sellerBalance}</p>
+                    ) : (
+                        <></>
+                    )}
+                    <p>Price: {price}</p>
+                    <ValidatedInput
+                        label="Amount"
+                        name="amount"
+                        type="number"
+                        step="1"
+                        min="1"
+                        // Not `disabled`: the form drops a disabled field's value.
+                        readOnly={busy || activity?.phase === "unknown"}
+                        errors={errors}
+                        register={register}
+                    />
+                    {hasValidTotal ? (
+                        <>
                             <p>
-                                Your balance:{" "}
-                                {formatTokenAmount(funds.balance, paymentToken)}{" "}
-                                {paymentTokenSymbol}
-                                {plan.needsWrap
-                                    ? ` and ${formatVc(funds.native)} ${VC}`
-                                    : ""}
+                                Total: {totalAmount} {paymentTokenSymbol}
                             </p>
-                        ) : readFailed ? (
-                            <></>
-                        ) : (
-                            <p>Your balance: Loading...</p>
-                        )}
-                        {feeBreakdown ? (
-                            <div
-                                className="content is-small mt-2"
-                                data-testid="fee-breakdown"
-                            >
-                                <p className="mb-1">
-                                    <strong>Where your payment goes</strong>
+                            {funds ? (
+                                <p>
+                                    Your balance:{" "}
+                                    {formatTokenAmount(
+                                        funds.balance,
+                                        paymentToken
+                                    )}{" "}
+                                    {paymentTokenSymbol}
+                                    {plan.needsWrap
+                                        ? ` and ${formatVc(funds.native)} ${VC}`
+                                        : ""}
                                 </p>
-                                <ul className="mb-1">
-                                    <li>
-                                        Creator royalty (
-                                        {bpsToPercent(royaltyBps)}%):{" "}
-                                        {formatTokenAmount(
-                                            feeBreakdown.creatorFee.toString(),
-                                            paymentToken
-                                        )}{" "}
-                                        {paymentTokenSymbol}
-                                    </li>
-                                    <li>
-                                        Platform fee (
-                                        {bpsToPercent(platformFeeBps)}%):{" "}
-                                        {formatTokenAmount(
-                                            feeBreakdown.platformFee.toString(),
-                                            paymentToken
-                                        )}{" "}
-                                        {paymentTokenSymbol}
-                                    </li>
-                                    <li>
-                                        Seller receives:{" "}
-                                        {formatTokenAmount(
-                                            feeBreakdown.sellerProceeds.toString(),
-                                            paymentToken
-                                        )}{" "}
-                                        {paymentTokenSymbol}
-                                    </li>
-                                </ul>
-                                <p className="is-italic">
-                                    You pay {totalAmount} {paymentTokenSymbol}{" "}
-                                    in total. The royalty is taken from the
-                                    amount left after the platform fee.
-                                </p>
-                            </div>
-                        ) : (
-                            <></>
-                        )}
-                        <BridgeShortcut
-                            token={paymentTokenSymbol}
-                            direction="into"
-                            variant="quiet"
-                        />
-                    </>
-                ) : (
-                    <p>Total: </p>
-                )}
-                {readFailed || quoteFailed ? (
-                    <div
-                        className="notification is-danger mt-4"
-                        role="alert"
-                        data-testid="buy-read-error"
-                    >
-                        <p>
-                            <b>Error</b>:{" "}
-                            {readFailed
-                                ? "We couldn't read your balance from VinuChain."
-                                : "We couldn't get the network fee for the wrap from VinuChain."}{" "}
-                            Check your connection and try again.
-                        </p>
-                        <button
-                            type="button"
-                            className="button is-small mt-2"
-                            onClick={retryReads}
-                        >
-                            Retry
-                        </button>
-                    </div>
-                ) : (
-                    <></>
-                )}
-                {hasValidTotal && plan && !busy && !plan.affordable ? (
-                    <p className="notification is-danger">
-                        <b>Error</b>: Insufficient balance.{" "}
-                        {plan.needsWrap && quote?.fee
-                            ? `Wrapping also needs about ${formatVc(
-                                  quote.fee
-                              )} ${VC} for the network fee. `
-                            : ""}
-                        <BridgeShortcut
-                            token={paymentTokenSymbol}
-                            direction="into"
-                            variant="danger"
-                        >
-                            Bridge {paymentTokenSymbol} to VinuChain
-                        </BridgeShortcut>
-                    </p>
-                ) : (
-                    <></>
-                )}
-                {hasValidTotal && plan && (busy || plan.affordable) ? (
-                    <ol
-                        className="mt-4 ml-5"
-                        aria-label="Steps to buy"
-                        aria-live="polite"
-                        data-testid="buy-steps"
-                    >
-                        {plan.steps.map((step) => (
-                            <li
-                                key={step.id}
-                                className="mb-2"
-                                data-step={step.id}
-                                data-state={stepState(step)}
-                            >
-                                {stepLabels[step.id]}:{" "}
-                                <strong>{STATE_LABELS[stepState(step)]}</strong>
-                                {step.id === "wrap" && plan.needsWrap ? (
-                                    <p className="is-size-7">
-                                        {quote?.fee
-                                            ? `Network fee: about ${formatVc(
-                                                  quote.fee
-                                              )} ${VC}. Approving and buying each have their own fee, so keep some ${VC} for them.`
-                                            : quoteFailed
-                                            ? "Network fee: unavailable"
-                                            : "Network fee: Loading..."}
+                            ) : readFailed ? (
+                                <></>
+                            ) : (
+                                <p>Your balance: Loading...</p>
+                            )}
+                            {feeBreakdown ? (
+                                <div
+                                    className="content is-small mt-2"
+                                    data-testid="fee-breakdown"
+                                >
+                                    <p className="mb-1">
+                                        <strong>Where your payment goes</strong>
                                     </p>
-                                ) : (
-                                    <></>
-                                )}
-                            </li>
-                        ))}
-                    </ol>
-                ) : (
-                    <></>
-                )}
-                {activity?.phase === "failed" ? (
-                    <p
-                        className="notification is-danger"
-                        role="alert"
-                        style={{ overflowWrap: "anywhere" }}
+                                    <ul className="mb-1">
+                                        <li>
+                                            Creator royalty (
+                                            {bpsToPercent(royaltyBps)}%):{" "}
+                                            {formatTokenAmount(
+                                                feeBreakdown.creatorFee.toString(),
+                                                paymentToken
+                                            )}{" "}
+                                            {paymentTokenSymbol}
+                                        </li>
+                                        <li>
+                                            Platform fee (
+                                            {bpsToPercent(platformFeeBps)}%):{" "}
+                                            {formatTokenAmount(
+                                                feeBreakdown.platformFee.toString(),
+                                                paymentToken
+                                            )}{" "}
+                                            {paymentTokenSymbol}
+                                        </li>
+                                        <li>
+                                            Seller receives:{" "}
+                                            {formatTokenAmount(
+                                                feeBreakdown.sellerProceeds.toString(),
+                                                paymentToken
+                                            )}{" "}
+                                            {paymentTokenSymbol}
+                                        </li>
+                                    </ul>
+                                    <p className="is-italic">
+                                        You pay {totalAmount}{" "}
+                                        {paymentTokenSymbol} in total. The
+                                        royalty is taken from the amount left
+                                        after the platform fee.
+                                    </p>
+                                </div>
+                            ) : (
+                                <></>
+                            )}
+                            <BridgeShortcut
+                                token={paymentTokenSymbol}
+                                direction="into"
+                                variant="quiet"
+                            />
+                        </>
+                    ) : (
+                        <p>Total: </p>
+                    )}
+                    {readFailed || quoteFailed ? (
+                        <div
+                            className="notification is-danger mt-4"
+                            role="alert"
+                            data-testid="buy-read-error"
+                        >
+                            <p>
+                                <b>Error</b>:{" "}
+                                {readFailed
+                                    ? "We couldn't read your balance from VinuChain."
+                                    : "We couldn't get the network fee for the wrap from VinuChain."}{" "}
+                                Check your connection and try again.
+                            </p>
+                            <button
+                                type="button"
+                                className="button is-small mt-2"
+                                onClick={retryReads}
+                            >
+                                Retry
+                            </button>
+                        </div>
+                    ) : (
+                        <></>
+                    )}
+                    {hasValidTotal && plan && !busy && !plan.affordable ? (
+                        <p className="notification is-danger mt-4">
+                            <b>Error</b>: Insufficient balance.{" "}
+                            {plan.needsWrap && quote?.fee
+                                ? `Wrapping also needs about ${formatVc(
+                                      quote.fee
+                                  )} ${VC} for the network fee. `
+                                : ""}
+                        </p>
+                    ) : (
+                        <></>
+                    )}
+                    {hasValidTotal && plan && (busy || plan.affordable) ? (
+                        <ol
+                            className="mt-4 ml-5"
+                            aria-label="Steps to buy"
+                            aria-live="polite"
+                            data-testid="buy-steps"
+                        >
+                            {plan.steps.map((step) => (
+                                <li
+                                    key={step.id}
+                                    className="mb-2"
+                                    data-step={step.id}
+                                    data-state={stepState(step)}
+                                >
+                                    {stepLabels[step.id]}:{" "}
+                                    <strong>
+                                        {STATE_LABELS[stepState(step)]}
+                                    </strong>
+                                    {step.id === "wrap" && plan.needsWrap ? (
+                                        <p className="is-size-7">
+                                            {quote?.fee
+                                                ? `Network fee: about ${formatVc(
+                                                      quote.fee
+                                                  )} ${VC}. Approving and buying each have their own fee, so keep some ${VC} for them.`
+                                                : quoteFailed
+                                                ? "Network fee: unavailable"
+                                                : "Network fee: Loading..."}
+                                        </p>
+                                    ) : (
+                                        <></>
+                                    )}
+                                </li>
+                            ))}
+                        </ol>
+                    ) : (
+                        <></>
+                    )}
+                    {activity?.phase === "failed" ? (
+                        <p
+                            className="notification is-danger"
+                            role="alert"
+                            style={{ overflowWrap: "anywhere" }}
+                        >
+                            <b>Error</b>: {activity.message}
+                            {activity.run.step === "approve" && wrapped
+                                ? " Your wrapped WVC is in your wallet."
+                                : ""}
+                        </p>
+                    ) : (
+                        <></>
+                    )}
+                    {activity?.phase === "unknown" ? (
+                        <p className="notification is-warning" role="alert">
+                            Your wallet sent this step, but we couldn't read its
+                            result. Check again before you do anything else, so
+                            you don't pay twice. If your wallet says it was
+                            cancelled, reload this page.
+                        </p>
+                    ) : (
+                        <></>
+                    )}
+                    {validAmount() ? (
+                        <></>
+                    ) : (
+                        <p className="notification is-danger">
+                            <b>Error</b>:
+                            {watchAmount <= maxAmount
+                                ? ` Cannot buy more tokens than the seller's balance (${sellerBalance}).`
+                                : ` Cannot buy more tokens than the listed amount (${maxAmount}).`}
+                        </p>
+                    )}
+                </section>
+                <footer className="modal-card-foot">
+                    <button
+                        className="button is-black"
+                        disabled={action.disabled}
+                        onClick={action.onClick}
+                        style={{ height: "auto", whiteSpace: "normal" }}
                     >
-                        <b>Error</b>: {activity.message}
-                        {activity.run.step === "approve" && wrapped
-                            ? " Your wrapped WVC is in your wallet."
-                            : ""}
-                    </p>
-                ) : (
-                    <></>
-                )}
-                {activity?.phase === "unknown" ? (
-                    <p className="notification is-warning" role="alert">
-                        Your wallet sent this step, but we couldn't read its
-                        result. Check again before you do anything else, so you
-                        don't pay twice. If your wallet says it was cancelled,
-                        reload this page.
-                    </p>
-                ) : (
-                    <></>
-                )}
-                {validAmount() ? (
-                    <></>
-                ) : (
-                    <p className="notification is-danger">
-                        <b>Error</b>:
-                        {watchAmount <= maxAmount
-                            ? ` Cannot buy more tokens than the seller's balance (${sellerBalance}).`
-                            : ` Cannot buy more tokens than the listed amount (${maxAmount}).`}
-                    </p>
-                )}
-            </section>
-            <footer className="modal-card-foot">
-                <button
-                    className="button is-black"
-                    disabled={action.disabled}
-                    onClick={action.onClick}
-                    style={{ height: "auto", whiteSpace: "normal" }}
-                >
-                    {action.label}
-                </button>
-            </footer>
-        </ModalCard>
+                        {action.label}
+                    </button>
+                </footer>
+            </ModalCard>
+        </div>
     );
 }

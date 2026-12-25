@@ -137,11 +137,29 @@ export async function requireVinuChain(walletProvider) {
 }
 
 /**
+ * Refuse while the account still has a transaction waiting to be mined. It may
+ * be a wrap that the balance does not show yet, sent before a reload or from
+ * another dialog, and a second one would wrap the same amount twice.
+ */
+export async function requireNothingPending(walletProvider, owner) {
+    const [mined, sent] = await Promise.all([
+        walletProvider.getTransactionCount(owner, "latest"),
+        walletProvider.getTransactionCount(owner, "pending"),
+    ]);
+    if (sent > mined) {
+        throw new Error(
+            "Your account has a transaction still waiting on VinuChain. Try again once it finishes."
+        );
+    }
+}
+
+/**
  * Wrap exactly `amount` of `owner`'s VC into WVC. Naming the owner makes ethers
  * refuse if the wallet has moved to another account.
  */
 export async function sendDeposit(walletProvider, owner, amount) {
     await requireVinuChain(walletProvider);
+    await requireNothingPending(walletProvider, owner);
     return walletProvider.getSigner().sendTransaction({
         ...depositRequest(amount),
         from: owner,
