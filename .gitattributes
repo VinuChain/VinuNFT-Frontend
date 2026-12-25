@@ -1,0 +1,4 @@
+# scripts/sync-deployment.mjs and its tests compare these byte-for-byte with
+# LF output; core.autocrlf=true would otherwise check them out as CRLF on Windows.
+src/abis/*.json text eol=lf
+src/config.js text eol=lf
