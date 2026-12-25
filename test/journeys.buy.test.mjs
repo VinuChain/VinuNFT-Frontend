@@ -151,9 +151,12 @@ const moveWallet = (page, account, { announce }) =>
 
 const closeDialog = (page) =>
     page.getByRole("button", { name: "Close" }).click();
+/** In a new block, because ethers looks for receipts only when one arrives. */
 const mineEverything = (page, receipt) =>
     page.evaluate((r) => {
-        window.__chainState.receipt = r;
+        const chain = window.__chainState;
+        chain.receipt = r;
+        chain.blockNumber = `0x${(Number(chain.blockNumber) + 1).toString(16)}`;
     }, receipt);
 const toastReads = (page, label) =>
     waitForTextMatch(page.locator(".Toastify__toast").first(), label);
@@ -1041,17 +1044,28 @@ test(
     "Retry on the item page reads the listings and the owned amount again",
     { skip: !hasBuild },
     async () => {
+        const state = (price, amount) =>
+            buyFixture({
+                listings: [
+                    { paymentToken: "wvc", price, seller: SELLER, amount: 4 },
+                ],
+                balances: { [SELLER]: 10, [TEST_ACCOUNT]: amount },
+            });
         // The harness serves no media, so the page offers its Retry.
         const { page, context } = await openNft({
-            ...buyFixture({ balances: { [SELLER]: 10, [TEST_ACCOUNT]: 3 } }),
+            ...state(PRICE, 3),
             ...paymentBalance("0"),
         });
-        const owned = page.getByText("Owned: 3", { exact: true });
+        const owned = (amount) =>
+            page.getByText(`Owned: ${amount}`, { exact: true });
         try {
             await buyButton(page).waitFor();
-            await owned.waitFor();
+            await owned(3).waitFor();
+            // New answers, so what was on screen before can't pass for them.
+            await setChainAnswers(page, state("4.5", 5));
             await page.getByRole("button", { name: "Retry" }).first().click();
-            await owned.waitFor();
+            await owned(5).waitFor();
+            await waitForTextMatch(page.locator("body"), /4\.5 WVC/);
             await openBuyModal(page);
         } finally {
             await context.close();
