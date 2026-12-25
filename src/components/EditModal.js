@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useForm } from "react-hook-form";
 import Joi from "joi";
 import { joiResolver } from "@hookform/resolvers/joi";
+import { addAmounts, minAmount, subtractAmounts } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import config from "../config";
@@ -22,8 +23,8 @@ export default function EditModal({
     oldPrice,
     paymentToken,
 }) {
-    const effectiveAvailableAmount = Math.min(
-        availableAmount + oldAmount,
+    const effectiveAvailableAmount = minAmount(
+        addAmounts(availableAmount, oldAmount),
         balance
     );
 
@@ -64,9 +65,14 @@ export default function EditModal({
             }. `;
         }
 
-        message += `Proceeding will use ${
-            watchAmount - effectiveAvailableAmount
-        } token${watchAmount - effectiveAvailableAmount == 1 ? "" : "s"} `;
+        message += `Proceeding will use ${subtractAmounts(
+            watchAmount,
+            effectiveAvailableAmount
+        )} token${
+            subtractAmounts(watchAmount, effectiveAvailableAmount) == 1
+                ? ""
+                : "s"
+        } `;
         message +=
             "tied to existing listings, making some listings unfulfillable.";
 
@@ -87,14 +93,14 @@ export default function EditModal({
         >
             <section className="modal-card-body">
                 <p>
-                    Current listing: {oldAmount} for {oldPrice}{" "}
+                    Current listing: {oldAmount?.toString()} for {oldPrice}{" "}
                     {config.tokens[paymentToken].symbol}
                 </p>
-                <p>Balance: {balance}</p>
+                <p>Balance: {balance?.toString()}</p>
                 {balance != effectiveAvailableAmount ? (
                     <p>
                         Available (not listed) balance:{" "}
-                        {effectiveAvailableAmount}
+                        {effectiveAvailableAmount?.toString()}
                     </p>
                 ) : (
                     <></>
@@ -174,7 +180,7 @@ export default function EditModal({
                 </div>
 
                 {editAmount &&
-                watchAmount > Math.min(balance, effectiveAvailableAmount) ? (
+                watchAmount > minAmount(balance, effectiveAvailableAmount) ? (
                     watchAmount <= balance ? (
                         <p className="notification is-warning">
                             <b>Warning</b>: {warningMessage()}
@@ -182,7 +188,7 @@ export default function EditModal({
                     ) : (
                         <p className="notification is-danger">
                             <b>Error</b>: Cannot list more tokens than you own (
-                            {balance}).
+                            {balance?.toString()}).
                         </p>
                     )
                 ) : (

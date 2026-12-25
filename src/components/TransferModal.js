@@ -1,6 +1,7 @@
 import React from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
+import { subtractAmounts } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import ModalCard from "./ModalCard";
@@ -45,9 +46,12 @@ export default function TransferModal({
                     A gift is final. Only the recipient can send these tokens
                     back.
                 </p>
-                <p>Balance: {balance}</p>
+                <p>Balance: {balance?.toString()}</p>
                 {balance != availableAmount ? (
-                    <p>Available (not listed) balance: {availableAmount}</p>
+                    <p>
+                        Available (not listed) balance:{" "}
+                        {availableAmount?.toString()}
+                    </p>
                 ) : (
                     <></>
                 )}
@@ -69,12 +73,20 @@ export default function TransferModal({
                 />
                 {watchAmount > availableAmount && watchAmount <= balance ? (
                     <p className="notification is-warning">
-                        <b>Warning</b>: You only have {availableAmount} "free"
-                        (not tied to listings) token
+                        <b>Warning</b>: You only have{" "}
+                        {availableAmount?.toString()} "free" (not tied to
+                        listings) token
                         {availableAmount == 1 ? "" : "s"}. Proceeding will use{" "}
-                        {watchAmount - availableAmount} token
-                        {watchAmount - availableAmount == 1 ? "" : "s"} tied to
-                        existing listings, making some listings unfulfillable.
+                        {subtractAmounts(
+                            watchAmount,
+                            availableAmount
+                        ).toString()}{" "}
+                        token
+                        {subtractAmounts(watchAmount, availableAmount) == 1
+                            ? ""
+                            : "s"}{" "}
+                        tied to existing listings, making some listings
+                        unfulfillable.
                     </p>
                 ) : (
                     <></>
@@ -82,7 +94,7 @@ export default function TransferModal({
                 {watchAmount > balance ? (
                     <p className="notification is-danger">
                         <b>Error</b>: Cannot gift more tokens than you own (
-                        {balance}).
+                        {balance?.toString()}).
                     </p>
                 ) : (
                     <></>

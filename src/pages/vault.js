@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { exactNumber } from "../common/amounts";
 import { useReadProvider, useWalletProvider } from "../common/provider";
 import { NFTCard } from "../components";
 import InfiniteScroll from "react-infinite-scroll-component";
@@ -107,7 +108,7 @@ export default function Vault() {
             const balances = await Promise.all(
                 nftIds.map(async (nftId) => [
                     nftId,
-                    (await contract.balanceOf(address, nftId)).toNumber(),
+                    exactNumber(await contract.balanceOf(address, nftId)),
                 ])
             );
 

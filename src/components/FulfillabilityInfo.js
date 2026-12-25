@@ -1,9 +1,13 @@
 import React from "react";
 import ReactTooltip from "react-tooltip";
+import { addAmounts } from "../common/amounts";
 
 export default function FulfillabilityInfo({ group }) {
     const totalListedAmount = (group) =>
-        group.listings.reduce((acc, listing) => acc + listing.amount, 0);
+        group.listings.reduce(
+            (acc, listing) => addAmounts(acc, listing.amount),
+            0
+        );
 
     return (
         <div>
@@ -26,7 +30,8 @@ export default function FulfillabilityInfo({ group }) {
                         data-effect="solid"
                         data-place="bottom"
                     >
-                        Partially fulfillable ({group.sellerBalance} available)
+                        Partially fulfillable ({group.sellerBalance.toString()}{" "}
+                        available)
                     </span>
                 )
             ) : null}

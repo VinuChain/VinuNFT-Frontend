@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
+import { minAmount } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { ethers } from "ethers";
@@ -131,7 +132,7 @@ export default function BuyModal({
 
     const watchAmount = watch("amount", defaultValues.amount);
 
-    const validAmount = () => watchAmount <= Math.min(maxAmount, sellerBalance);
+    const validAmount = () => watchAmount <= minAmount(maxAmount, sellerBalance);
 
     const closeModal = (data) => {
         if (data) {
@@ -580,9 +581,9 @@ export default function BuyModal({
         <div style={{ position: "relative", zIndex: 10000 }}>
             <ModalCard title="Buy NFT" onDismiss={() => closeModal(null, null)}>
                 <section className="modal-card-body">
-                    <p>Listed quantity: {maxAmount}</p>
+                    <p>Listed quantity: {maxAmount?.toString()}</p>
                     {sellerBalance < maxAmount ? (
-                        <p>Seller's balance: {sellerBalance}</p>
+                        <p>Seller's balance: {sellerBalance?.toString()}</p>
                     ) : (
                         <></>
                     )}

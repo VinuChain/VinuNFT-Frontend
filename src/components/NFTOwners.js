@@ -10,7 +10,7 @@ export default function NFTOwners({ balances }) {
                     return (
                         <div key={index}>
                             <p className="is-size-6">
-                                {balances[owner]} <span>×</span>{" "}
+                                {balances[owner].toString()} <span>×</span>{" "}
                                 <span>
                                     <Address
                                         address={owner}

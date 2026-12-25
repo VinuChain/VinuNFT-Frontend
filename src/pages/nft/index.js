@@ -1,6 +1,7 @@
 import React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
+import { exactNumber, subtractAmounts } from "../../common/amounts";
 import {
     defaultReadProvider,
     useReadProvider,
@@ -515,7 +516,10 @@ function NFTDetail({ location }) {
 
         for (const listing of activeListings()) {
             if (listing.seller == address) {
-                _availableAmount -= listing.amount;
+                _availableAmount = subtractAmounts(
+                    _availableAmount,
+                    listing.amount
+                );
             }
         }
 
@@ -553,7 +557,7 @@ function NFTDetail({ location }) {
                         .listings(nftAddress, id, i)
                         .then((listing) =>
                             newListings.push({
-                                amount: listing.amount.toNumber(),
+                                amount: exactNumber(listing.amount),
                                 price: formatTokenAmount(
                                     listing.price,
                                     tokenAddressToId[listing.paymentToken]
@@ -599,7 +603,7 @@ function NFTDetail({ location }) {
             if (isStale()) return;
             setListingSellerBalances((currentBalance) => ({
                 ...currentBalance,
-                [sellerAddress]: balance.toNumber(),
+                [sellerAddress]: exactNumber(balance),
             }));
         } catch (e) {
             if (isStale()) return;
@@ -1022,14 +1026,17 @@ function NFTDetail({ location }) {
                                     {userBalance() !== null ? (
                                         userBalance() != 0 ? (
                                             <div>
-                                                <p>Owned: {userBalance()}</p>
+                                                <p>
+                                                    Owned:{" "}
+                                                    {userBalance()?.toString()}
+                                                </p>
                                                 {userAvailableAmount() ===
                                                 null ? (
                                                     <Skeleton />
                                                 ) : (
                                                     <p>
                                                         Not listed:{" "}
-                                                        {userAvailableAmount()}
+                                                        {userAvailableAmount().toString()}
                                                     </p>
                                                 )}
                                                 <div className="is-flex is-justify-content-center">

@@ -16,7 +16,7 @@ export default function Listing({ price, amount, children, paymentToken }) {
                 </div>
                 <div className="has-text-centered">
                     <p className="is-size-7">LIST AMOUNT</p>
-                    <p className="is-size-5">{amount}</p>
+                    <p className="is-size-5">{amount?.toString()}</p>
                 </div>
             </div>
             {children}

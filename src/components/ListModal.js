@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
+import { minAmount, subtractAmounts } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { useTransactionHelper } from "../common/transaction_status";
@@ -157,8 +158,11 @@ export default function ListModal({
             }. `;
         }
 
-        message += `Proceeding will use ${watchAmount - availableAmount} token${
-            watchAmount - availableAmount == 1 ? "" : "s"
+        message += `Proceeding will use ${subtractAmounts(
+            watchAmount,
+            availableAmount
+        )} token${
+            subtractAmounts(watchAmount, availableAmount) == 1 ? "" : "s"
         } `;
         message +=
             "tied to existing listings, making some listings unfulfillable.";
@@ -274,9 +278,12 @@ export default function ListModal({
             onDismiss={() => closeModal(null, null, null)}
         >
             <section className="modal-card-body">
-                <p>Balance: {balance}</p>
+                <p>Balance: {balance?.toString()}</p>
                 {balance != availableAmount ? (
-                    <p>Available (not listed) balance: {availableAmount}</p>
+                    <p>
+                        Available (not listed) balance:{" "}
+                        {availableAmount?.toString()}
+                    </p>
                 ) : (
                     <></>
                 )}
@@ -387,7 +394,7 @@ export default function ListModal({
                     <></>
                 )}
 
-                {watchAmount > Math.min(balance, availableAmount) ? (
+                {watchAmount > minAmount(balance, availableAmount) ? (
                     watchAmount <= balance ? (
                         <p className="notification is-warning">
                             <b>Warning</b>: {warningMessage()}
@@ -395,7 +402,7 @@ export default function ListModal({
                     ) : (
                         <p className="notification is-danger">
                             <b>Error</b>: Cannot list more tokens than you own (
-                            {balance}).
+                            {balance?.toString()}).
                         </p>
                     )
                 ) : (
