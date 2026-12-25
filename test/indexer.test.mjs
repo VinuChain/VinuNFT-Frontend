@@ -143,45 +143,30 @@ test("per-token first and last block are indexed", () => {
 // identity, idempotency and reorg rewind
 // ---------------------------------------------------------------------------
 
+const batchMint = {
+    event: "TransferBatch",
+    address: TEXT,
+    blockNumber: 10,
+    transactionIndex: 0,
+    logIndex: 2,
+    transactionHash: "0xbatch",
+    args: {
+        operator: ALICE,
+        from: ZERO,
+        to: BOB,
+        ids: [ethers.BigNumber.from(1), ethers.BigNumber.from(2)],
+        values: [ethers.BigNumber.from(3), ethers.BigNumber.from(4)],
+    },
+};
+
 test("eventId distinguishes the entries expanded from one TransferBatch", () => {
-    const batch = {
-        event: "TransferBatch",
-        address: TEXT,
-        blockNumber: 10,
-        transactionIndex: 0,
-        logIndex: 2,
-        transactionHash: "0xbatch",
-        args: {
-            operator: ALICE,
-            from: ZERO,
-            to: BOB,
-            ids: [ethers.BigNumber.from(1), ethers.BigNumber.from(2)],
-            values: [ethers.BigNumber.from(3), ethers.BigNumber.from(4)],
-        },
-    };
-    const ids = normaliseEvent(batch).map(eventId);
+    const ids = normaliseEvent(batchMint).map(eventId);
     assert.equal(new Set(ids).size, 2, "a sub-index collision drops half a batch");
     assert.deepEqual(ids, ["10:0:2:0", "10:0:2:1"]);
 });
 
 test("a batch mint folds into balances for every id it carries", () => {
-    const state = ingest(emptyState(), [
-        {
-            event: "TransferBatch",
-            address: TEXT,
-            blockNumber: 10,
-            transactionIndex: 0,
-            logIndex: 0,
-            transactionHash: "0xbatch",
-            args: {
-                operator: ALICE,
-                from: ZERO,
-                to: BOB,
-                ids: [ethers.BigNumber.from(1), ethers.BigNumber.from(2)],
-                values: [ethers.BigNumber.from(3), ethers.BigNumber.from(4)],
-            },
-        },
-    ]);
+    const state = ingest(emptyState(), [batchMint]);
     assert.equal(state.balances["text:1"][BOB], 3);
     assert.equal(state.balances["text:2"][BOB], 4);
 });
@@ -692,6 +677,10 @@ test("the version constant is actually read, and garbage deserialises empty", ()
 //
 // Skipped by default so `yarn test` stays hermetic and a throttled public RPC
 // can never redden the gate. Run with VINUNFT_LIVE_RECONCILE=1.
+//
+// The fold stops at the fixture's block but the reads are current, because the
+// public node keeps no state that old. A trade after that block makes this fail
+// until the fixture is captured again.
 // ---------------------------------------------------------------------------
 
 test(

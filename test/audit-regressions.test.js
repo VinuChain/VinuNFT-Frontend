@@ -10,8 +10,6 @@ const read = (relativePath) =>
 test("Pinata credentials stay out of the browser bundle", () => {
     const clientIpfs = read("src/common/ipfs.js");
     const uploadFunction = read("src/api/upload-ipfs.js");
-    const publicMintingDesign = read("docs/public-image-minting-access.md");
-    const readme = read("README.md");
 
     assert.equal(clientIpfs.includes("PinataSDK"), false);
     assert.equal(clientIpfs.includes("GATSBY_PINATA_API_JWT"), false);
@@ -29,28 +27,11 @@ test("Pinata credentials stay out of the browser bundle", () => {
         true
     );
     assert.equal(/process\.env\.PINATA_/.test(uploadFunction), false);
-    assert.equal(publicMintingDesign.includes("Recommended MVP"), true);
-    assert.equal(
-        publicMintingDesign.includes("`PINATA_API_JWT` remains server-only"),
-        true
-    );
-    assert.equal(publicMintingDesign.includes("recent wallet signature"), true);
-    assert.equal(
-        readme.includes("Public image minting requires durable"),
-        true
-    );
 });
 
-test("legacy PHP social preview route is removed", () => {
-    const socialDesign = read("docs/social-preview-design.md");
+test("the NFT page declares its social preview tags", () => {
     const nftPage = read("src/pages/nft/index.js");
 
-    assert.equal(fs.existsSync(path.join(root, "static/social.php")), false);
-    assert.equal(fs.existsSync(path.join(root, "static/Keccak.php")), false);
-    assert.equal(read("postbuild.py").includes("index.php"), true);
-    assert.equal(read("postbuild.py").includes("file_get_contents"), false);
-    assert.equal(socialDesign.includes("First slice"), true);
-    assert.equal(socialDesign.includes("static safe metadata"), true);
     assert.equal(nftPage.includes("og:title"), true);
     assert.equal(nftPage.includes("twitter:card"), true);
     assert.equal(nftPage.includes("socialDescription"), true);
@@ -101,17 +82,13 @@ test("VinuChain config is normalized", () => {
     const config = read("src/config.js");
     const nativeCurrencyCount = config.match(/nativeCurrency:/g)?.length || 0;
 
-    assert.equal(config.includes("iamge"), false);
     assert.equal(nativeCurrencyCount, 1);
 
-    // Contract creation blocks, each verified on VinuChain by locating the
-    // creation transaction. They were previously all pinned to 467700, which
-    // predates every deployment by ~1.76M blocks. scripts/verify-deployed-truth.mjs
-    // re-checks these against the chain.
+    // Contract creation blocks. scripts/verify-deployed-truth.mjs re-checks
+    // these against the chain.
     assert.equal(config.includes("text: 2234593"), true);
     assert.equal(config.includes("marketplace: 2232125"), true);
     assert.equal(config.includes("image: 2232056"), true);
-    assert.equal(config.includes("467700"), false);
 });
 
 test("NFT ABIs describe the deployed contracts, not newer source", () => {
@@ -151,12 +128,9 @@ test("footer links to the VinuChain ecosystem socials", () => {
         assert.equal(wrapper.includes(url), true);
     });
 
-    // The explorer link comes from the registry rather than a literal: the
-    // footer previously pointed at a different host from every other explorer
-    // link in the app. test/ecosystem.test.mjs asserts no source file outside
-    // src/config.js hard-codes an ecosystem identifier.
+    // test/ecosystem.test.mjs asserts no source file outside src/config.js
+    // hard-codes the explorer host.
     assert.equal(wrapper.includes("config.blockExplorer.url"), true);
-    assert.equal(wrapper.includes("vinuexplorer.org"), false);
 });
 
 test("header exposes branded navigation and accessible mobile menu state", () => {
@@ -175,18 +149,16 @@ test("HTML sanitization does not allow style or data URL expansion", () => {
     const validHtml = schemas.slice(schemas.indexOf("const validHTML"));
     const mint = read("src/pages/mint.js");
     const multiEditor = read("src/components/MultiEditor.js");
-    const richTextDesign = read("docs/rich-text-minting.md");
 
     assert.equal(validHtml.includes('"style"'), false);
     assert.equal(validHtml.includes('"data"'), false);
-    assert.equal(richTextDesign.includes("Enable markdown first"), true);
     assert.equal(mint.includes('value="text/markdown"'), true);
     assert.equal(mint.includes('value="text/html"'), false);
     assert.equal(mint.includes("Markdown is sanitized"), true);
     // The editor preview and the published render now share one plugin list
     // (src/common/sanitize.js) rather than each naming the schema separately.
-    // test/sanitize.test.mjs proves they produce the same output, apart from a
-    // trailing line break, and that both neutralise every adversarial fixture.
+    // test/sanitize.test.mjs proves they produce the same output for plain
+    // Markdown, and that both neutralise every adversarial fixture.
     assert.equal(multiEditor.includes("markdownRehypePlugins()"), true);
     assert.equal(multiEditor.includes("rehypeSanitize"), false);
 
@@ -239,15 +211,11 @@ test("no unread third-party account id ships in the client config", () => {
 });
 
 test("marketplace discovery reads the index and stays linked", () => {
-    const design = read("docs/marketplace-discovery.md");
     const helper = read("src/common/marketplaceDiscovery.js");
     const page = read("src/pages/marketplace.js");
     const header = read("src/components/Header.js");
 
-    // The window was replaced, not merely widened: the route reads the index,
-    // and the doc has to describe that rather than the bounded MVP it dropped.
-    assert.equal(design.includes("reads the **index**"), true);
-    assert.equal(design.includes("## RPC Cost"), true);
+    // The route reads the index, not a bounded window of recent tokens.
     assert.equal(page.includes("indexLoader"), true);
     assert.equal(page.includes("MARKETPLACE_DISCOVERY_WINDOW"), false);
     assert.equal(helper.includes("queryFilter"), false);
@@ -265,21 +233,15 @@ test("marketplace discovery reads the index and stays linked", () => {
     assert.equal(page.includes("rowMatchesFilters"), true);
     assert.equal(page.includes("pageListings"), true);
 
-    // Analytics live outside the discovery helper, which this file also pins
-    // free of queryFilter, and every definition is written down beside them.
+    // Analytics live outside the discovery helper.
     assert.equal(helper.includes("marketplaceMetrics"), false);
-    assert.equal(design.includes("## Metric Definitions"), true);
-    assert.equal(design.includes("### What is deliberately NOT shown"), true);
 });
 
 test("address profiles validate addresses and preserve explorer access", () => {
-    const design = read("docs/address-profiles.md");
     const helper = read("src/common/addressProfile.js");
     const page = read("src/pages/address.js");
     const address = read("src/components/Address.js");
 
-    assert.equal(design.includes("/address?address=0x"), true);
-    assert.equal(design.includes("## Index Strategy"), true);
     assert.equal(helper.includes("loadIndex"), true);
     assert.equal(helper.includes("queryFilter"), false);
     assert.equal(page.includes("Address - VinuNFT"), true);

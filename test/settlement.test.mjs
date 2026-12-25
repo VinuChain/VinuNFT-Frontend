@@ -48,7 +48,7 @@ test("the royalty is taken from the remainder, not from the original price", () 
 
 test("legs sum exactly at prices where integer division truncates", () => {
     // The prices the contract's own invariant suite uses, plus awkward ones.
-    for (const total of [1, 3, 7, 19, 99, 100, 333, 1001, 999999, 1, 2]) {
+    for (const total of [1, 2, 3, 7, 19, 99, 100, 333, 1001, 999999]) {
         for (const bps of [0, 1, 250, 500, 999, 1000]) {
             const remainder = BN(total).sub(BN(total).mul(bps).div(10000));
             for (const royaltyBps of [0, 250, 1000, 10000]) {

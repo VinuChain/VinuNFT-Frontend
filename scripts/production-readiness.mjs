@@ -164,6 +164,7 @@ const probes = {
     async ownership() {
         const [author, supply, uri] = await Promise.all([
             text.authorOf(1),
+            // Ambiguous, so ethers throws, if the ABI ever gains totalSupply().
             text.totalSupply(1),
             text.uri(1),
         ]);
@@ -174,9 +175,6 @@ const probes = {
             notes.push("ownership: the author of text token 1 no longer holds any of it (transferred or burnt)");
         }
         if (!uri) throw new Error("uri(1) is empty");
-        // Named overload: an ABI carrying a zero-argument totalSupply() would
-        // make the bare call above ambiguous, which is the trap this release's
-        // sync tooling exists to prevent.
         return `text#1 author ${author.slice(0, 10)}…, supply ${supply}, holder balance ${balance}`;
     },
 
@@ -365,7 +363,10 @@ if (drift.length) {
 }
 console.log(
     `\nOK: ${Object.keys(EXPECTED).length} journeys match the committed readiness claim.\n` +
-        "Every write path above is BLOCKED: no funded chain-207 account exists here, so mint, list, " +
-        "buy, transfer, burn and bridge have not been executed against the deployed contracts by anyone " +
-        "running this. Read-only agreement is not evidence that they would succeed."
+        (writes === "blocked"
+            ? "Every write path above is BLOCKED: no funded chain-207 account exists here, so mint, list, " +
+              "buy, transfer, burn and bridge have not been executed against the deployed contracts by anyone " +
+              "running this. "
+            : "") +
+        "Read-only agreement is not evidence that writes would succeed."
 );

@@ -8,10 +8,8 @@ const FOCUSABLE =
 /**
  * Make a modal behave like a dialog for someone without a mouse.
  *
- * Every modal in this app authorises a signature, and dismissal was
- * pointer-only: clicking the backdrop. A keyboard user could open one and never
- * leave it, and focus stayed on the page behind, so a screen reader kept
- * reading content the modal had covered.
+ * Without this a keyboard user could open a modal and never leave it, and a
+ * screen reader would keep reading the page behind it.
  *
  * Returns the ref to put on the `.modal-card`. The card itself must carry
  * `tabIndex={-1}` so a dialog with no focusable child still receives focus
