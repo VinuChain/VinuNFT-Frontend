@@ -132,7 +132,7 @@ cannot be in a graph that resolves no `net`, `tls` or `http`.
 
 ### `styled-components` build plugin — 5, incl. both criticals
 
-`react-drag-drop-files` (4) and `web3modal` (1) both pull
+`react-drag-drop-files` (4, uninstalled 2026-12-25) and `web3modal` (1) both pull
 `styled-components` -> `@babel/traverse` critical and
 `babel-plugin-styled-components` -> `lodash`. `@babel/traverse`'s arbitrary code
 execution requires an attacker to control source code being *compiled*; the
@@ -147,7 +147,7 @@ Missing buffer bounds check in v3/v5/v6 **when `buf` is provided**. Nothing in
 `src/` calls `uuid`; both callers use v4 with no `buf`. The fix is uuid 11, well
 outside both packages' declared ranges.
 
-### `@babel/runtime` moderate x2 (`@geoffcox/react-splitter`, `gatsby-plugin-react-helmet`)
+### `@babel/runtime` moderate x2 (`@geoffcox/react-splitter`, uninstalled 2026-12-25, and `gatsby-plugin-react-helmet`)
 
 ReDoS in transpiled `.replace` with named capturing groups. It fires only when
 attacker-controlled input reaches such a call; the helmet plugin transpiles tag

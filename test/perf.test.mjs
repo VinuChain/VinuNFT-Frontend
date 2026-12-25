@@ -13,6 +13,7 @@ import {
     TEST_ACCOUNT,
     installMockWallet,
     connectWallet,
+    waitUntil,
 } from "./helpers/browserHarness.mjs";
 
 // Performance budgets. Two rules decide what is asserted and what is only
@@ -51,6 +52,7 @@ const ROUTE_CHUNK = {
 //     src/pages/mint.js. What is left is the sanitizer's own remark, rehype and
 //     parse5 (parse5 alone is 187 KB);
 //   - web3modal 1.9 (427 KB), which bundles its own copy of React 16;
+//   - ethers 5 (~285 KB with bn.js and its hash libraries), imported across src/;
 //   - joi (150 KB), through src/common/schemas.js.
 const GZIP_BUDGET = 670_000;
 
@@ -107,6 +109,42 @@ before(async () => {
 after(async () => {
     await browser?.close();
     server?.close();
+});
+
+// The budget proves the editor is off first load; this proves it still arrives.
+// A failed load falls back to a plain textarea, so without this an editor
+// upgrade or CSP change that breaks the chunk would leave every check green.
+test("/mint/ fetches the Markdown editor only when Markdown is chosen", { skip: !hasBuild }, async () => {
+    const context = await browser.newContext();
+    try {
+        const page = await context.newPage();
+        await routeOffline(page, origin);
+        const editorFiles = new Set();
+        page.on("request", (r) => {
+            const { origin: from, pathname } = new URL(r.url());
+            if (from !== origin || !pathname.endsWith(".js")) return;
+            const source = readFileSync(join(PUBLIC_DIR, pathname), "utf8");
+            if (source.includes("w-md-editor")) editorFiles.add(pathname);
+        });
+        await page.goto(`${origin}/mint/`, { waitUntil: "domcontentloaded" });
+        // Retried, because a choice made before hydration is lost.
+        await waitUntil(
+            async () => {
+                await page.locator("#content").selectOption("text/plain");
+                return (await page.locator("textarea.textarea").count()) === 1;
+            },
+            { label: "the plain text editor" }
+        );
+        await page.locator("textarea.textarea").fill("# Kept");
+        assert.deepEqual([...editorFiles], []);
+
+        await page.locator("#content").selectOption("text/markdown");
+        await page.locator(".w-md-editor h1").waitFor();
+        assert.equal(editorFiles.size, 1);
+        assert.equal(await page.locator(".w-md-editor textarea").inputValue(), "# Kept");
+    } finally {
+        await context.close();
+    }
 });
 
 // routeOffline answers every eth_call with zero, which makes lastTokenId 0 and
