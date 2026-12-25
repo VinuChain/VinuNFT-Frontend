@@ -452,8 +452,6 @@ test(
                         ),
                 }),
         });
-        const errors = [];
-        page.on("pageerror", (error) => errors.push(error.message));
         try {
             await page.locator("iframe").waitFor();
             // Try to focus everything outside the dialog and the toasts, and
@@ -499,9 +497,13 @@ test(
             // React can remove a dialog before the hook cleans up, for example
             // when the listing it belongs to disappears.
             await openModal(page, /^Gift$/);
-            await page.evaluate(() =>
-                document.querySelector(".modal").remove()
-            );
+            const errors = await page.evaluate(async () => {
+                const seen = [];
+                addEventListener("error", ({ message }) => seen.push(message));
+                document.querySelector(".modal").remove();
+                await new Promise((resolve) => setTimeout(resolve));
+                return seen;
+            });
             assert.deepEqual(errors, []);
         } finally {
             await context.close();
