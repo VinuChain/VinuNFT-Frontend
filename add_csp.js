@@ -181,9 +181,9 @@ function addHashesToHtmlFile(inputFilePath, hashes) {
         `object-src 'none'; ` +
         `base-uri 'self'; ` +
         `${frameAncestorsDirective()}; ` +
-        // blob: is required: card images are fetched with a byte cap and
-        // handed to <img> via URL.createObjectURL, so without it every image
-        // card is blocked by the policy. The gateway origins replace a bare
+        // blob: is required: card images and the mint page's preview reach
+        // <img> via URL.createObjectURL, so without it the policy blocks
+        // them. The gateway origins replace a bare
         // `https:`, which let a minted NFT body reference an image on any host
         // and beacon every viewer's IP and User-Agent to the minter — the same
         // threat src/common/ipfs.js closed for the media path. Deliberate
