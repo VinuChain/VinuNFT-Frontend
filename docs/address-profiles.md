@@ -27,8 +27,9 @@ every edition, listing and sale is reachable. The page states the block the
 index reached and how far behind the head that is; if the scan fails it says so
 rather than rendering an empty profile.
 
-RPC cost is the shared index scan documented in `marketplace-discovery.md`: 375
-`eth_getLogs` cold, 3 warm, plus one `authorOf` per token ever sighted.
+RPC cost is the shared index scan documented in `marketplace-discovery.md`: 125
+`eth_getLogs` cold, 1 warm, at the block it was measured at, plus one `authorOf`
+per token ever sighted.
 
 The index is unbounded; the RENDER is not. Each section shows a bounded page of
 cards and states how many it is holding back, because every card reads its own

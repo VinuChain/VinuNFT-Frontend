@@ -540,8 +540,13 @@ export async function resolveCreators(state, readers) {
  *
  * `TokenPurchased` carries no fee legs, so both halves come from outside the
  * event: the ERC-20 Transfer legs of that sale's own receipt, and the split
- * derived from `platformFeePercentage`/`royaltyInfo` read AT THE SALE'S BLOCK
- * (this RPC serves archive state, so the current fee must not be substituted).
+ * derived from `platformFeePercentage`/`royaltyInfo` read AT THE SALE'S BLOCK,
+ * because the current fee must not be substituted. The public RPC keeps state
+ * up to block 14,700,096 and for about the last 15 blocks; blocks sampled
+ * between answered `missing trie node` (2026-12-26). A sale outside that window
+ * has no split for now.
+ * https://github.com/VinuChain/VinuNFT-Frontend/issues/55 will take the split
+ * from the sale's receipt, which the RPC answers at any block.
  *
  * They are stored together with `legsAgree` because in every sale on chain 207
  * so far the seller, the commission account and the royalty receiver are the

@@ -1,8 +1,23 @@
 import { useState, useEffect } from "react";
 import { ethers } from "ethers";
 import config from "../config";
+import { paceProvider } from "./rpcPacer";
 
-var defaultReadProvider = new ethers.providers.JsonRpcProvider(config.rpc);
+// Every call to the public RPC goes through one pacer. ethers would retry a 429
+// itself, up to 12 times and unpaced, so that is off and the pacer retries
+// instead. The provider is static and told its chain, so ethers does not ask
+// for the chain id before each call. ethers' own `cache: "no-cache"` makes the
+// browser send a CORS preflight with every call, which doubles the requests.
+var defaultReadProvider = paceProvider(
+    new ethers.providers.StaticJsonRpcProvider(
+        {
+            url: config.rpc,
+            throttleCallback: async () => false,
+            fetchOptions: { cache: "default" },
+        },
+        config.networks.main
+    )
+);
 
 var _readProvider = defaultReadProvider;
 var _walletProvider = null;

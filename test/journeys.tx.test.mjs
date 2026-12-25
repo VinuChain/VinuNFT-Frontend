@@ -81,8 +81,8 @@ const toasts = (page) => page.locator(".Toastify__toast");
 
 async function clickBuy(page) {
     await openModal(page, /^Buy$/);
-    // The footer reads Approve until the allowance has been re-read, so
-    // clicking on sight can sign the wrong transaction.
+    // The footer doesn't offer Buy until the allowance has been read, so
+    // clicking on sight can hit the wrong button.
     await waitForTextMatch(footerButton(page), /^Buy$/);
     await footerButton(page).click();
 }
@@ -99,7 +99,7 @@ test(
 
             const toast = toasts(page).first();
             await waitForTextMatch(toast, /failed/i);
-            assert.match(await toast.textContent(), /User rejected/i);
+            assert.match(await toast.textContent(), /You rejected the request/);
             assert.equal(
                 await toast.locator("a").count(),
                 0,

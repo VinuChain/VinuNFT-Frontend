@@ -158,6 +158,10 @@ function fakeContract(head, logs = [], address = "0xCafe") {
     };
 }
 
+/** What ethers throws when a request gets no answer, as a masked 429 does. */
+const unanswered = () =>
+    Object.assign(new Error("missing response"), { code: "SERVER_ERROR" });
+
 const log = (blockNumber, topic, logIndex = 0) => ({
     blockNumber,
     transactionIndex: 0,
@@ -343,7 +347,7 @@ test("queryFilterChunked: a transiently failing sub-range is retried, not fatal"
     c.provider.getLogs = async (args) => {
         if (args.fromBlock === 200002) {
             attempts++;
-            if (attempts === 1) throw new Error("throttled");
+            if (attempts === 1) throw unanswered();
         }
         return real(args);
     };
@@ -358,14 +362,67 @@ test("queryFilterChunked: a permanently failing sub-range still rejects", async 
     const c = fakeContract(300000, [log(10, SIG_A)]);
     const real = c.provider.getLogs;
     c.provider.getLogs = async (args) => {
-        if (args.fromBlock === 200002) throw new Error("node unavailable");
+        if (args.fromBlock === 200002) throw unanswered();
         return real(args);
     };
     // Retries must not let an outage be served as a complete history.
     await assert.rejects(
         () => queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest"),
-        /node unavailable/
+        /missing response/
     );
+});
+
+test("queryFilterChunked: an answer the node would repeat is not asked for again", async () => {
+    _resetLogCache();
+    const c = fakeContract(10);
+    let attempts = 0;
+    c.provider.getLogs = async () => {
+        attempts++;
+        throw new Error("too wide blocks range, the limit is 100000");
+    };
+    await assert.rejects(
+        () => queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest"),
+        /too wide blocks range/
+    );
+    assert.equal(attempts, 1);
+});
+
+test("queryFilterChunked: a head block that goes unanswered once is asked for again", async () => {
+    _resetLogCache();
+    const c = fakeContract(300000, [log(10, SIG_A)]);
+    let attempts = 0;
+    c.provider.getBlockNumber = async () => {
+        attempts++;
+        if (attempts === 1) throw unanswered();
+        return 300000;
+    };
+    const events = await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
+    assert.deepEqual(events.map((e) => e.blockNumber), [10]);
+    assert.equal(attempts, 2);
+});
+
+test("queryFilterChunked: once a pass has rejected it sends nothing more", async () => {
+    _resetLogCache();
+    const c = fakeContract(HEAD_AT_AUDIT);
+    let sent = 0;
+    let inFlight = 0;
+    c.provider.getLogs = async ({ fromBlock }) => {
+        sent++;
+        inFlight++;
+        // The refusal comes back first, with the others still unanswered.
+        await new Promise((resolve) =>
+            setTimeout(resolve, fromBlock === 0 ? 5 : 40)
+        );
+        inFlight--;
+        if (fromBlock === 0) throw new Error("refused");
+        return [];
+    };
+    await assert.rejects(() => queryFilterChunked(c, {}, 0, "latest"), /refused/);
+    assert.equal(inFlight, 0);
+    const atRejection = sent;
+    assert.ok(atRejection <= 2 * SCAN_CONCURRENCY, `${atRejection} ranges were sent`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(sent, atRejection);
 });
 
 test("queryFilterChunked: a log flagged removed is skipped (defensive only)", async () => {

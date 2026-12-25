@@ -206,7 +206,7 @@ test(
             await mintButton(page).click();
             await waitForTextMatch(
                 page.locator(".standard-error-body"),
-                /User rejected the request/
+                /You rejected the request in your wallet/
             );
 
             const banner = await page.textContent(".standard-error-body");
@@ -311,7 +311,7 @@ test(
             // the recorder, so the wallet call log cannot be the anchor here.)
             await waitForTextMatch(
                 page.locator(".standard-error-body"),
-                /User rejected the request/
+                /You rejected the request in your wallet/
             );
             assert.equal(uploads.count, 2, "image and metadata, once each");
             assert.equal((await signatures(page)).length, 2);
