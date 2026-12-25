@@ -1,11 +1,10 @@
 /**
  * Live-state drift detection for the deployed contracts.
  *
- * verify-deployed-truth.mjs proves every zero-arg view is *callable* and throws
- * the answer away, so it verifies shape and never state: pause could flip, the
- * fee could double and the commission account could move with the gate still
- * printing OK. This is the pure half — the values it compares are captured by
- * the reads that gate already performs, so pinning costs no extra RPC call.
+ * Compares the live state verify-deployed-truth.mjs reads with the pinned state,
+ * so a flipped pause, a changed fee or a moved commission account fails that
+ * gate. This is the pure half — the values it compares are captured by the reads
+ * that gate already performs, so pinning costs no extra RPC call.
  *
  * Pinning is by explicit key: a view is watched only because someone listed it
  * in deployed-invariants.json. Views that legitimately move (lastTokenId on

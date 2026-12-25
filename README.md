@@ -30,7 +30,7 @@ The app is configured for VinuChain mainnet:
 - RPC: `https://rpc.vinuchain.org`
 - Explorer: `https://vinuexplorer.org`
 
-Contract addresses and deployment first blocks live in `src/config.js`. When backend contracts are redeployed, update `src/config.js` and the matching ABI files under `src/abis`.
+Contract addresses and deployment first blocks live in `src/config.js`. When backend contracts are redeployed, run `scripts/sync-deployment.mjs`. It updates the addresses, first blocks and ABI files under `src/abis` together from a backend deployment record; its header shows the usage. For a new contract generation, first add its `v2` block to `contractAddresses` and `firstBlocks` in `src/config.js` by hand, next to `v1`, then pass `--generation v2`.
 
 ## Environment
 
@@ -48,6 +48,8 @@ Server-only variables:
 - `PINATA_API_JWT`
 - `PINATA_ALLOWED_UPLOAD_ADDRESSES`, a comma-separated wallet allowlist for image upload signing
 - `PINATA_MAX_UPLOAD_BYTES`
+- `PINATA_ALLOWED_MEDIA_TYPES`, comma-separated, default PNG, JPEG, GIF and WebP
+- `PINATA_MAX_IMAGE_PIXELS`, default 40000000
 - `PINATA_MAX_UPLOADS_PER_WINDOW`
 - `PINATA_MAX_GLOBAL_UPLOADS_PER_WINDOW`
 - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`, the durable rate-limit
@@ -184,7 +186,7 @@ plus a measured weight in the `WEIGHTS` table of `scripts/rendered-shards.mjs`.
 `test/renderedShards.test.mjs` fails if either is missing. The `frontend` job
 passes only when every other job did.
 
-`yarn test` runs focused audit-regression checks for the Pinata boundary, public upload docs, marketplace bounds, address profiles, WanBridge routing/proxy validation, removed PHP route, purchase-history token mapping, provider listener cleanup, buy-modal balance rendering, config normalization, bounded event scans, markdown rich-text enablement, and HTML sanitization settings.
+`yarn test` runs every `test/*.test.js` and `test/*.test.mjs` file.
 
 `yarn audit:triage` ratchets the current dependency-audit baseline and fails if the vulnerable surface gets worse. See `docs/dependency-audit-triage.md`.
 
@@ -225,13 +227,13 @@ Setting `outputDirectory` risks the deploy being treated as static-only, which
 would drop those functions. `add_csp.js` walks `.vercel/output/static` as well
 as `public/`, because it runs after the builder has already written it.
 
-The four server-side endpoints — `/api/upload-ipfs` and the three WanBridge
-proxies — therefore run as Vercel Functions with no adapter to configure.
+The server-side endpoints in `src/api/` therefore run as Vercel Functions with no
+adapter to configure.
 `PINATA_API_JWT` and the Upstash credentials must exist only in the server
 runtime environment; never give them a `GATSBY_` prefix.
 
-Node: Gatsby 5 needs Node 20 or newer, and `engines` in `package.json` forbids
-23 and above, so Vercel resolves Node 22.
+Node: the pinned `serialize-javascript` 7 needs Node 20 or newer, and `engines`
+in `package.json` forbids 23 and above, so Vercel resolves Node 22.
 
 The builder creates API routes with `Promise.allSettled` and never inspects the
 results, so a route that fails to build is simply absent from an otherwise green

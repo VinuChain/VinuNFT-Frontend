@@ -172,14 +172,20 @@ for (const [name, address] of Object.entries(addresses)) {
                 to: address,
                 data: iface.encodeFunctionData(f.name, []),
             });
-            // The answer was previously discarded, which is exactly why state
-            // drift was invisible. Keep it in a JSON-comparable shape.
+            // Keep it in a JSON-comparable shape.
             const decoded = iface.decodeFunctionResult(f.name, result);
             state.views[f.name] = decoded
                 .map((v) => (v?._isBigNumber ? v.toString() : String(v)))
                 .join(",");
         } catch (e) {
-            fail(`${name}: frontend ABI declares ${f.name}() but it is absent from the deployed contract at ${address}`);
+            // ethers v5 throws CALL_EXCEPTION for an outage as well as a revert;
+            // only the node's own error tells them apart.
+            const cause = e.error?.message ?? e.message;
+            fail(
+                /execution reverted/.test(cause)
+                    ? `${name}: frontend ABI declares ${f.name}() but it is absent from the deployed contract at ${address}`
+                    : `${name}: could not read ${f.name}() at ${address}: ${cause}`
+            );
         }
     }
 

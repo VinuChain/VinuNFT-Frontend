@@ -9,9 +9,8 @@ import { settlementBreakdown } from "./settlement";
  * This is the indexer CORE only. It owns no network, no storage and no
  * schedule: callers supply logs (queryFilterChunked is the one fetch seam) and
  * own where `serialize` output is kept. There is no shared server-side store,
- * no always-on ingestion and no deployed query API — those need a production
- * host that neither repository names, and nothing here should be read as
- * claiming them.
+ * no always-on ingestion and no deployed query API, and nothing here should be
+ * read as claiming them.
  *
  * Coverage is carried explicitly on the state rather than assumed: a fold over
  * a bounded scan must never be presented as authoritative global state.

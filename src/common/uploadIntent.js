@@ -14,6 +14,8 @@ import { ethers } from "ethers";
  */
 export const UPLOAD_INTENT_VERSION = "2";
 
+export const UPLOAD_ACTION = { file: "mint-image", json: "mint-metadata" };
+
 /**
  * Deterministic JSON with recursively sorted object keys, so that the client
  * and the server derive the same digest from the same payload regardless of
@@ -37,7 +39,7 @@ export function canonicalJson(value) {
  * content type for file uploads, and every metadata field for JSON uploads.
  */
 export function uploadPayloadDigest(payload) {
-    return ethers.utils.id(canonicalJson(payload ?? null));
+    return ethers.utils.id(canonicalJson(payload));
 }
 
 export function createUploadMessage({

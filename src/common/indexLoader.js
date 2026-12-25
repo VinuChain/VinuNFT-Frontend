@@ -25,9 +25,8 @@ import { formatTokenAmount } from "./utils";
  * instead of implying it is live.
  *
  * The index lives for the lifetime of the tab. There is no shared server-side
- * store and no ingestion independent of a page load: both need a production
- * host neither repository names, and nothing here should be read as claiming
- * them.
+ * store and no ingestion independent of a page load, and nothing here should be
+ * read as claiming them.
  */
 const SCANNED = ["marketplace", "text", "image"];
 

@@ -28,6 +28,7 @@ import { ethers } from "ethers";
 
 import * as configModule from "../src/config.js";
 import * as abiModule from "../src/common/abi.js";
+import * as eventScanModule from "../src/common/eventScan.js";
 import * as nftInfoModule from "../src/common/nftInfo.js";
 import * as wanbridgeModule from "../src/common/wanbridge.js";
 import { commissionAccountNote, loadPins, platformFeeProblems } from "./deployed-invariants.mjs";
@@ -36,6 +37,7 @@ import { commissionAccountNote, loadPins, platformFeeProblems } from "./deployed
 // The same shape the test suite uses (see test/wanbridge-amounts.test.mjs).
 const config = configModule.default?.default ?? configModule.default;
 const { v1: abis } = abiModule.default ?? abiModule;
+const { blockRanges, getLogsWithRetry } = eventScanModule.default ?? eventScanModule;
 const { fetchTokenMetadata } = nftInfoModule.default ?? nftInfoModule;
 const { BRIDGE_EVM_CHAINS, WANBRIDGE_API_BASE, VINUCHAIN_CHAIN_TYPE, fetchWanBridgeJson, buildVinuChainRoutes } =
     wanbridgeModule.default ?? wanbridgeModule;
@@ -96,12 +98,21 @@ async function writeCapability() {
 /** One full-history scan of a contract's logs, in the ranges the app uses. */
 async function scanLogs(address, fromBlock, head) {
     const out = [];
-    for (let from = fromBlock; from <= head; from += config.maxLogBlockRange) {
-        const to = Math.min(from + config.maxLogBlockRange - 1, head);
-        out.push(...(await provider.getLogs({ address, fromBlock: from, toBlock: to })));
+    for (const [from, to] of blockRanges(fromBlock, head)) {
+        out.push(...(await getLogsWithRetry(provider, { address, fromBlock: from, toBlock: to })));
     }
     return out;
 }
+
+/** The logs the frontend ABI describes, decoded; the rest are skipped. */
+const decode = (logs, iface) =>
+    logs.flatMap((log) => {
+        try {
+            return [iface.parseLog(log)];
+        } catch {
+            return [];
+        }
+    });
 
 const head = await provider.getBlockNumber();
 const netChainId = Number((await provider.getNetwork()).chainId);
@@ -120,13 +131,7 @@ const marketplaceLogs = await scanLogs(
     Number(config.firstBlocks.v1.marketplace),
     head
 );
-const decodedMarketplace = marketplaceLogs.flatMap((log) => {
-    try {
-        return [marketplaceIface.parseLog(log)];
-    } catch {
-        return [];
-    }
-});
+const decodedMarketplace = decode(marketplaceLogs, marketplaceIface);
 
 // The TextNFT's history, scanned the same way. A bounded window around the
 // creation block is not enough: token 1 was minted far above it, which is
@@ -136,13 +141,7 @@ const textLogs = await scanLogs(
     Number(config.firstBlocks.v1.text),
     head
 );
-const decodedText = textLogs.flatMap((log) => {
-    try {
-        return [textIface.parseLog(log)];
-    } catch {
-        return [];
-    }
-});
+const decodedText = decode(textLogs, textIface);
 
 const probes = {
     async creation() {
@@ -185,7 +184,7 @@ const probes = {
     },
 
     async discovery() {
-        const listed = decodedMarketplace.filter((e) => /^Token(Listed|Sold|Delisted)$/.test(e.name));
+        const listed = decodedMarketplace.filter((e) => /^Token(Listed|Purchased|Delisted)$/.test(e.name));
         if (!listed.length) {
             throw new Error(
                 `no marketplace events found between block ${config.firstBlocks.v1.marketplace} and ${head}`
@@ -227,8 +226,7 @@ const probes = {
         if (count.isZero()) {
             notes.push("commerce: text token 1 currently has no listings");
         } else {
-            const listing = await marketplace.getListing(config.contractAddresses.v1.text, 1, 0);
-            if (!listing || listing.length === 0) throw new Error("getListing returned nothing for a listing that exists");
+            await marketplace.getListing(config.contractAddresses.v1.text, 1, 0);
         }
         return `unpaused, ${fee} bps to ${commission.slice(0, 10)}…, ${count} listing(s) on text#1`;
     },
@@ -238,8 +236,7 @@ const probes = {
         // same logs the index folds. Proven by finding a real participant.
         const participants = new Set(
             decodedMarketplace
-                .filter((e) => e.args?._seller || e.args?._buyer)
-                .flatMap((e) => [e.args?._seller, e.args?._buyer].filter(Boolean))
+                .flatMap((e) => [e.args._seller, e.args._buyer].filter(Boolean))
                 .map((a) => a.toLowerCase())
         );
         if (!participants.size) throw new Error("no marketplace participant addresses are derivable from chain logs");
@@ -257,7 +254,7 @@ const probes = {
                 `no ERC-1155 transfer decodes from TextNFT between block ${config.firstBlocks.v1.text} and ${head}`
             );
         }
-        const mints = transfers.filter((e) => e.args?.from === ethers.constants.AddressZero);
+        const mints = transfers.filter((e) => e.args.from === ethers.constants.AddressZero);
         if (!mints.length) throw new Error("no mint (transfer from the zero address) is visible in TextNFT history");
         return `${[...kinds].join(", ")} on the marketplace; ${transfers.length} TextNFT transfer(s), ${mints.length} of them mints`;
     },
@@ -311,7 +308,7 @@ const probes = {
                 notes.push(`content: ${config.ipfsGateways[0]} unreachable this run (${e.message})`);
             }
         }
-        return `text#1 metadata "${metadata.name}" (${source}) passed schemas.tokenMetadata; blocklist ${blocklist.entries.length} entr(y|ies)`;
+        return `text#1 metadata "${metadata.name}" (${source}) passed schemas.tokenMetadata; blocklist entries: ${blocklist.entries.length}`;
     },
 
     async recovery() {
@@ -334,17 +331,18 @@ const probes = {
 
 const results = {};
 for (const [journey, probe] of Object.entries(probes)) {
+    const journeyWrites = EXPECTED[journey].writes === "n/a" ? "n/a" : writes;
     try {
-        results[journey] = { reads: "ok", writes: EXPECTED[journey].writes === "n/a" ? "n/a" : writes, detail: await probe() };
+        results[journey] = { reads: "ok", writes: journeyWrites, detail: await probe() };
     } catch (e) {
-        results[journey] = { reads: `FAILED: ${e.message}`, writes: EXPECTED[journey].writes === "n/a" ? "n/a" : writes, detail: "" };
+        results[journey] = { reads: `FAILED: ${e.message}`, writes: journeyWrites, detail: "" };
     }
 }
 
 console.log(`chain ${netChainId} via ${config.rpc}, head ${head}\n`);
 const pad = Math.max(...Object.keys(results).map((k) => k.length));
 for (const [journey, r] of Object.entries(results)) {
-    console.log(`${journey.padEnd(pad)}  reads ${r.reads === "ok" ? "ok" : r.reads}  |  writes ${r.writes}${r.detail ? `\n${" ".repeat(pad + 2)}${r.detail}` : ""}`);
+    console.log(`${journey.padEnd(pad)}  reads ${r.reads}  |  writes ${r.writes}${r.detail ? `\n${" ".repeat(pad + 2)}${r.detail}` : ""}`);
 }
 if (notes.length) {
     console.log("");

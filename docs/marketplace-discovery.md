@@ -126,8 +126,7 @@ call `loadIndex`, and two simultaneous cold scans would double the cost for
 identical data.
 
 `eventScan`'s cache lives for the lifetime of the tab. There is no shared
-server-side store and no ingestion independent of a page load; both need a
-production host neither repository names.
+server-side store and no ingestion independent of a page load.
 
 ## Search, Filters, Sort And Paging
 

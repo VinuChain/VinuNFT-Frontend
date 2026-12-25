@@ -46,7 +46,7 @@ export const REORG_RESCAN_DEPTH = 128;
 const RANGE_ATTEMPTS = 3;
 const RETRY_BACKOFF_MS = 250;
 
-async function getLogsWithRetry(provider, params) {
+export async function getLogsWithRetry(provider, params) {
     for (let attempt = 1; ; attempt++) {
         try {
             return await provider.getLogs(params);
@@ -232,7 +232,7 @@ export async function queryFilterChunked(
     { rescanTail = false } = {}
 ) {
     const resolvedTo =
-        toBlock === "latest" || toBlock === undefined
+        toBlock === "latest"
             ? await contract.provider.getBlockNumber()
             : toBlock;
 
