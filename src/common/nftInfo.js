@@ -125,20 +125,29 @@ async function getTokenContent(nftType, tokenData) {
  *     leaves the tab, and any other source throws.
  * (b) A gateway answering with an HTML error page: replaced by the `<img>`
  *     `error` event. HTML does not decode as an image, so the next gateway is
- *     tried without reading a Content-Type header.
- * (c) `mediaFetchTimeoutMs`: kept, as a timer that moves to the next gateway
- *     when the image has not finished loading in that time.
+ *     tried without reading a Content-Type header. Lost with the fetch: its
+ *     status check. A gateway that sends an error status with a real image as
+ *     the body has that image shown, because an `<img>` hides the status.
+ * (c) `mediaFetchTimeoutMs`: kept, as a timer that cancels the download and
+ *     moves to the next gateway when the image has not loaded in that time.
+ *     Leaving the item cancels it too.
  * (d) `maxMediaFetchBytes`: retired for the hero only. It stops
  *     `response.blob()` from buffering an unbounded body in JS memory. An
- *     `<img>` streams into the browser's image decoder with no JS buffer, and
- *     only from the origins in (a).
+ *     `<img>` streams into the browser's image decoder with no JS buffer.
+ *     Anyone can put a file of any size on IPFS, so what bounds the download
+ *     is the time in (c), not the origins in (a).
  */
 function heroImageSources(tokenData) {
     const url = tokenData?.image;
     if (!url) return null;
 
     if (typeof url === "string") {
-        if (url.startsWith("data:")) return [url];
+        // Minters store SVGs unescaped. The scripted fetch read everything
+        // after the comma as the file, but a URL ends at "#" and drops line
+        // breaks and tabs, which would cut the image short.
+        if (url.startsWith("data:")) {
+            return [url.replace(/[#\t\n\r]/g, (c) => encodeURIComponent(c))];
+        }
         if (url.startsWith("ipfs://")) {
             const path = url.slice("ipfs://".length).replace(/^ipfs\//, "");
             return config.ipfsGateways.map((gateway) => `${gateway}/${path}`);

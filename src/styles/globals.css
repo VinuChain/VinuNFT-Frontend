@@ -108,8 +108,13 @@ button {
     }
 }
 
+/* Not .file-input: Bulma keeps it invisible under its label. */
 html:not([data-hydrated]) button,
-html:not([data-hydrated]) [role="tab"] {
+html:not([data-hydrated]) [role="tab"],
+html:not([data-hydrated]) input:not(.file-input),
+html:not([data-hydrated]) select,
+html:not([data-hydrated]) textarea,
+html:not([data-hydrated]) label.file-label {
     animation: vinunft-not-ready 150ms 300ms forwards;
 }
 
@@ -472,7 +477,7 @@ html:not([data-hydrated]) [role="tab"] {
  * The item page's media box: one square of the media column, capped so a
  * whole image fits on screen. The server HTML cannot know which kind of token
  * the query names, so the box it paints and the hero image that replaces it
- * reserve the same height. Never under 20.5rem: that box's twelve skeleton
+ * reserve the same height, and the same margin below it. Never under 20.5rem: that box's twelve skeleton
  * lines and padding, which would otherwise outgrow it on a narrow phone.
  */
 :root {
@@ -482,6 +487,7 @@ html:not([data-hydrated]) [role="tab"] {
 .imageNft {
     display: block;
     height: var(--nft-media-height);
+    margin-bottom: 1.5rem;
     object-fit: contain;
     width: 100%;
 }

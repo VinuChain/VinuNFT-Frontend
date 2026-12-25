@@ -114,7 +114,9 @@ export default function Wrapper({ children, props }) {
                 <></>
             )}
             <div>
-                <div style={{ minHeight: "90vh" }}>{children}</div>
+                {/* A full screen, so the footer starts below it and nothing
+                    visible moves when the page's data arrives. */}
+                <div style={{ minHeight: "100vh" }}>{children}</div>
                 <TransactionNotifications />
                 <footer className="vinunft-footer">
                     <div className="vinunft-footer__inner">

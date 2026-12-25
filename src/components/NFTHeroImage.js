@@ -1,6 +1,63 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Skeleton from "react-loading-skeleton";
 import config from "../config";
+
+/**
+ * One attempt at the image. Mounted afresh for every source, so its state, its
+ * timer and its events can only ever be about that source.
+ */
+function HeroSource({ src, alt, onGiveUp }) {
+    const ref = useRef(null);
+    const [loaded, setLoaded] = useState(false);
+
+    // Taking an <img> off the page does not stop its download: the browser
+    // keeps a loading image alive. Clearing its src does.
+    useEffect(() => {
+        const img = ref.current;
+        return () => img.removeAttribute("src");
+    }, []);
+
+    useEffect(() => {
+        if (loaded) return;
+        const timer = setTimeout(onGiveUp, config.mediaFetchTimeoutMs);
+        return () => clearTimeout(timer);
+        // The parent keys this on the source, so onGiveUp never goes stale.
+    }, [loaded]);
+
+    return (
+        <img
+            ref={ref}
+            className="imageNft"
+            alt={alt}
+            // Lowercase because React 18 passes the attribute through but only
+            // React 19 knows the camelCase prop. Set before src, so it already
+            // applies when the request starts.
+            fetchpriority="high"
+            // Like the scripted fetch, sends and stores no gateway cookies.
+            crossOrigin="anonymous"
+            src={src}
+            onLoad={() => setLoaded(true)}
+            onError={onGiveUp}
+        />
+    );
+}
+
+/** Fallback over one list of sources; a new list mounts a new one. */
+function HeroSources({ sources, alt, onUnavailable }) {
+    const [index, setIndex] = useState(0);
+    return (
+        <HeroSource
+            key={index}
+            src={sources[index]}
+            alt={alt}
+            onGiveUp={() =>
+                index + 1 < sources.length
+                    ? setIndex(index + 1)
+                    : onUnavailable()
+            }
+        />
+    );
+}
 
 /**
  * The item page's image, loaded by the browser rather than by script.
@@ -10,53 +67,24 @@ import config from "../config";
  * replaces each protection of the scripted fetch. Null means the source is not
  * known yet, and holds the same box the image will fill.
  *
- * A source that fails, or has not loaded within `mediaFetchTimeoutMs`, gives
- * way to the next one. `onUnavailable` runs once none is left.
+ * A source that fails, or has not loaded within `mediaFetchTimeoutMs`, is
+ * cancelled and gives way to the next one. `onUnavailable` runs once none is
+ * left.
  */
 export default function NFTHeroImage({ sources, alt, onUnavailable }) {
-    // Tied to the list it was counted against, so a new list starts at its
-    // first source without an effect to reset it.
-    const [progress, setProgress] = useState({ sources, index: 0 });
-    const [loadedSrc, setLoadedSrc] = useState(null);
-    const index = progress.sources === sources ? progress.index : 0;
-    const src = sources?.[index];
-
-    const tryNext = () => {
-        if (index + 1 < sources.length) {
-            setProgress({ sources, index: index + 1 });
-        } else {
-            onUnavailable();
-        }
-    };
-
-    useEffect(() => {
-        if (!src || loadedSrc === src) return;
-        const timer = setTimeout(tryNext, config.mediaFetchTimeoutMs);
-        return () => clearTimeout(timer);
-    }, [sources, src, loadedSrc]);
-
-    if (!src) {
+    if (!sources) {
         return (
             <div className="imageNft">
                 <Skeleton height="100%" />
             </div>
         );
     }
-
     return (
-        <img
-            // One element per source: a late event from the one given up on
-            // cannot be read as an answer from the one that replaced it.
-            key={src}
-            className="imageNft"
+        <HeroSources
+            key={sources.join("\n")}
+            sources={sources}
             alt={alt}
-            // Lowercase because React 18 passes the attribute through but only
-            // React 19 knows the camelCase prop. Set before src, so it already
-            // applies when the request starts.
-            fetchpriority="high"
-            src={src}
-            onLoad={() => setLoadedSrc(src)}
-            onError={tryNext}
+            onUnavailable={onUnavailable}
         />
     );
 }

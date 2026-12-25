@@ -50,6 +50,28 @@ test("an inline data: image passes unchanged", () => {
     assert.deepEqual(heroImageSources({ image: url }), [url]);
 });
 
+test("an unescaped inline SVG reaches the <img> whole", async () => {
+    const svg =
+        '<svg xmlns="http://www.w3.org/2000/svg">\n\t<rect fill="#f00"/>\r\n</svg>';
+    const [url] = heroImageSources({
+        image: `data:image/svg+xml;utf8,${svg}`,
+    });
+    // Node's fetch parses a data: URL by the same standard the <img> does.
+    const response = await realFetch(url);
+    assert.equal(await response.text(), svg);
+    // Already escaped: left as it is, not escaped twice.
+    const escaped = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+    assert.deepEqual(heroImageSources({ image: escaped }), [escaped]);
+    // Line breaks inside base64 are ignored either way.
+    const [wrapped] = heroImageSources({
+        image: "data:image/png;base64,iVBO\nRw0K",
+    });
+    assert.deepEqual(
+        Buffer.from(await (await realFetch(wrapped)).arrayBuffer()),
+        Buffer.from("iVBORw0K", "base64")
+    );
+});
+
 test("any other source throws instead of naming a URL", () => {
     const gatewayHost = new URL(config.ipfsGateways[0]).host;
     for (const image of [

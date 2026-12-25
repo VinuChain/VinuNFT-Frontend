@@ -11,6 +11,7 @@ import {
     answerCall,
     appConfig,
     chainAnswers,
+    connectWallet,
     installMockWallet,
     nftPageAnswers,
 } from "./helpers/browserHarness.mjs";
@@ -696,6 +697,65 @@ test(
     }
 );
 
+test(
+    "form controls and tabs look busy until they work, and a hidden one stays hidden",
+    { skip: !hasBuild },
+    async () => {
+        // Without JavaScript the page is never hydrated, so the look stays.
+        const context = await browser.newContext({ javaScriptEnabled: false });
+        try {
+            for (const [path, selectors] of [
+                ["/mint/", ["label.file-label", "input.input", "select"]],
+                ["/marketplace/", ["input.input", "select", "[type=checkbox]"]],
+                ["/nft/", ["[role=tab]"]],
+            ]) {
+                const page = await context.newPage();
+                await routeOffline(page, origin);
+                await page.goto(`${origin}${path}`);
+                const opacity = (selector) =>
+                    page
+                        .locator(selector)
+                        .first()
+                        .evaluate((node) =>
+                            Number(getComputedStyle(node).opacity)
+                        );
+                for (const selector of selectors) {
+                    await waitUntil(
+                        async () => (await opacity(selector)) === 0.5,
+                        { label: `the busy look on ${path} ${selector}` }
+                    );
+                }
+                if (path === "/mint/") {
+                    assert.equal(await opacity(".file-input"), 0);
+                }
+                await page.close();
+            }
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "the footer starts below the first screen, so arriving data moves nothing visible",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext({
+            viewport: PHONE,
+            javaScriptEnabled: false,
+        });
+        try {
+            const page = await context.newPage();
+            await routeOffline(page, origin);
+            await page.goto(`${origin}/`);
+            const { y } = await page.locator("footer").boundingBox();
+            assert.ok(y >= PHONE.height, `the footer starts at ${y}`);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
 const onChain = (metadata) =>
     `data:application/json;base64,${Buffer.from(
         JSON.stringify(metadata)
@@ -838,24 +898,43 @@ const PIXEL = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
     "base64"
 );
+const CORS = { "access-control-allow-origin": "*" };
 const servePixel = (route) =>
-    route.fulfill({ status: 200, contentType: "image/png", body: PIXEL });
+    route.fulfill({
+        status: 200,
+        contentType: "image/png",
+        headers: CORS,
+        body: PIXEL,
+    });
 
 /**
  * Open image token 1 with `image` as its on-chain metadata's image.
  * `gateways` maps a gateway to a route handler; the rest stay offline.
  */
-async function openHero({ image, gateways = {}, viewport = PHONE, clock }) {
+async function openHero({
+    image,
+    gateways = {},
+    viewport = PHONE,
+    clock,
+    wallet,
+}) {
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
     const requests = [];
     page.on("request", (request) => requests.push(request.url()));
+    const cancelled = [];
+    page.on("requestfailed", (request) => cancelled.push(request.url()));
     if (clock) await page.clock.install();
     const answers = nftPageAnswers({
         nftType: "image",
         id: 1,
         uri: onChain({ name: "Hero", description: "d", image }),
     });
+    if (wallet) {
+        await installMockWallet(page, {
+            chain: { answers, blockNumber: EARLY_BLOCK },
+        });
+    }
     await routeOffline(page, origin, {
         rpc: {
             eth_blockNumber: EARLY_BLOCK,
@@ -872,6 +951,7 @@ async function openHero({ image, gateways = {}, viewport = PHONE, clock }) {
         page,
         context,
         requests,
+        cancelled,
         src: () =>
             page
                 .locator(HERO)
@@ -902,6 +982,8 @@ test(
             assert.equal(await hero.src(), `${FIRST_GATEWAY}/${HERO_CID}`);
             assert.equal(await img.getAttribute("fetchpriority"), "high");
             assert.notEqual(await img.getAttribute("loading"), "lazy");
+            // No cookies to or from the gateway.
+            assert.equal(await img.getAttribute("crossorigin"), "anonymous");
             assert.equal(
                 await hero.page.locator('img[src^="blob:"]').count(),
                 0
@@ -925,6 +1007,7 @@ for (const [label, answer] of [
             route.fulfill({
                 status: 200,
                 contentType: "text/html",
+                headers: CORS,
                 body: "<html>Rate limited</html>",
             }),
     ],
@@ -981,11 +1064,87 @@ test(
             await hero.page.clock.fastForward(appConfig.mediaFetchTimeoutMs);
             await hero.loaded();
             assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+            // Given up on means stopped, not left downloading out of sight.
+            await waitUntil(
+                () => hero.cancelled.includes(`${FIRST_GATEWAY}/${HERO_CID}`),
+                { label: "the first download to be cancelled" }
+            );
             // A loaded image is never timed out again.
             await hero.page.clock.fastForward(
                 appConfig.mediaFetchTimeoutMs * 2
             );
             assert.equal(await hero.src(), `${SECOND_GATEWAY}/${HERO_CID}`);
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+test(
+    "leaving the item cancels an image that is still downloading",
+    { skip: !hasBuild },
+    async () => {
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: { [FIRST_GATEWAY]: () => {} },
+        });
+        try {
+            await hero.src();
+            await waitForHydration(hero.page);
+            // A client-side navigation: the document, and with it anything
+            // still loading, survives. window.__same proves that it did.
+            await hero.page.evaluate(() => {
+                window.__same = true;
+                window.___navigate("/media/");
+            });
+            await hero.page.locator(HERO).waitFor({
+                state: "detached",
+                timeout: CONDITION_TIMEOUT,
+            });
+            await waitUntil(
+                () => hero.cancelled.includes(`${FIRST_GATEWAY}/${HERO_CID}`),
+                { label: "the download to be cancelled" }
+            );
+            assert.equal(await hero.page.evaluate(() => window.__same), true);
+        } finally {
+            await hero.context.close();
+        }
+    }
+);
+
+test(
+    "the item image still falls back when it is loaded again after connecting a wallet",
+    { skip: !hasBuild },
+    async () => {
+        const first = `${FIRST_GATEWAY}/${HERO_CID}`;
+        const second = `${SECOND_GATEWAY}/${HERO_CID}`;
+        const asked = (hero, url) =>
+            hero.requests.filter((request) => request === url).length;
+        let served = 0;
+        const hero = await openHero({
+            image: `ipfs://${HERO_CID}`,
+            gateways: {
+                // Works once, then accepts and never answers.
+                [FIRST_GATEWAY]: (route) =>
+                    served++ ? undefined : servePixel(route),
+                [SECOND_GATEWAY]: servePixel,
+            },
+            viewport: { width: 1280, height: 800 },
+            clock: true,
+            wallet: true,
+        });
+        try {
+            await hero.loaded();
+            assert.equal(await hero.src(), first);
+            await connectWallet(hero.page);
+            await waitUntil(() => asked(hero, first) === 2, {
+                label: "the image to be loaded again through the wallet",
+            });
+            await hero.page.clock.fastForward(appConfig.mediaFetchTimeoutMs);
+            await waitUntil(async () => (await hero.src()) === second, {
+                label: "the next gateway",
+            });
+            await hero.loaded();
         } finally {
             await hero.context.close();
         }
@@ -1006,10 +1165,17 @@ for (const [label, viewport] of [
                     .locator(selector)
                     .first()
                     .evaluate((node) => {
-                        const { top, height } = node.getBoundingClientRect();
+                        const { top, width, height } =
+                            node.getBoundingClientRect();
+                        const below = document
+                            .querySelector(".nft-content-disclosure")
+                            .getBoundingClientRect().top;
                         return {
                             top: Math.round(top + window.scrollY),
+                            width: Math.round(width),
                             height: Math.round(height),
+                            // Where everything under the media starts.
+                            below: Math.round(below + window.scrollY),
                         };
                     });
 
@@ -1029,6 +1195,10 @@ for (const [label, viewport] of [
                     },
                 },
             });
+            const failed = await openHero({
+                image: "https://evil.example/track.png",
+                viewport,
+            });
             try {
                 const page = await staticContext.newPage();
                 await routeOffline(page, origin);
@@ -1042,9 +1212,20 @@ for (const [label, viewport] of [
                 const loaded = await boxOf(hero.page, HERO);
 
                 assert.ok(served.height > 200, JSON.stringify(served));
-                assert.deepEqual(loading, served, "hydration moved the box");
-                assert.deepEqual(loaded, served, "the image moved the box");
+                assert.ok(served.width > 200, JSON.stringify(served));
+                assert.deepEqual(loading, served, "hydration moved the page");
+                assert.deepEqual(loaded, served, "the image moved the page");
+
+                await failed.page
+                    .locator(".nft-media-unavailable")
+                    .waitFor({ timeout: CONDITION_TIMEOUT });
+                assert.deepEqual(
+                    await boxOf(failed.page, ".nft-media-unavailable"),
+                    served,
+                    "a failure moved the page"
+                );
             } finally {
+                await failed.context.close();
                 release();
                 await hero.context.close();
                 await staticContext.close();
