@@ -1,9 +1,10 @@
 /**
  * The custody tickets (VinuNFT-Frontend #26 owner to VinuSafe, #27 commission
- * rotation) must be pin-file changes only. This proves it the direct way: copy
- * the drift module and its test file byte for byte into a scratch tree, write
- * a repinned deployed-invariants.json beside them, and run that unchanged test
- * file. If any expected message were still hardcoded, a repin would fail here.
+ * rotation) and the fee repin (#101) must be pin-file changes only. This proves
+ * it the direct way: copy the drift module and its test file byte for byte into
+ * a scratch tree, write a repinned deployed-invariants.json beside them, and
+ * run that unchanged test file. If any expected message were still hardcoded, a
+ * repin would fail here.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -69,6 +70,7 @@ for (const [name, views] of Object.entries({
     "#26 owner to VinuSafe": { owner: VINUSAFE },
     "#27 commission rotated to VinuSafe": { commissionAccount: VINUSAFE },
     "#26 and #27 together": { owner: VINUSAFE, commissionAccount: VINUSAFE },
+    "#101 platform fee to 100 bps": { platformFeePercentage: "100" },
 })) {
     test(`repin ${name}: the unchanged test file passes, every test still runs`, () => {
         const result = runAgainst(repin(views));
