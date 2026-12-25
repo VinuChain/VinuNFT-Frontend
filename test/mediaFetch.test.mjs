@@ -436,6 +436,9 @@ test("the monitor's pinned metadata is the real document, and it names the pinne
     assert.equal((await check()).state, "served");
     assert.deepEqual(calls, [`${GATEWAY}/${CONTENT[0].cid}`]);
     assert.equal(JSON.parse(METADATA_1).image, `ipfs://${CONTENT[1].cid}`);
+
+    stubFetch(() => okResponse(METADATA_1, { "access-control-allow-origin": "https://www.vinunft.org" }));
+    assert.equal((await check()).state, "served", "CORS that names the site is as good as *");
 });
 
 test("an answer a browser on the site could not use, twice, makes a gateway unusable", async () => {
@@ -483,6 +486,10 @@ test("one blip is retried, but a 429 is final", async () => {
     const limited = stubFetch(() => new Response("slow down", { status: 429 }));
     assert.equal((await check(CONTENT)).state, "rate-limited");
     assert.equal(limited.length, 1, "a rate limiter must not be asked again");
+
+    const cannotHangUp = new ReadableStream({ cancel: () => Promise.reject(new Error("socket gone")) });
+    stubFetch(() => new Response(cannotHangUp, { status: 429 }));
+    assert.equal((await check()).state, "rate-limited", "a failed hang-up does not hide the 429");
 });
 
 test("dead and unusable need both attempts to agree, and the log keeps both", async () => {
@@ -513,6 +520,8 @@ test("a host that never connects is dead, one that drops the connection or is sl
     };
     for (const [why, answer] of [
         ["reset", () => fail("ECONNRESET")],
+        ["closed while asking", () => fail("EPIPE")],
+        ["not valid HTTP", () => fail("HPE_INVALID_CONSTANT")],
         ["closed without an answer", () => fail("UND_ERR_SOCKET")],
         ["a redirect loop", () => fail(undefined, "redirect count exceeded")],
         ["lost during the download", dropsMidway],

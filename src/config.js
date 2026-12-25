@@ -117,10 +117,10 @@ const config = {
     // https://github.com/VinuChain/VinuNFT-Frontend/issues/119 ends it, and
     // https://github.com/VinuChain/VinuNFT-Frontend/issues/41 explains it. All
     // three are free and keyless, and none is offered for production use (their
-    // pages, read 2026-12-25). Filebase is first because it is the only one that
-    // allows more than testing: "testing and light usage", up to 200 requests a
-    // minute. Orbitor is ChainSafe's, "not intended to be part of your critical
-    // path". Pinata says testing only and takes 4-8 s a file. It is last because
+    // pages, read 2026-12-25). Filebase is first because its docs allow
+    // "testing and light usage" and publish a limit, 200 requests a minute.
+    // Orbitor is ChainSafe's, "not intended to be part of your critical path".
+    // Pinata says testing only and takes 3-8 s a file. It is last because
     // uploads are pinned there, so it is the likeliest to have a file the others
     // cannot find yet. scripts/check-gateways.mjs checks all three daily.
     ipfsGateways: [

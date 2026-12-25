@@ -101,7 +101,8 @@ async function probe(gateway, { cid, sha256 }, { answerWithinMs, limitMs, probeT
         answered = true;
         const answeredMs = elapsed();
         const without = async (state, detail) => {
-            await res.body?.cancel();
+            // The verdict is already known, so a failure to hang up changes nothing.
+            await res.body?.cancel().catch(() => {});
             return verdict(state, detail);
         };
 
