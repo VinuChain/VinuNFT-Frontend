@@ -172,6 +172,16 @@ it just produced. **`yarn verify:csp` is not optional after a build** — it is
 the only gate that catches a policy that no longer matches the bundle it ships
 with.
 
+In CI these run as parallel jobs rather than one serial job: lint, unit tests,
+audit triage and deployed truth in one job; the build and `verify:csp` in
+another, which uploads `public/`; and `verify:rendered` split into four shards
+that each test that same uploaded build. `scripts/rendered-shards.mjs` reads
+the file list and flags from the `verify:rendered` script and places every file
+in exactly one shard, so the shards run exactly what `yarn verify:rendered`
+runs. A new rendered test file goes in that script as before, plus a measured
+weight in the `WEIGHTS` table there (a unit test enforces this so the shards
+stay balanced). The `frontend` job passes only when every other job did.
+
 `yarn test` runs focused audit-regression checks for the Pinata boundary, public upload docs, marketplace bounds, address profiles, WanBridge routing/proxy validation, removed PHP route, purchase-history token mapping, provider listener cleanup, buy-modal balance rendering, config normalization, bounded event scans, markdown rich-text enablement, and HTML sanitization settings.
 
 `yarn audit:triage` ratchets the current dependency-audit baseline and fails if the vulnerable surface gets worse. See `docs/dependency-audit-triage.md`.
