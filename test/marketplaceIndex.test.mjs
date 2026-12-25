@@ -92,7 +92,7 @@ async function openMarketplace({ failLogs = false } = {}) {
         waitUntil: "domcontentloaded",
     });
 
-    // The scan is ~125 ranges per contract; wait for the page to settle rather
+    // The scan is ~125 ranges; wait for the page to settle rather
     // than for a fixed time, or the assertion measures the loading state.
     await page.waitForFunction(
         () => !/Loading listings/.test(document.body.textContent ?? ""),
@@ -128,10 +128,11 @@ test(
             console.log(
                 `cold /marketplace/ eth_getLogs: ${counts.eth_getLogs}`
             );
-            // One chunked pass per contract, not one per token or per filter.
+            // One pass for all three contracts, not one per contract, token or
+            // filter.
             assert.ok(
-                counts.eth_getLogs <= 3 * 130,
-                `expected one pass per contract, saw ${counts.eth_getLogs} eth_getLogs`
+                counts.eth_getLogs <= 130,
+                `expected one pass for all contracts, saw ${counts.eth_getLogs} eth_getLogs`
             );
         } finally {
             await context.close();

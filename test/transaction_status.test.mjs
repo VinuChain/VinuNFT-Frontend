@@ -241,3 +241,115 @@ test("an ordinary failure still describes the transaction it was given", () => {
 
     assert.equal(result.transaction, original);
 });
+
+// === a transaction that was sent, with no answer about how it ended ===
+
+const SENT = { hash: `0x${"11".repeat(32)}` };
+const unanswered = () =>
+    Object.assign(new Error("missing response"), { code: "SERVER_ERROR" });
+
+test("a sent transaction whose result cannot be read is not a failure", () => {
+    const wait = classifyTransactionError(unanswered(), SENT);
+    // What ethers throws when the wallet sent it and looking it up failed.
+    const lookup = classifyTransactionError(
+        Object.assign(unanswered(), { transactionHash: SENT.hash })
+    );
+
+    for (const result of [wait, lookup]) {
+        assert.equal(result.status, "approved");
+        assert.equal(result.unread, true);
+        assert.equal(result.hash, SENT.hash);
+        assert.equal(result.errorMessage, undefined);
+    }
+});
+
+test("a revert, a cancellation and a refusal are still failures", () => {
+    const reverted = Object.assign(new Error("transaction failed"), {
+        code: "CALL_EXCEPTION",
+        transactionHash: SENT.hash,
+        receipt: { status: 0 },
+    });
+    const refused = Object.assign(new Error("User rejected"), { code: 4001 });
+
+    assert.equal(classifyTransactionError(reverted, SENT).status, "error");
+    assert.equal(
+        classifyTransactionError(replaced("cancelled"), SENT).status,
+        "error"
+    );
+    assert.equal(classifyTransactionError(refused).status, "error");
+});
+
+test("an unread transaction is still there after a reload", () => {
+    const { status, hash } = classifyTransactionError(unanswered(), SENT);
+    const entries = nextStoredTransactions(
+        {},
+        4,
+        { status, hash, unread: true, name: "Mint" },
+        NOW
+    );
+
+    assert.equal(entries[4].hash, SENT.hash);
+    assert.equal(entries[4].unread, true);
+});
+
+test("a watch asks again when the RPC does not answer", async () => {
+    let asked = 0;
+    const provider = {
+        waitForTransaction: async () => {
+            asked += 1;
+            if (asked < 3) throw unanswered();
+            return { status: 1 };
+        },
+    };
+    const updates = [];
+
+    await restoreUnresolved(
+        [{ id: 1, status: "approved", hash: SENT.hash }],
+        provider,
+        (id, status) => updates.push([id, status.status, status.stale]),
+        1
+    );
+
+    assert.equal(asked, 3);
+    // Only the page that sent it can be out of date.
+    assert.deepEqual(updates, [[1, "success", undefined]]);
+});
+
+test("an error after the receipt arrived is not reported as a failure", () => {
+    // Building the success message can throw. The watch then finds the receipt.
+    const result = classifyTransactionError(
+        new Error("Could not find token ID in transaction receipt."),
+        SENT
+    );
+
+    assert.equal(result.status, "approved");
+    assert.equal(result.unread, true);
+});
+
+test("a watch never outlives its bound, even if its timer fires late", async (t) => {
+    let now = NOW;
+    t.mock.method(Date, "now", () => now);
+    const waits = [];
+    const provider = {
+        waitForTransaction: async (hash, confirmations, wait) => {
+            waits.push(wait);
+            if (waits.length === 1) {
+                now += 60000;
+            } else {
+                // Close to the end, and past it before the retry fires.
+                now = NOW + RESTORE_WATCH_MS - 100;
+                setTimeout(() => (now += 60000), 0);
+            }
+            throw unanswered();
+        },
+    };
+
+    await restoreUnresolved(
+        [{ id: 1, status: "approved", hash: SENT.hash }],
+        provider,
+        () => assert.fail("nothing is known, so nothing is reported"),
+        5
+    );
+
+    assert.deepEqual(waits, [RESTORE_WATCH_MS, RESTORE_WATCH_MS - 60000]);
+});

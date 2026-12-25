@@ -1,12 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Header } from "../components";
 
 import config from "../config";
 import { v1 } from "../common/abi";
 
-import { defaultReadProvider, useReadProvider } from "../common/provider";
+import { defaultReadProvider } from "../common/provider";
 import { ethers } from "ethers";
-import { getAllEvents, parseHistory } from "../common/history";
+import { getAllEvents, parseHistory, scanToHead } from "../common/history";
 import { formatError } from "../common/error";
 import { coverageSentence } from "../common/utils";
 import NFTHistory from "../components/NFTHistory";
@@ -21,8 +21,6 @@ export default function Activity() {
     // time it renders. Both blocks are read, so the lag shown is measured
     // rather than assumed to be zero.
     const [coverage, setCoverage] = useState(null);
-
-    const [readProvider] = useReadProvider();
 
     const queryEvents = async () => {
         setError(null);
@@ -49,19 +47,34 @@ export default function Activity() {
         const firstMarketplaceBlock = config.firstBlocks.v1.marketplace;
 
         try {
-            const headBlock = await defaultReadProvider.getBlockNumber();
+            const headBlock = await scanToHead([
+                {
+                    contract: marketplaceContract,
+                    fromBlock: firstMarketplaceBlock,
+                },
+                {
+                    contract: textNftContract,
+                    fromBlock: config.firstBlocks.v1.text,
+                },
+                {
+                    contract: imageNftContract,
+                    fromBlock: config.firstBlocks.v1.image,
+                },
+            ]);
             const textEvents = await getAllEvents(
                 textNftContract,
                 marketplaceContract,
                 config.firstBlocks.v1.text,
-                firstMarketplaceBlock
+                firstMarketplaceBlock,
+                headBlock
             );
 
             const imageEvents = await getAllEvents(
                 imageNftContract,
                 marketplaceContract,
                 config.firstBlocks.v1.image,
-                firstMarketplaceBlock
+                firstMarketplaceBlock,
+                headBlock
             );
 
             const allEvents = [];
@@ -76,9 +89,14 @@ export default function Activity() {
             allEvents.sort((a, b) => a.blockNumber - b.blockNumber);
 
             setEvents(allEvents);
+            // The feed is complete without this read, which only says how old
+            // it is, so its failure leaves the lag unknown and nothing else.
+            const newHead = await defaultReadProvider
+                .getBlockNumber()
+                .catch(() => null);
             setCoverage({
                 scannedThrough: headBlock,
-                lag: (await defaultReadProvider.getBlockNumber()) - headBlock,
+                lag: newHead === null ? null : newHead - headBlock,
             });
         } catch (e) {
             // Naming the failure is the point: an empty feed and an unreachable
@@ -89,7 +107,10 @@ export default function Activity() {
 
     useEffect(() => {
         queryEvents();
-    }, [readProvider]);
+    }, []);
+
+    // One array per scan: NFTHistory reads its block times when it changes.
+    const history = useMemo(() => parseHistory(events), [events]);
 
     return (
         <>
@@ -122,7 +143,7 @@ export default function Activity() {
                             </button>
                         </div>
                     ) : (
-                        <NFTHistory history={parseHistory(events)} />
+                        <NFTHistory history={history} />
                     )}
                 </div>
             </div>

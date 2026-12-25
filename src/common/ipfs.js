@@ -44,6 +44,26 @@ function arrayBufferToBase64(buffer) {
     return btoa(binary);
 }
 
+/** Why an upload was refused, or "" when the answer has no text for a person. */
+function refusalReason(status, text) {
+    // The host answers this one itself, before the upload function runs.
+    if (status === 413) {
+        return "This file is too large for the upload service.";
+    }
+    try {
+        // Pinata's own answers are passed through, and hold an object here.
+        const { error } = JSON.parse(text);
+        return typeof error === "string" ? error : "";
+    } catch {
+        return "";
+    }
+}
+
+const uploadUnreachable = (error) => {
+    console.error(error);
+    throw new Error("The upload service could not be reached. Try again.");
+};
+
 async function uploadToIpfs(payload, auth) {
     const response = await fetch(config.ipfsUploadEndpoint, {
         method: "POST",
@@ -51,14 +71,17 @@ async function uploadToIpfs(payload, auth) {
             "Content-Type": "application/json",
         },
         body: JSON.stringify({ ...payload, auth }),
-    });
+    }).catch(uploadUnreachable);
 
     if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || "IPFS upload failed");
+        const text = await response.text().catch(() => "");
+        console.error("Upload refused", response.status, text);
+        throw Object.assign(new Error(refusalReason(response.status, text)), {
+            code: "UPLOAD_REFUSED",
+        });
     }
 
-    const result = await response.json();
+    const result = await response.json().catch(uploadUnreachable);
     if (!result.IpfsHash) {
         throw new Error("IPFS upload response did not include an IpfsHash");
     }

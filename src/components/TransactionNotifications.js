@@ -5,14 +5,6 @@ import "react-toastify/dist/ReactToastify.css";
 
 import ViewOnExplorer from "./ViewOnExplorer";
 
-function truncateString(str, maxLength) {
-    if (str.length > maxLength) {
-        return str.slice(0, maxLength) + "...";
-    } else {
-        return str;
-    }
-}
-
 export default function TransactionNotifications() {
     const { register } = useTransactionStatus();
 
@@ -87,7 +79,11 @@ export default function TransactionNotifications() {
                         {defaultTitle}
                         {status.content || (
                             <div>
-                                <p>Transaction approved</p>
+                                <p>
+                                    {status.unread
+                                        ? "Transaction sent, result not known yet"
+                                        : "Transaction approved"}
+                                </p>
                                 {viewOnExplorer}
                             </div>
                         )}
@@ -102,6 +98,9 @@ export default function TransactionNotifications() {
                         {status.content || (
                             <div>
                                 <p>Transaction mined</p>
+                                {status.stale && (
+                                    <p>Reload the page to see the change.</p>
+                                )}
                                 {viewOnExplorer}
                             </div>
                         )}
@@ -118,7 +117,7 @@ export default function TransactionNotifications() {
                         {status.content || (
                             <div>
                                 <p>Transaction failed</p>
-                                <p>{truncateString(status.errorMessage, 40)}</p>
+                                <p>{status.errorMessage}</p>
                                 {viewOnExplorer}
                             </div>
                         )}

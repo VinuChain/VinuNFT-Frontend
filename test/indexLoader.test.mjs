@@ -4,12 +4,18 @@ import fs from "node:fs";
 import { ethers } from "ethers";
 
 const {
+    INDEX_BUSY,
     loadIndex,
     listingRowsFromIndex,
     profileFromIndex,
     _resetIndex,
 } = await import("../src/common/indexLoader.js");
-const { _resetLogCache } = await import("../src/common/eventScan.js");
+const { _resetLogCache, queryFilterChunked, scanContracts } = await import(
+    "../src/common/eventScan.js"
+);
+const { emptyState, ingest, serialize } = await import(
+    "../src/common/indexer.js"
+);
 
 const fixture = JSON.parse(
     fs.readFileSync(new URL("./fixtures-chain207-logs.json", import.meta.url))
@@ -38,11 +44,26 @@ const erc20Iface = new ethers.utils.Interface([
 
 const ALL_LOGS = Object.values(fixture.logs).flat();
 
-/** Exactly the four members ethers needs from a provider, plus counters. */
+// One request covers all three contracts, in ranges of 100,001 blocks from the
+// earliest of their first blocks.
+const FIRST_BLOCK = 2232056;
+const RANGES = Math.ceil((HEAD - FIRST_BLOCK + 1) / 100001);
+
+/** A 429 as a browser reports it: no CORS header, so no response at all. */
+const maskedThrottle = () =>
+    Object.assign(
+        new Error(
+            'missing response (requestBody="{\\"method\\":\\"eth_getLogs\\"}", url="https://rpc.vinuchain.org", code=SERVER_ERROR)'
+        ),
+        { code: "SERVER_ERROR", serverError: new TypeError("Failed to fetch") }
+    );
+
+/** Only what ethers and the scan need from a provider, plus counters. */
 function fakeProvider({
     logs = ALL_LOGS,
     head = HEAD,
-    failLogsFor = null,
+    // (fromBlock, attempt) => an error to throw, or nothing to answer.
+    failLogs = () => null,
     failReceipts = false,
     textUri = "data:text/markdown,# hi",
     // 500 bps at every block unless a test stages a rate change. The live
@@ -51,6 +72,8 @@ function fakeProvider({
 } = {}) {
     const counts = { getLogs: 0, call: 0, receipt: 0 };
     const calls = [];
+    const attempts = new Map();
+    const formatter = new ethers.providers.Formatter();
     const provider = {
         counts,
         calls,
@@ -62,21 +85,40 @@ function fakeProvider({
         getNetwork: async () => ({ chainId: 207, name: "vinu" }),
         resolveName: async (name) => name,
         getBlockNumber: async () => provider.head,
+        formatter,
+        failLogs,
+        // When each log request arrived, and for which block it started.
+        logRequests: [],
         async getLogs({ address, fromBlock, toBlock }) {
             counts.getLogs += 1;
-            if (
-                failLogsFor &&
-                String(address).toLowerCase() === failLogsFor.toLowerCase()
-            ) {
-                throw new Error("throttled");
+            const attempt = (attempts.get(fromBlock) ?? 0) + 1;
+            attempts.set(fromBlock, attempt);
+            provider.logRequests.push({ fromBlock, at: performance.now() });
+            const error = provider.failLogs(fromBlock, attempt);
+            if (error) {
+                throw error;
             }
+            const wanted = [address].flat().map((a) => a.toLowerCase());
             return logs.filter(
                 (log) =>
-                    log.address.toLowerCase() ===
-                        String(address).toLowerCase() &&
+                    wanted.includes(log.address.toLowerCase()) &&
                     log.blockNumber >= fromBlock &&
                     log.blockNumber <= toBlock
             );
+        },
+        async send(method, [{ address, fromBlock, toBlock }]) {
+            assert.equal(method, "eth_getLogs");
+            assert.deepEqual(
+                address,
+                ["marketplace", "text", "image"].map((name) =>
+                    fixture.contracts[name].address.toLowerCase()
+                )
+            );
+            return provider.getLogs({
+                address,
+                fromBlock: Number(fromBlock),
+                toBlock: Number(toBlock),
+            });
         },
         // Dispatches on selector AND block tag: a stub that ignores the block
         // cannot tell a per-sale historical read from the current rate, which
@@ -173,7 +215,7 @@ test("the loader folds the whole deployed history and reports the block it reach
     );
 });
 
-test("cold and warm scan cost: one chunked pass per contract, then only the tail", async () => {
+test("cold and warm scan cost: one request per range for all three contracts, then only the tail", async () => {
     reset();
     const provider = fakeProvider();
 
@@ -181,8 +223,8 @@ test("cold and warm scan cost: one chunked pass per contract, then only the tail
     const cold = provider.counts.getLogs;
     const coldCalls = provider.counts.call;
 
-    // 100000-block ranges from each contract's verified first block to head.
-    assert.equal(cold, 375);
+    assert.equal(RANGES, 125);
+    assert.equal(cold, RANGES);
     // Measured, not remembered: 3 authorOf (one per token ever sighted), 2
     // platformFeePercentage and 2 royaltyInfo (one pair per sale, at that
     // sale's block), 1 textURI (one per listed text token). Plus 2 receipts,
@@ -194,7 +236,7 @@ test("cold and warm scan cost: one chunked pass per contract, then only the tail
     provider.head = HEAD + 50;
     await loadIndex(provider);
     const warm = provider.counts.getLogs - cold;
-    assert.equal(warm, 3, "a warm load must not repeat the full pass");
+    assert.equal(warm, 1, "a warm load must not repeat the full pass");
     assert.equal(
         provider.counts.call - coldCalls,
         0,
@@ -206,21 +248,219 @@ test("concurrent consumers share one pass", async () => {
     reset();
     const provider = fakeProvider();
     await Promise.all([loadIndex(provider), loadIndex(provider)]);
-    assert.equal(provider.counts.getLogs, 375);
+    assert.equal(provider.counts.getLogs, RANGES);
 });
 
-test("one failed contract scan fails the load; no partial index is published", async () => {
+test("the combined scan folds to the same state as one scan per contract", async () => {
     reset();
-    const provider = fakeProvider({ failLogsFor: TEXT });
+    const provider = fakeProvider();
+    const targets = ["marketplace", "text", "image"].map((name) => ({
+        contract: new ethers.Contract(
+            fixture.contracts[name].address,
+            { marketplace: marketplaceIface, text: textIface }[name] ??
+                new ethers.utils.Interface(abi("ImageNFT")),
+            provider
+        ),
+        fromBlock: fixture.contracts[name].firstBlock,
+    }));
+    const fold = (scans) =>
+        targets.reduce(
+            (state, { contract, fromBlock }, i) =>
+                ingest(state, scans[i], {
+                    address: contract.address,
+                    fromBlock,
+                    toBlock: HEAD,
+                }),
+            emptyState()
+        );
 
-    await assert.rejects(() => loadIndex(provider), /throttled/);
+    const separate = [];
+    for (const { contract, fromBlock } of targets) {
+        separate.push(await queryFilterChunked(contract, {}, fromBlock, HEAD));
+    }
+    _resetLogCache();
+    const combined = await scanContracts(targets, HEAD);
 
-    // The marketplace scan may well have succeeded. Publishing it would show
-    // listings with no transfers behind them and call that the marketplace.
-    const healthy = fakeProvider();
-    const { state } = await loadIndex(healthy);
+    assert.deepEqual(
+        combined.map((events) => events.length),
+        separate.map((events) => events.length)
+    );
+    assert.equal(combined.flat().length, 17);
+    assert.deepEqual(serialize(fold(combined)), serialize(fold(separate)));
+});
+
+test("a combined scan stops if the wallet has moved to another chain", async () => {
+    reset();
+    const provider = fakeProvider();
+    provider.getNetwork = async () => {
+        throw new Error("underlying network changed");
+    };
+    const targets = ["marketplace", "text", "image"].map((name) => ({
+        contract: new ethers.Contract(
+            fixture.contracts[name].address,
+            textIface,
+            provider
+        ),
+        fromBlock: fixture.contracts[name].firstBlock,
+    }));
+    await assert.rejects(scanContracts(targets, HEAD), /network changed/);
+    assert.equal(provider.counts.getLogs, 0);
+});
+
+test("a combined scan neither drops nor repeats what some contracts already have cached", async () => {
+    const provider = fakeProvider();
+    const targets = [
+        ["marketplace", marketplaceIface],
+        ["text", textIface],
+        ["image", new ethers.utils.Interface(abi("ImageNFT"))],
+    ].map(([name, iface]) => ({
+        contract: new ethers.Contract(
+            fixture.contracts[name].address,
+            iface,
+            provider
+        ),
+        fromBlock: fixture.contracts[name].firstBlock,
+    }));
+    const ids = (events) =>
+        events.map((e) => `${e.blockNumber}:${e.logIndex}:${e.event}`);
+
+    reset();
+    const cold = (await scanContracts(targets, HEAD)).map(ids);
+    assert.equal(cold.flat().length, 17);
+
+    // Each contract's cache ends at a block of its own, or it has none. The
+    // heights fall between logs, so a cached log can be on either side of where
+    // the shared scan starts.
+    const blocks = ALL_LOGS.map((log) => log.blockNumber).sort((a, b) => a - b);
+    const heights = [null, blocks[4] + 200, blocks[12] + 200, HEAD];
+    for (const marketplace of heights) {
+        for (const text of heights) {
+            for (const image of heights) {
+                reset();
+                const cached = [marketplace, text, image];
+                for (const [i, { contract, fromBlock }] of targets.entries()) {
+                    if (cached[i] !== null) {
+                        await queryFilterChunked(contract, {}, fromBlock, cached[i]);
+                    }
+                }
+                assert.deepEqual(
+                    (await scanContracts(targets, HEAD)).map(ids),
+                    cold,
+                    `cached up to ${cached}`
+                );
+            }
+        }
+    }
+});
+
+test("history after the index reuses its scan", async () => {
+    reset();
+    const provider = fakeProvider();
+    const text = new ethers.Contract(TEXT, textIface, provider);
+    const history = () =>
+        queryFilterChunked(text, {}, fixture.contracts.text.firstBlock, HEAD);
+    await loadIndex(provider);
+    const afterIndex = provider.counts.getLogs;
+    assert.equal((await history()).length, fixture.logs.text.length);
+    assert.equal(provider.counts.getLogs, afterIndex);
+});
+
+test("a 429 on the first attempt of every range costs exactly one more attempt each", async () => {
+    reset();
+    const provider = fakeProvider({
+        failLogs: (_, attempt) => (attempt === 1 ? maskedThrottle() : null),
+    });
+    const { state } = await loadIndex(provider);
+    assert.equal(provider.counts.getLogs, 2 * RANGES);
     assert.equal(state.lastIndexedBlock, HEAD);
-    assert.ok(Object.keys(state.balances).length > 0);
+
+    const [first, second] = provider.logRequests
+        .filter(({ fromBlock }) => fromBlock === FIRST_BLOCK)
+        .map(({ at }) => at);
+    assert.ok(second - first >= 300, `retried after ${second - first} ms`);
+});
+
+test("a range that fails three times fails the load, keeps the old index and stops the scan", async (t) => {
+    t.mock.method(console, "error", () => {});
+    reset();
+    const provider = fakeProvider();
+    const before = await loadIndex(provider);
+    const listed = Object.keys(before.state.listings).length;
+
+    // From here the cached tail is stale and the RPC refuses one range of many.
+    provider.head = HEAD + 40 * 100001;
+    const refused = HEAD + 1 - 128 + 2 * 100001;
+    provider.failLogs = (fromBlock) =>
+        fromBlock === refused ? maskedThrottle() : null;
+
+    await assert.rejects(() => loadIndex(provider), { message: INDEX_BUSY });
+    const asked = provider.logRequests.filter((r) => r.fromBlock === refused);
+    assert.equal(asked.length, 3);
+    const [a, b, c] = asked.map(({ at }) => at);
+    assert.ok(b - a >= 300 && c - b >= 600, `pauses ${b - a} and ${c - b} ms`);
+
+    // Nothing more is sent once the load has rejected.
+    const sent = provider.counts.getLogs;
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(provider.counts.getLogs, sent);
+
+    // Running the load again, as Refresh does, works. It starts from the index
+    // the failure left alone: the creators and fee splits read for that one are
+    // still known, so none is read again.
+    provider.failLogs = () => null;
+    const calls = provider.counts.call;
+    const { state } = await loadIndex(provider);
+    assert.equal(state.lastIndexedBlock, HEAD + 40 * 100001);
+    assert.equal(Object.keys(state.listings).length, listed);
+    assert.equal(provider.counts.call, calls);
+});
+
+test("a failed range stops the ranges after it", async (t) => {
+    t.mock.method(console, "error", () => {});
+    reset();
+    // Not a transport failure, so it is final at once.
+    const provider = fakeProvider({
+        failLogs: (fromBlock) =>
+            fromBlock === FIRST_BLOCK ? new Error("too wide blocks range") : null,
+    });
+    await assert.rejects(() => loadIndex(provider), /too wide blocks range/);
+    assert.ok(
+        provider.counts.getLogs <= 8,
+        `${provider.counts.getLogs} of ${RANGES} ranges were still sent`
+    );
+});
+
+test("the head block read is retried like a range", async () => {
+    reset();
+    const provider = fakeProvider();
+    let reads = 0;
+    provider.getBlockNumber = async () => {
+        reads += 1;
+        if (reads < 3) {
+            throw maskedThrottle();
+        }
+        return HEAD;
+    };
+    const { headBlock } = await loadIndex(provider);
+    assert.equal(headBlock, HEAD);
+    assert.equal(reads, 3);
+});
+
+test("a load the RPC would not answer says so in plain words", async (t) => {
+    const logged = t.mock.method(console, "error", () => {});
+    reset();
+    const raw = maskedThrottle();
+    const provider = fakeProvider({ failLogs: () => raw });
+    const error = await loadIndex(provider).then(
+        () => assert.fail("the load must reject"),
+        (e) => e
+    );
+    assert.equal(
+        error.message,
+        "VinuChain's public RPC is busy, so the index could not load. Nothing is lost on chain. Try Refresh in a minute."
+    );
+    assert.doesNotMatch(error.message, /[{}]|requestBody|eth_|https?:/);
+    assert.equal(logged.mock.calls[0].arguments[0], raw);
 });
 
 // ---------------------------------------------------------------------------
@@ -630,8 +870,8 @@ test("a reorg that leaves the head at the same height still drops the orphan", a
     );
     assert.equal(
         provider.counts.getLogs - cold,
-        3,
-        "and it must cost one tail range per contract, not a fresh full pass"
+        1,
+        "and it must cost one tail range, not a fresh full pass"
     );
 });
 
