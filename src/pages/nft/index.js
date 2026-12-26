@@ -94,6 +94,182 @@ export default function NFTPage(props) {
     return <NFTDetail {...props} key={`${type}:${id}`} />;
 }
 
+// One refresh owns the signer lookup, listing rows and balances. A previous
+// figure can keep an open form on screen, but never authorizes a quantity.
+function useListingRefresh({
+    id,
+    nftAddress,
+    nftABI,
+    readProvider,
+    walletProvider,
+    updateTracker,
+    reload,
+}) {
+    const [attempt, setAttempt] = useState(0);
+    const request = useMemo(
+        () => ({ walletProvider }),
+        [
+            id,
+            nftAddress,
+            readProvider,
+            walletProvider,
+            updateTracker,
+            reload,
+            attempt,
+        ]
+    );
+    const [view, setView] = useState({ listings: null, balances: {} });
+
+    useEffect(() => {
+        if (!id) return;
+        let current = true;
+        const publish = (changes) => {
+            if (current) setView((previous) => ({ ...previous, ...changes }));
+        };
+        setView((previous) => {
+            const sameWallet =
+                previous.request?.walletProvider === walletProvider;
+            return {
+                request,
+                address: sameWallet ? previous.address : null,
+                balance: sameWallet ? previous.balance : null,
+                listings: previous.listings,
+                balances: {},
+                retrying: !!(
+                    previous.error ||
+                    previous.retrying ||
+                    previous.sellerFailed
+                ),
+            };
+        });
+
+        const nft = new ethers.Contract(nftAddress, nftABI, readProvider);
+        const market = new ethers.Contract(
+            config.contractAddresses.v1.marketplace,
+            v1.marketplace,
+            readProvider
+        );
+        const reads = new Map();
+        function balanceOf(address) {
+            if (!reads.has(address)) {
+                const read = nft
+                    .balanceOf(address, id)
+                    .then(exactNumber)
+                    .catch(() => null);
+                reads.set(address, read);
+            }
+            return reads.get(address);
+        }
+
+        async function readOwner() {
+            if (!walletProvider) return null;
+            let address;
+            try {
+                address = await walletProvider.getSigner().getAddress();
+            } catch {
+                // A new provider already cleared these. Keep a confirmed
+                // display and its drafts on the same provider, with no
+                // available quantity until a successful refresh.
+                return "Your wallet address could not be read.";
+            }
+            if (!current) return;
+            setView((previous) => ({
+                ...previous,
+                address,
+                balance: previous.address === address ? previous.balance : null,
+            }));
+            const balance = await balanceOf(address);
+            if (balance == null) return "Your balance could not be read.";
+            publish({ balance });
+            return null;
+        }
+
+        async function readListings() {
+            let count;
+            try {
+                count = (await market.listingCount(nftAddress, id)).toNumber();
+            } catch {
+                publish({ listings: [] });
+                return "Listings could not be read.";
+            }
+            if (!current) return;
+            const rows = await Promise.allSettled(
+                Array.from({ length: count }, (_, index) =>
+                    market.listings(nftAddress, id, index)
+                )
+            );
+            if (!current) return;
+            const listings = [];
+            for (const [index, row] of rows.entries()) {
+                if (row.status === "rejected") continue;
+                const { seller, amount, paymentToken, price } = row.value;
+                let formatted = null;
+                try {
+                    formatted = formatTokenAmount(
+                        price,
+                        tokenAddressToId[paymentToken]
+                    );
+                } catch {
+                    // An unsupported currency still reserves the listed units.
+                }
+                listings.push({
+                    id: index,
+                    seller,
+                    amount: exactNumber(amount),
+                    paymentToken,
+                    price: formatted,
+                });
+            }
+            publish({ listings });
+            const sellers = new Set(listings.map(({ seller }) => seller));
+            sellers.delete(ethers.constants.AddressZero);
+            for (const seller of sellers) {
+                balanceOf(seller).then((balance) => {
+                    if (!current) return;
+                    setView((previous) => ({
+                        ...previous,
+                        balances: { ...previous.balances, [seller]: balance },
+                        sellerFailed: previous.sellerFailed || balance == null,
+                    }));
+                });
+            }
+            return listings.length === count
+                ? null
+                : "Listings could not be read.";
+        }
+
+        Promise.all([readOwner(), readListings()]).then(
+            ([ownerError, listingError]) => {
+                const error = ownerError || listingError;
+                publish({ error, ready: !error, retrying: false });
+            }
+        );
+        return () => {
+            current = false;
+        };
+    }, [request]);
+
+    const sameWallet = view.request?.walletProvider === walletProvider;
+    const active = view.request === request;
+    const failure =
+        view.error ||
+        (view.ready &&
+            view.sellerFailed &&
+            "A seller balance could not be read.");
+    return {
+        listings: view.listings,
+        walletAddress: sameWallet ? view.address : null,
+        balance: sameWallet ? view.balance ?? null : null,
+        balances: active ? view.balances : {},
+        ready: active && view.ready,
+        retrying: view.retrying || (!active && !!failure),
+        retry:
+            active && failure
+                ? { message: failure, run: () => setAttempt((n) => n + 1) }
+                : null,
+    };
+}
+
 function NFTDetail({ location }) {
     const [readProvider] = useReadProvider();
     const [walletProvider] = useWalletProvider();
@@ -151,17 +327,24 @@ function NFTDetail({ location }) {
     const [royaltyInfo, setRoyaltyInfo] = useState(null);
     const [totalSupply, setTotalSupply] = useState(null);
     const [exists, setExists] = useState(true);
-    const [listings, setListings] = useState(null);
-    const [listingStatus, setListingStatus] = useState("loading");
-    const [listingRetries, setListingRetries] = useState(0);
-    const retryListings =
-        listingStatus === "failed"
-            ? () => setListingRetries((count) => count + 1)
-            : null;
+    const {
+        listings,
+        walletAddress,
+        balance: userBalance,
+        balances: listingSellerBalances,
+        ready: availabilityReady,
+        retrying: retryingListings,
+        retry: retryListings,
+    } = useListingRefresh({
+        id,
+        nftAddress,
+        nftABI,
+        readProvider,
+        walletProvider,
+        updateTracker,
+        reload,
+    });
 
-    const [walletAddress, setWalletAddress] = useState(null);
-
-    // Owners tab or History tab
     const [isOwners, setIsOwners] = useState(true);
     const setOwners = () => setIsOwners(true);
     const setHistory = () => setIsOwners(false);
@@ -198,7 +381,7 @@ function NFTDetail({ location }) {
         );
     };
 
-    const queryTokenURI = async () => {
+    const queryTokenURI = async (isCurrent) => {
         if (!id) return;
 
         const nftContract = new ethers.Contract(
@@ -210,6 +393,7 @@ function NFTDetail({ location }) {
             const tURI = await nftContract.uri(id);
             return tURI;
         } catch (e) {
+            if (!isCurrent()) return;
             if (isTokenExistenceError(e)) {
                 setExists(false);
             } else {
@@ -271,16 +455,18 @@ function NFTDetail({ location }) {
         }
     };
 
-    const queryTokenData = async (tURI) => {
-        if (!tURI) return;
+    const queryTokenData = async (tURI, isCurrent) => {
+        if (!tURI || !isCurrent()) return;
 
         try {
             const result = await fetchTokenMetadata(tURI);
+            if (!isCurrent()) return;
             setTokenData(result.metadata);
             setMetadataSource(result);
 
             return result.metadata;
         } catch (e) {
+            if (!isCurrent()) return;
             console.log(e);
             // A metadata failure is this token's problem, not the page's, so it
             // gets a terminal state of its own instead of the global banner —
@@ -291,7 +477,7 @@ function NFTDetail({ location }) {
         }
     };
 
-    const queryTokenContent = async (newTokenData) => {
+    const queryTokenContent = async (newTokenData, isCurrent) => {
         if (!newTokenData) return;
         // A hidden item's media is not merely not rendered: it is not fetched.
         // Nothing is gained by pulling the bytes of an unlawful image into the
@@ -316,6 +502,7 @@ function NFTDetail({ location }) {
                 macroNftType,
                 newTokenData
             );
+            if (!isCurrent()) return;
             if (tokenContent.exists) {
                 setTokenContent(tokenContent.content);
                 setTokenType(tokenContent.tokenType);
@@ -323,6 +510,7 @@ function NFTDetail({ location }) {
                 setMediaError(NO_MEDIA);
             }
         } catch (e) {
+            if (!isCurrent()) return;
             console.log(e);
             // UnsupportedMediaSource and MediaTooLarge carry accurate,
             // token-free sentences; anything else could be a raw fetch message.
@@ -335,7 +523,7 @@ function NFTDetail({ location }) {
         }
     };
 
-    const queryRoyaltyInfo = async () => {
+    const queryRoyaltyInfo = async (isCurrent) => {
         if (!id) return;
 
         const nftContract = new ethers.Contract(
@@ -345,17 +533,18 @@ function NFTDetail({ location }) {
         );
         try {
             let [recipient, amount] = await nftContract.royaltyInfo(id, 10000);
+            if (!isCurrent()) return;
             amount = new Decimal(amount.toString());
             setRoyaltyInfo({
                 recipient,
                 amount: amount.div(100).toNumber(),
             });
         } catch (e) {
-            setStandardError(formatError(e));
+            if (isCurrent()) setStandardError(formatError(e));
         }
     };
 
-    const queryTotalSupply = async () => {
+    const queryTotalSupply = async (isCurrent) => {
         if (!id) return;
 
         const nftContract = new ethers.Contract(
@@ -369,32 +558,20 @@ function NFTDetail({ location }) {
             // stays correct when a token is minted more than once or burned —
             // the previous event scan returned nothing in the first case and a
             // stale pre-burn figure in the second.
-            setTotalSupply(await nftContract.totalSupply(id));
+            const supply = await nftContract.totalSupply(id);
+            if (isCurrent()) setTotalSupply(supply);
         } catch (e) {
-            setStandardError(formatError(e));
+            if (isCurrent()) setStandardError(formatError(e));
         }
     };
-
-    useEffect(() => {
-        async function queryWalletAddress() {
-            if (walletProvider) {
-                try {
-                    setWalletAddress(
-                        await walletProvider.getSigner().getAddress()
-                    );
-                } catch (e) {
-                    setStandardError(formatError(e));
-                }
-            }
-        }
-        queryWalletAddress();
-    }, [walletProvider]);
 
     useEffect(() => {
         setStandardError(null);
     }, [id]);
 
     useEffect(() => {
+        let current = true;
+        const isCurrent = () => current;
         function resetInfo() {
             setExists(true);
             setTokenData(null);
@@ -406,30 +583,33 @@ function NFTDetail({ location }) {
             setTokenAuthor(null);
             setRoyaltyInfo(null);
             setTotalSupply(null);
-            setListings(null);
-            resets.current++;
-            setListingSellerBalances({});
 
             // Media is NOT chained onto the metadata here: it waits for the
             // policy decision in the effect below. The chain that used to run
             // it fired while `tokenAuthor` was still null, so a blocked
             // creator's media was downloaded before the entry could apply.
-            queryTokenURI().then((tURI) => queryTokenData(tURI));
+            queryTokenURI(isCurrent).then((tURI) =>
+                queryTokenData(tURI, isCurrent)
+            );
             setAuthorRead(false);
-            queryTokenAuthor();
-            queryRoyaltyInfo();
-            queryTotalSupply();
         }
         resetInfo();
+        return () => {
+            current = false;
+        };
     }, [id, readProvider, reload]);
 
     // Both conditions, or neither: the metadata to fetch from, and a decision
     // that came back "show it". Keyed on the tri-state scalar rather than on
     // `policyStatus`, which is a fresh object every render.
     useEffect(() => {
+        let current = true;
         if (contentHidden === false) {
-            queryTokenContent(tokenData);
+            queryTokenContent(tokenData, () => current);
         }
+        return () => {
+            current = false;
+        };
     }, [tokenData, contentHidden]);
 
     useEffect(() => {
@@ -437,12 +617,6 @@ function NFTDetail({ location }) {
     }, []);
 
     // === Listing info ===
-
-    const [listingSellerBalances, setListingSellerBalances] = useState({});
-    // Reads of each address's balance so far, so only the newest one counts.
-    const balanceReads = useRef({});
-    // Resets so far: a balance read before the last one is no longer wanted.
-    const resets = useRef(0);
 
     const activeListings = () => {
         return listings
@@ -495,24 +669,17 @@ function NFTDetail({ location }) {
             });
         }
 
-        // Sort by price
-        for (const group of newGroups) {
-            group.listings.sort((a, b) => a.price - b.price);
-        }
+        // Sort groups by their lowest price.
         newGroups.sort((a, b) => a.listings[0].price - b.listings[0].price);
 
         return newGroups;
     };
 
-    const userBalance = () => {
-        return listingSellerBalances[walletAddress] ?? null;
-    };
-
     // Keep any shortfall until Edit has released the selected listing.
     const listingRemainder = (() => {
-        if (listingStatus !== "ready") return null;
+        if (!availabilityReady) return null;
         const active = activeListings();
-        let remaining = userBalance();
+        let remaining = userBalance;
         if (!id || !walletAddress || !active || remaining == null) return null;
         for (const listing of active) {
             if (listing.seller === walletAddress) {
@@ -522,151 +689,26 @@ function NFTDetail({ location }) {
         return remaining;
     })();
 
-    const userAvailableAmount = (released = 0) => {
+    const userAvailableAmount = (selected) => {
         if (listingRemainder == null) return null;
+        const current =
+            selected && listings.find((row) => row.id === selected.id);
+        const released =
+            current && current.seller === walletAddress ? current.amount : 0;
         const available = addAmounts(listingRemainder, released);
         return available < 0 ? 0 : available;
     };
 
-    const queryListings = async (isStale) => {
-        if (!id) return;
-        // Only a retry replaces an existing error line. Ordinary refreshes
-        // keep the listings in place while the new reads are in flight.
-        setListingStatus((status) =>
-            status === "failed" || status === "retrying"
-                ? "retrying"
-                : "loading"
-        );
-
-        const contract = new ethers.Contract(
-            marketplaceAddress,
-            marketplaceABI,
-            readProvider
-        );
-
-        try {
-            const listingCount = (
-                await contract.listingCount(nftAddress, id)
-            ).toNumber();
-
-            if (isStale()) return;
-            const results = await Promise.allSettled(
-                Array.from({ length: listingCount }, (_, index) =>
-                    contract.listings(nftAddress, id, index)
-                )
-            );
-            if (isStale()) return;
-            const newListings = [];
-            for (const [index, result] of results.entries()) {
-                if (result.status === "rejected") continue;
-                const listing = result.value;
-                // Unsupported currencies cannot be offered, but the listed
-                // units still count against the seller's free balance.
-                let price = null;
-                try {
-                    price = formatTokenAmount(
-                        listing.price,
-                        tokenAddressToId[listing.paymentToken]
-                    );
-                } catch {
-                    // Keep the reservation even if its price cannot be shown.
-                }
-                newListings.push({
-                    id: index,
-                    seller: listing.seller,
-                    amount: exactNumber(listing.amount),
-                    paymentToken: listing.paymentToken,
-                    price,
-                });
-            }
-            setListings(newListings);
-            setListingStatus(
-                newListings.length === listingCount ? "ready" : "failed"
-            );
-        } catch {
-            if (isStale()) return;
-            setListings([]);
-            setListingStatus("failed");
-        }
-    };
-
-    const updateSellerBalance = async (sellerAddress) => {
-        if (!sellerAddress || !id) return;
-
-        const nftContract = new ethers.Contract(
-            nftAddress,
-            nftABI,
-            readProvider
-        );
-        const read = (balanceReads.current[sellerAddress] ?? 0) + 1;
-        balanceReads.current[sellerAddress] = read;
-        const reset = resets.current;
-        const isStale = () =>
-            resets.current !== reset ||
-            balanceReads.current[sellerAddress] !== read;
-        try {
-            const balance = await nftContract.balanceOf(sellerAddress, id);
-            if (isStale()) return;
-            setListingSellerBalances((currentBalance) => ({
-                ...currentBalance,
-                [sellerAddress]: exactNumber(balance),
-            }));
-        } catch (e) {
-            if (isStale()) return;
-            setStandardError(formatError(e));
-        }
-    };
-
-    const queryUserBalance = async () => {
-        await updateSellerBalance(walletAddress);
-    };
-
-    const queryListingSellerBalances = async () => {
-        if (!id || !listings) return;
-
-        const promises = [];
-
-        try {
-            if (activeListings()) {
-                for (const sellerAddress of [
-                    ...new Set(
-                        activeListings().map((listing) => listing.seller)
-                    ),
-                ]) {
-                    const promise = updateSellerBalance(sellerAddress);
-                    promises.push(promise);
-                }
-            }
-
-            await Promise.all(promises);
-        } catch (e) {
-            setStandardError(formatError(e));
-        }
-    };
-
-    // Also on `readProvider` and `reload`: resetInfo clears the listings and the
-    // balances on both, so they have to be read again. An answer from before
-    // the latest run may be for another token or provider, so it is dropped.
     useEffect(() => {
-        let stale = false;
-        queryListings(() => stale);
-        return () => {
-            stale = true;
-        };
-    }, [
-        updateTracker,
-        id,
-        walletProvider,
-        readProvider,
-        reload,
-        listingRetries,
-    ]);
-
-    useEffect(() => {
-        queryTotalSupply();
-        queryRoyaltyInfo();
+        let current = true;
+        queryTotalSupply(() => current);
+        queryRoyaltyInfo(() => current);
         queryTokenAuthor();
-    }, [updateTracker, id, walletProvider]);
+        return () => {
+            current = false;
+            authorReads.current++;
+        };
+    }, [updateTracker, id, walletProvider, readProvider, reload]);
 
     // Last of the reads, so the token's details are asked for first.
     useEffect(() => {
@@ -691,14 +733,6 @@ function NFTDetail({ location }) {
             current = false;
         };
     }, [updateTracker, id, reload, historyReload]);
-
-    useEffect(() => {
-        queryUserBalance();
-    }, [updateTracker, walletAddress, id, readProvider, reload]);
-
-    useEffect(() => {
-        queryListingSellerBalances();
-    }, [listings]);
 
     const onUpdate = () => {
         setUpdateTracker((counter) => counter + 1);
@@ -1028,22 +1062,25 @@ function NFTDetail({ location }) {
                                 id={id}
                                 walletAddress={walletAddress}
                                 onUpdate={onUpdate}
-                                userBalance={userBalance()}
+                                userBalance={userBalance}
                                 userAvailableAmount={userAvailableAmount}
                                 retryListings={retryListings}
-                                retryingListings={listingStatus === "retrying"}
+                                retryingListings={retryingListings}
+                                hasUnsupported={offeredListings().shown.some(
+                                    (listing) => listing.price == null
+                                )}
                                 listingGroups={listingGroups()}
                             />
 
                             <hr />
                             {walletProvider ? (
                                 <div>
-                                    {userBalance() !== null ? (
-                                        userBalance() != 0 ? (
+                                    {userBalance !== null ? (
+                                        userBalance != 0 ? (
                                             <div>
                                                 <p className="nft-quantity">
                                                     Owned:{" "}
-                                                    {userBalance()?.toString()}
+                                                    {userBalance?.toString()}
                                                 </p>
                                                 {userAvailableAmount() ===
                                                 null ? (
@@ -1068,7 +1105,7 @@ function NFTDetail({ location }) {
                                                         walletAddress={
                                                             walletAddress
                                                         }
-                                                        balance={userBalance()}
+                                                        balance={userBalance}
                                                         availableAmount={userAvailableAmount()}
                                                         retryListings={
                                                             retryListings
@@ -1081,7 +1118,7 @@ function NFTDetail({ location }) {
                                                         walletAddress={
                                                             walletAddress
                                                         }
-                                                        balance={userBalance()}
+                                                        balance={userBalance}
                                                         availableAmount={userAvailableAmount()}
                                                         retryListings={
                                                             retryListings
@@ -1093,6 +1130,8 @@ function NFTDetail({ location }) {
                                         ) : (
                                             <></>
                                         )
+                                    ) : retryListings ? (
+                                        <p>Owned: unavailable</p>
                                     ) : (
                                         <Skeleton height={3} />
                                     )}

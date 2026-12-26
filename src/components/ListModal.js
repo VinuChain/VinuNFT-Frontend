@@ -95,6 +95,7 @@ export default function ListModal({
                     defaultReadProvider
                 );
                 const fee = await marketplace.platformFeePercentage();
+                if (cancelled) return;
                 const [receiver, quoted] = await nft.royaltyInfo(id, 10000);
                 if (cancelled) return;
                 setPlatformFeeBps(Number(fee));
@@ -436,6 +437,11 @@ export default function ListModal({
                     <button
                         type="button"
                         className="button is-black"
+                        aria-label={
+                            approval
+                                ? "Check again for marketplace approval"
+                                : undefined
+                        }
                         aria-disabled={!approval}
                         onClick={approval ? retryApproval : undefined}
                         style={

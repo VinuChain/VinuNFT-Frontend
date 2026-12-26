@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { ethers } from "ethers";
 import config from "../config";
+import { withReadDeadline } from "./readDeadline";
 import { paceProvider } from "./rpcPacer";
 
 // Every call to the public RPC goes through one pacer. ethers would retry a 429
@@ -21,6 +22,9 @@ var defaultReadProvider = paceProvider(
         config.networks.main
     )
 );
+
+export const createWalletProvider = (wallet) =>
+    withReadDeadline(new ethers.providers.Web3Provider(wallet));
 
 var _readProvider = defaultReadProvider;
 var _walletProvider = null;

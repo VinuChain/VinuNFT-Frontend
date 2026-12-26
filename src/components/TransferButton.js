@@ -1,6 +1,11 @@
 import React, { useState } from "react";
 
-import { useWalletProvider, ensProvider } from "../common/provider";
+import { withTimeout } from "../common/wrap";
+import {
+    currentWalletProvider,
+    useWalletProvider,
+    ensProvider,
+} from "../common/provider";
 
 import TransferModal from "./TransferModal";
 import { useTransactionHelper } from "../common/transaction_status";
@@ -22,6 +27,15 @@ export default function TransferButton({
     const nftAddress = config.contractAddresses.v1[nftType];
     const nftABI = v1[nftType];
     const [walletProvider] = useWalletProvider();
+    const active = React.useRef(true);
+    React.useEffect(() => {
+        active.current = true;
+        return () => {
+            active.current = false;
+        };
+    }, []);
+    const current = () =>
+        active.current && currentWalletProvider() === walletProvider;
 
     const handleTransaction = useTransactionHelper();
 
@@ -54,12 +68,13 @@ export default function TransferButton({
         if (to.includes(".eth")) {
             let resolved = null;
             try {
-                resolved = await ensProvider.resolveName(to);
+                resolved = await withTimeout(ensProvider.resolveName(to));
             } catch {
                 // A lookup that fails on the network and a name that does not
                 // exist mean the same thing here: the gift has nowhere to go.
             }
 
+            if (!current()) return;
             if (!resolved) {
                 setStandardError("Could not resolve ENS name.");
                 return;

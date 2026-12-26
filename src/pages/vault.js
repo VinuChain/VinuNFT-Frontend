@@ -18,171 +18,109 @@ import "../styles/globals.css";
 export default function Vault() {
     const [readProvider] = useReadProvider();
     const [walletProvider] = useWalletProvider();
-    const [lastTextNFTId, setLastTextNFTId] = useState(null);
-    const [lastImageNFtId, setLastImageNFTId] = useState(null);
-    const [textNfts, setTextNFTs] = useState([]);
-    const [imageNfts, setImageNFTs] = useState([]);
-    const [ownedById, setOwnedById] = useState({ text: {}, image: {} });
-    const [walletAddress, setWalletAddress] = useState(null);
-
+    const [session, setSession] = useState(null);
     const [, setStandardError] = useRecoilState(standardErrorState);
-
-    const increment = 5;
+    const [limit, setLimit] = useState(20);
+    const [attempt, setAttempt] = useState(0);
+    const [failed, setFailed] = useState(false);
+    const retry = () => {
+        setStandardError(null);
+        setFailed(false);
+        if (!current) setAttempt((n) => n + 1);
+    };
+    const fail = (error) => {
+        setFailed(true);
+        setStandardError(formatError(error));
+    };
+    const current =
+        session &&
+        session.walletProvider === walletProvider &&
+        session.readProvider === readProvider
+            ? session
+            : null;
+    const filteredNfts = current?.cards ?? [];
+    const hasMore = !current?.done;
 
     useEffect(() => {
-        if (!walletProvider) {
-            return;
-        }
-        async function setInfo() {
+        setSession(null);
+        setFailed(false);
+        setLimit(20);
+        if (!walletProvider) return;
+        let active = true;
+        async function start() {
             try {
-                const newWalletAddress = await walletProvider
-                    .getSigner()
-                    .getAddress();
-                setWalletAddress(newWalletAddress);
-
-                // Reset NFTs, since we don't know which ones we have
-                setTextNFTs([]);
-                setImageNFTs([]);
-
-                setOwnedById({ text: {}, image: {} });
-                for (const type of ["text", "image"]) {
-                    for (const nftId of Object.keys(ownedById[type])) {
-                        updateOwnedById(type, nftId, newWalletAddress);
-                    }
-                }
-            } catch (e) {
-                console.log(e);
-                setStandardError(formatError(e));
+                const address = await walletProvider.getSigner().getAddress();
+                if (!active) return;
+                const collections = await Promise.all(
+                    ["text", "image"].map(async (type) => {
+                        const contract = new ethers.Contract(
+                            config.contractAddresses.v1[type],
+                            v1[type],
+                            readProvider
+                        );
+                        const last = await contract.lastTokenId();
+                        return { type, contract, last: last.toNumber() };
+                    })
+                );
+                if (active)
+                    setSession({
+                        walletProvider,
+                        readProvider,
+                        address,
+                        collections,
+                        offset: 0,
+                        cards: [],
+                    });
+            } catch (error) {
+                if (active) fail(error);
             }
         }
-        setInfo();
-    }, [walletProvider]);
+        start();
+        return () => {
+            active = false;
+        };
+    }, [walletProvider, readProvider, attempt]);
 
-    async function preparePage() {
-        const textNftContract = new ethers.Contract(
-            config.contractAddresses.v1.text,
-            v1.text,
-            readProvider
-        );
-
-        const imageNftContract = new ethers.Contract(
-            config.contractAddresses.v1.image,
-            v1.image,
-            readProvider
-        );
-
-        try {
-            const newLastTextNFTId = await textNftContract.lastTokenId();
-            const newLastImageNFTId = await imageNftContract.lastTokenId();
-            setLastTextNFTId(newLastTextNFTId.toNumber());
-            setLastImageNFTId(newLastImageNFTId.toNumber());
-        } catch (e) {
-            console.log(e);
-            setStandardError(formatError(e));
-        }
-    }
-
+    // Only start another batch once the previous ownership answers are in.
+    // Never publish a batch (or its error) to a newer wallet session.
     useEffect(() => {
-        preparePage();
-    }, []);
-
-    const updateOwnedById = async (type, nftId, address) => {
-        await updateOwnership(type, [nftId], address);
-    };
-
-    const updateOwnership = async (type, nftIds, address) => {
-        if (!address || nftIds.length === 0) {
+        if (failed || !current || current.done || current.cards.length >= limit)
             return;
+        let active = true;
+        const { collections, offset, address } = current;
+        const end = offset + 20;
+        const batch = [];
+        for (let index = offset; index < end; index++) {
+            for (const { type, contract, last } of collections) {
+                const id = last - index;
+                if (id > 0)
+                    batch.push(
+                        contract
+                            .balanceOf(address, id)
+                            .then((balance) =>
+                                balance.gt(0) ? [type, id] : null
+                            )
+                    );
+            }
         }
-
-        const contractAddress = config.contractAddresses.v1[type];
-        const contractABI = v1[type];
-        const contract = new ethers.Contract(
-            contractAddress,
-            contractABI,
-            readProvider
+        Promise.all(batch).then(
+            (results) => {
+                if (!active) return;
+                setSession({
+                    ...current,
+                    offset: end,
+                    done: collections.every(({ last }) => end >= last),
+                    cards: [...current.cards, ...results.filter(Boolean)],
+                });
+            },
+            (error) => {
+                if (active) fail(error);
+            }
         );
-
-        try {
-            const ownership = await Promise.all(
-                nftIds.map(async (nftId) => [
-                    nftId,
-                    (await contract.balanceOf(address, nftId)).gt(0),
-                ])
-            );
-
-            setOwnedById((currentOwnedById) => ({
-                ...currentOwnedById,
-                [type]: {
-                    ...currentOwnedById[type],
-                    ...Object.fromEntries(ownership),
-                },
-            }));
-        } catch (e) {
-            console.log(e);
-            setStandardError(formatError(e));
-        }
-    };
-
-    const getMoreIds = async (count, address) => {
-        if (!address) {
-            return;
-        }
-
-        const newTextNFTs = [...textNfts];
-        const newImageNFTs = [...imageNfts];
-        const textIdsToQuery = [];
-        const imageIdsToQuery = [];
-
-        for (let i = 0; i < count; i++) {
-            const newTextId = lastTextNFTId - newTextNFTs.length;
-            const newImageId = lastImageNFtId - newImageNFTs.length;
-            if (newTextId >= 1) {
-                newTextNFTs.push(newTextId);
-                textIdsToQuery.push(newTextId);
-            }
-            if (newImageId >= 1) {
-                newImageNFTs.push(newImageId);
-                imageIdsToQuery.push(newImageId);
-            }
-        }
-
-        setTextNFTs(newTextNFTs);
-        setImageNFTs(newImageNFTs);
-        await Promise.all([
-            updateOwnership("text", textIdsToQuery, address),
-            updateOwnership("image", imageIdsToQuery, address),
-        ]);
-    };
-
-    useEffect(() => {
-        getMoreIds(20, walletAddress);
-    }, [lastTextNFTId, walletAddress]);
-
-    const interleavedNfts = [];
-
-    for (let i = 0; i < Math.max(textNfts.length, imageNfts.length); i++) {
-        if (i < textNfts.length) {
-            interleavedNfts.push(["text", textNfts[i]]);
-        }
-        if (i < imageNfts.length) {
-            interleavedNfts.push(["image", imageNfts[i]]);
-        }
-    }
-
-    const filteredNfts = interleavedNfts.filter(
-        ([type, nftId]) => ownedById[type][nftId]
-    );
-
-    useEffect(() => {
-        if (
-            filteredNfts.length < 20 &&
-            (textNfts.length < lastTextNFTId ||
-                imageNfts.length < lastImageNFtId)
-        ) {
-            getMoreIds(20, walletAddress);
-        }
-    }, [interleavedNfts, walletAddress]);
+        return () => {
+            active = false;
+        };
+    }, [current, limit, failed]);
 
     return (
         <div>
@@ -194,25 +132,22 @@ export default function Vault() {
             <div className="columns m-4">
                 <div className="column">
                     <h1 className="title has-text-centered">Owned NFTs</h1>
-                    {walletAddress ? (
+                    {!walletProvider ? (
+                        <p className="has-text-centered">
+                            Connect a wallet to view owned NFTs
+                        </p>
+                    ) : !current ? (
+                        !failed && <p>Loading...</p>
+                    ) : (
                         <InfiniteScroll
-                            dataLength={interleavedNfts.length}
-                            next={() => getMoreIds(increment, walletAddress)}
-                            hasMore={
-                                textNfts.length < lastTextNFTId ||
-                                imageNfts.length < lastImageNFtId
-                            }
-                            loader={<h4>Loading...</h4>}
+                            dataLength={filteredNfts.length}
+                            next={() => setLimit(filteredNfts.length + 20)}
+                            hasMore={hasMore}
+                            loader={!failed && <h4>Loading...</h4>}
                             endMessage={
-                                lastTextNFTId === null ? (
-                                    <p style={{ textAlign: "center" }}>
-                                        Loading...
-                                    </p>
-                                ) : (
-                                    <p style={{ textAlign: "center" }}>
-                                        <b>That's all folks!</b>
-                                    </p>
-                                )
+                                <p style={{ textAlign: "center" }}>
+                                    <b>That's all folks!</b>
+                                </p>
                             }
                         >
                             <div
@@ -232,10 +167,15 @@ export default function Vault() {
                                 ))}
                             </div>
                         </InfiniteScroll>
-                    ) : (
-                        <p className="has-text-centered">
-                            Connect a wallet to view owned NFTs
-                        </p>
+                    )}
+                    {walletProvider && failed && (
+                        <button
+                            type="button"
+                            className="button"
+                            onClick={retry}
+                        >
+                            Check ownership again
+                        </button>
                     )}
                 </div>
             </div>

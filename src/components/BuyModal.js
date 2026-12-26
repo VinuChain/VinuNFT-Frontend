@@ -463,7 +463,7 @@ export default function BuyModal({
         );
     }
 
-    async function querySettlementTerms() {
+    async function querySettlementTerms(isCurrent) {
         if (!nftType) return;
         try {
             const marketplace = new ethers.Contract(
@@ -480,15 +480,18 @@ export default function BuyModal({
             );
 
             const fee = await marketplace.platformFeePercentage();
+            if (!isCurrent()) return;
             // Quote the royalty against a round denominator so the rate can be
             // reapplied to whatever quantity the buyer picks. The contract
             // quotes it against the post-fee remainder at settlement time.
             const [receiver, quoted] = await nft.royaltyInfo(nftId, 10000);
 
+            if (!isCurrent()) return;
             setPlatformFeeBps(Number(fee));
             setRoyaltyBps(Number(quoted.toString()));
             setRoyaltyReceiver(receiver);
         } catch (e) {
+            if (!isCurrent()) return;
             // Leaving these null hides the breakdown rather than showing a
             // figure that may not match settlement.
             setPlatformFeeBps(null);
@@ -496,7 +499,11 @@ export default function BuyModal({
         }
     }
     useEffect(() => {
-        querySettlementTerms();
+        let current = true;
+        querySettlementTerms(() => current);
+        return () => {
+            current = false;
+        };
     }, [nftType, nftId]);
 
     if (!isOpen) return <></>;
