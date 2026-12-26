@@ -522,6 +522,20 @@ html:not([data-hydrated]) label.file-label {
     margin: 0.15rem 0 0;
 }
 
+/* Keep even a full uint256 readable inside its column. Bulma tags normally
+   force a single line and a fixed height. */
+.marketplace-listing,
+.nft-quantity {
+    overflow-wrap: anywhere;
+}
+
+.tag.nft-quantity:not(body) {
+    white-space: normal;
+    max-width: 100%;
+    height: auto;
+    min-height: 2em;
+}
+
 .marketplace-listings__count {
     color: #5a6d64;
     font-size: 0.85rem;

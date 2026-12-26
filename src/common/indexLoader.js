@@ -3,6 +3,7 @@ import config from "../config";
 import { v1 } from "./abi";
 import { formatError, isTransportFailure } from "./error";
 import { readWithRetry, REORG_RESCAN_DEPTH, scanContracts } from "./eventScan";
+import { exactNumber } from "./amounts";
 import {
     annotateSale,
     emptyState,
@@ -11,7 +12,6 @@ import {
     resolveCreators,
     rewind,
     tokenKey,
-    exactNumber,
 } from "./indexer";
 import { deriveTokenType } from "./nftInfo";
 import { tokenAddressToId } from "./user";

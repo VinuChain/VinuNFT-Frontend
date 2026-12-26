@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
+import {
+    minAmount,
+    positiveQuantity,
+    subtractAmounts,
+} from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { useTransactionHelper } from "../common/transaction_status";
@@ -22,6 +27,7 @@ import { withTimeout } from "../common/wrap";
 import { ethers } from "ethers";
 import { v1 } from "../common/abi";
 import BridgeShortcut from "./BridgeShortcut";
+import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
 
 const defaultValues = {
@@ -36,6 +42,7 @@ export default function ListModal({
     onClose,
     balance,
     availableAmount,
+    retryListings,
     id,
     walletAddress,
     onUpdate,
@@ -62,7 +69,7 @@ export default function ListModal({
         resolver: joiResolver(schemas.list),
     });
 
-    const watchAmount = watch("amount");
+    const watchAmount = positiveQuantity(watch("amount"));
     const watchPrice = watch("price");
     const watchPaymentToken = watch("paymentToken");
     const selectedPaymentToken =
@@ -88,6 +95,7 @@ export default function ListModal({
                     defaultReadProvider
                 );
                 const fee = await marketplace.platformFeePercentage();
+                if (cancelled) return;
                 const [receiver, quoted] = await nft.royaltyInfo(id, 10000);
                 if (cancelled) return;
                 setPlatformFeeBps(Number(fee));
@@ -157,8 +165,11 @@ export default function ListModal({
             }. `;
         }
 
-        message += `Proceeding will use ${watchAmount - availableAmount} token${
-            watchAmount - availableAmount == 1 ? "" : "s"
+        message += `Proceeding will use ${subtractAmounts(
+            watchAmount,
+            availableAmount
+        )} token${
+            subtractAmounts(watchAmount, availableAmount) == 1 ? "" : "s"
         } `;
         message +=
             "tied to existing listings, making some listings unfulfillable.";
@@ -266,6 +277,14 @@ export default function ListModal({
         setApprovalRetries((retries) => retries + 1);
     };
 
+    const limit = minAmount(balance, availableAmount);
+    const listDisabled =
+        limit == null ||
+        (!isValid && isDirty) ||
+        watchAmount == null ||
+        watchAmount > balance ||
+        priceTooPrecise;
+
     if (!isOpen) return <></>;
 
     return (
@@ -273,13 +292,13 @@ export default function ListModal({
             title="List NFT"
             onDismiss={() => closeModal(null, null, null)}
         >
-            <section className="modal-card-body">
-                <p>Balance: {balance}</p>
-                {balance != availableAmount ? (
-                    <p>Available (not listed) balance: {availableAmount}</p>
-                ) : (
-                    <></>
-                )}
+            <section className="modal-card-body nft-quantity">
+                <p>Balance: {balance?.toString()}</p>
+                <AvailableBalance
+                    balance={balance}
+                    availableAmount={availableAmount}
+                    retryListings={retryListings}
+                />
                 <ValidatedInput
                     label="Amount"
                     name="amount"
@@ -387,7 +406,7 @@ export default function ListModal({
                     <></>
                 )}
 
-                {watchAmount > Math.min(balance, availableAmount) ? (
+                {limit != null && watchAmount > limit ? (
                     watchAmount <= balance ? (
                         <p className="notification is-warning">
                             <b>Warning</b>: {warningMessage()}
@@ -395,7 +414,7 @@ export default function ListModal({
                     ) : (
                         <p className="notification is-danger">
                             <b>Error</b>: Cannot list more tokens than you own (
-                            {balance}).
+                            {balance?.toString()}).
                         </p>
                     )
                 ) : (
@@ -418,6 +437,11 @@ export default function ListModal({
                     <button
                         type="button"
                         className="button is-black"
+                        aria-label={
+                            approval
+                                ? "Check again for marketplace approval"
+                                : undefined
+                        }
                         aria-disabled={!approval}
                         onClick={approval ? retryApproval : undefined}
                         style={
@@ -438,12 +462,15 @@ export default function ListModal({
                 ) : (
                     <button
                         className="button is-black"
-                        disabled={
-                            (!isValid && isDirty) ||
-                            watchAmount > balance ||
-                            priceTooPrecise
+                        aria-disabled={listDisabled}
+                        onClick={
+                            listDisabled ? undefined : handleSubmit(closeModal)
                         }
-                        onClick={handleSubmit(closeModal)}
+                        style={
+                            listDisabled
+                                ? { opacity: 0.5, cursor: "not-allowed" }
+                                : undefined
+                        }
                     >
                         List
                     </button>

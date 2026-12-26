@@ -441,3 +441,65 @@ test("getAllEvents: both collections answer from one scan, and the rows are unch
     assert.equal(digestOf(events), DIGESTS.activity);
     assert.equal(provider.asked.length, RANGES);
 });
+
+// --- uint256 amounts --------------------------------------------------------
+
+const MAX_UINT256 = 2n ** 256n - 1n;
+
+test("computeBalances: amounts of 2^53 and more stay exact", () => {
+    const mint = (value) => singleLog({ value: BN(value.toString()) });
+    const held = (...events) => computeBalances(events)[ALICE];
+
+    assert.equal(held(mint(2n ** 53n - 1n)), 2 ** 53 - 1);
+    assert.equal(held(mint(2n ** 53n)), 2n ** 53n);
+    assert.equal(held(mint(MAX_UINT256)), MAX_UINT256);
+
+    // Two exact Numbers whose sum is not one, then back below 2^53.
+    const sum = [mint(2n ** 53n - 1n), mint(2n)];
+    assert.equal(held(...sum), 2n ** 53n + 1n);
+    const sent = singleLog({ from: ALICE, to: BOB, value: BN(10) });
+    assert.deepEqual(computeBalances([...sum, sent]), {
+        [ALICE]: 2 ** 53 - 9,
+        [BOB]: 10,
+    });
+});
+
+test("parseHistory keeps transfer, listing and purchase quantities exact", () => {
+    const market = (event, args) => ({
+        event,
+        blockNumber: 3700001,
+        transactionHash: `0x${event}`,
+        args: {
+            _tokenId: BN(2),
+            _seller: ALICE,
+            _paymentToken: ZERO,
+            _price: BN(1),
+            ...args,
+        },
+    });
+    for (const expected of [
+        Number.MAX_SAFE_INTEGER,
+        2n ** 53n,
+        2n ** 53n + 1n,
+        2n ** 256n - 1n,
+    ]) {
+        const value = BN(String(expected));
+        const rows = parseHistory([
+            singleLog(),
+            singleLog({ value }),
+            singleLog({ from: ALICE, to: BOB, value }),
+            market("TokenListed", { amount: value }),
+            market("TokenPurchased", { _buyer: BOB, _amount: value }),
+        ]);
+        assert.deepEqual(
+            rows.map((row) => [row.type, row.amount]),
+            [
+                ["mint", 100],
+                ["mint", expected],
+                ["transfer", expected],
+                ["list", expected],
+                ["purchase", expected],
+            ]
+        );
+    }
+});

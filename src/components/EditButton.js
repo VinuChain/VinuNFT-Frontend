@@ -1,29 +1,40 @@
-import React, { useState } from "react";
+import React from "react";
 import config from "../config";
 import { ethers } from "ethers";
 import { v1 } from "../common/abi";
 
-import { useWalletProvider } from "../common/provider";
+import { currentWalletProvider, useWalletProvider } from "../common/provider";
 
 import EditModal from "./EditModal";
 
 import { useTransactionHelper } from "../common/transaction_status";
 
 import { useSetRecoilState } from "recoil";
-import { standardErrorState } from "../common/error";
+import { formatError, standardErrorState } from "../common/error";
 import { formatTokenAmount, parseTokenAmount } from "../common/utils";
 import { tokenAddressToId } from "../common/user";
 
-export default function EditButton({
+export default function EditButton({ onClick }) {
+    return (
+        <button
+            style={{ width: "7ch" }}
+            className="button is-black is-small mr-1"
+            onClick={onClick}
+        >
+            Edit
+        </button>
+    );
+}
+
+export function ListingEditor({
     nftType,
     nftId,
-    listingId,
-    availableAmount,
+    listing,
     balance,
+    availableAmount,
+    retryListings,
+    onDismiss,
     onUpdate,
-    oldAmount,
-    oldPrice,
-    paymentToken,
 }) {
     const nftAddress = config.contractAddresses.v1[nftType];
     const marketplaceAddress = config.contractAddresses.v1.marketplace;
@@ -33,9 +44,18 @@ export default function EditButton({
 
     const handleTransaction = useTransactionHelper();
 
-    const [editModalOpen, setEditModalOpen] = useState(false);
+    const active = React.useRef(true);
+    React.useEffect(() => {
+        active.current = true;
+        return () => {
+            active.current = false;
+        };
+    }, []);
     const setStandardError = useSetRecoilState(standardErrorState);
 
+    if (!listing) return null;
+    const { id: listingId, amount: oldAmount, price: oldPrice } = listing;
+    const paymentToken = tokenAddressToId[listing.paymentToken];
     const edit = async (newAmount, newPrice) => {
         if (newAmount === null && newPrice === null) {
             setStandardError("Please enter an amount or a price.");
@@ -60,13 +80,34 @@ export default function EditButton({
         );
 
         // Retrieve a fresh price
-        const listingInfo = await marketplaceContract.getListing(
-            nftAddress,
-            nftId,
-            listingId
-        );
-
-        const paymentToken = tokenAddressToId[listingInfo.paymentToken];
+        const current = () =>
+            active.current && currentWalletProvider() === walletProvider;
+        let listingInfo;
+        try {
+            listingInfo = await marketplaceContract.getListing(
+                nftAddress,
+                nftId,
+                listingId
+            );
+        } catch (error) {
+            if (current())
+                setStandardError(
+                    `Could not check the listing before editing: ${formatError(
+                        error
+                    )}`
+                );
+            return;
+        }
+        if (!current()) return;
+        if (
+            listingInfo.seller !== listing.seller ||
+            listingInfo.paymentToken !== listing.paymentToken
+        ) {
+            setStandardError(
+                "This listing has changed. Refresh and try again."
+            );
+            return;
+        }
 
         if (newPrice === null) {
             newPrice = formatTokenAmount(listingInfo.price, paymentToken);
@@ -89,8 +130,8 @@ export default function EditButton({
                 nftId,
                 listingId,
                 parseTokenAmount(newPrice, paymentToken).toString(),
-                newAmount,
-                expectedAmount
+                String(newAmount),
+                String(expectedAmount)
             );
         }
 
@@ -104,24 +145,16 @@ export default function EditButton({
     };
 
     return (
-        <div>
-            <button
-                style={{ width: "7ch" }}
-                className="button is-black is-small mr-1"
-                onClick={() => setEditModalOpen(true)}
-            >
-                Edit
-            </button>
-            <EditModal
-                isOpen={editModalOpen}
-                setIsOpen={setEditModalOpen}
-                onClose={edit}
-                balance={balance}
-                availableAmount={availableAmount}
-                oldAmount={oldAmount}
-                oldPrice={oldPrice}
-                paymentToken={paymentToken}
-            />
-        </div>
+        <EditModal
+            isOpen
+            setIsOpen={onDismiss}
+            onClose={edit}
+            balance={balance}
+            availableAmount={availableAmount}
+            retryListings={retryListings}
+            oldAmount={oldAmount}
+            oldPrice={oldPrice}
+            paymentToken={paymentToken}
+        />
     );
 }

@@ -1,8 +1,8 @@
 import React from "react";
 
 import BuyButton from "./BuyButton";
-import FulfillabilityInfo from "./FulfillabilityInfo";
-import EditButton from "./EditButton";
+import FulfillabilityInfo, { ListingStatus } from "./FulfillabilityInfo";
+import EditButton, { ListingEditor } from "./EditButton";
 import Listing from "./Listing";
 
 import ListButton from "./ListButton";
@@ -19,11 +19,21 @@ export default function Listings({
     walletProvider,
     id,
     listingGroups,
+    hasUnsupported,
     walletAddress,
     userBalance,
     userAvailableAmount,
+    retryListings,
+    retryingListings,
     onUpdate,
 }) {
+    // The draft outlives a missing row during a retry. Never carry it to
+    // a different wallet, or release a reservation from a different row.
+    const [editing, setEditing] = React.useState(null);
+    React.useEffect(() => {
+        setEditing(null);
+    }, [walletProvider, walletAddress]);
+    const selected = editing?.seller === walletAddress ? editing : null;
     const userListingGroup = () =>
         listingGroups
             ? listingGroups.find((group) => group.seller === walletAddress)
@@ -34,19 +44,35 @@ export default function Listings({
             : null;
 
     return (
-        <div>
-            {userBalance ? (
+        <div role="region" aria-label="Listings" tabIndex={-1}>
+            {(retryListings || retryingListings) && (
+                <ListingStatus retryListings={retryListings} />
+            )}
+            {walletProvider ? (
                 <ListButton
                     nftType={nftType}
                     id={id}
                     userBalance={userBalance}
-                    userAvailableAmount={userAvailableAmount}
+                    userAvailableAmount={userAvailableAmount()}
+                    retryListings={retryListings}
                     onUpdate={onUpdate}
                     walletAddress={walletAddress}
                 />
             ) : (
                 <></>
             )}
+            <ListingEditor
+                nftType={nftType}
+                nftId={id}
+                listing={selected}
+                onDismiss={() => setEditing(null)}
+                balance={userBalance}
+                onUpdate={onUpdate}
+                availableAmount={
+                    selected ? userAvailableAmount(selected) : null
+                }
+                retryListings={retryListings}
+            />
             <div>
                 {userListingGroup() ? (
                     <div>
@@ -69,20 +95,8 @@ export default function Listings({
                                             style={{ width: "100%" }}
                                         >
                                             <EditButton
-                                                nftType={nftType}
-                                                nftId={id}
-                                                listingId={listing.id}
-                                                balance={userBalance}
-                                                onUpdate={onUpdate}
-                                                oldAmount={listing.amount}
-                                                oldPrice={listing.price}
-                                                paymentToken={
-                                                    tokenAddressToId[
-                                                        listing.paymentToken
-                                                    ]
-                                                }
-                                                availableAmount={
-                                                    userAvailableAmount
+                                                onClick={() =>
+                                                    setEditing(listing)
                                                 }
                                             />
                                             <DelistButton
@@ -171,6 +185,12 @@ export default function Listings({
                                 </div>
                             </div>
                         ))
+                    ) : retryListings ||
+                      retryingListings ? null : hasUnsupported ? (
+                        <p>
+                            No supported offers are available. Listings in
+                            unsupported currencies still reserve units.
+                        </p>
                     ) : (
                         <p>No listings.</p>
                     )

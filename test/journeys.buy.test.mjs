@@ -2282,7 +2282,9 @@ test(
                 window.__list();
             }, sellerBalance);
             await buyButton(page).waitFor();
-            await page.locator(".standard-error-body").waitFor();
+            const region = page.getByRole("region", { name: "Listings" });
+            await waitForTextMatch(region, /A seller balance could not be read/);
+            await region.getByRole("button", { name: /Check again.*listings/i }).waitFor();
             assert.equal(await tag.count(), 0);
         } finally {
             await context.close();

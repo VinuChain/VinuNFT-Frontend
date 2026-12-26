@@ -1,10 +1,10 @@
 import React, { useState } from "react";
 import { useForm } from "react-hook-form";
-import Joi from "joi";
 import { joiResolver } from "@hookform/resolvers/joi";
-import ValidatedInput from "./ValidatedInput";
+import { positiveQuantity, subtractAmounts } from "../common/amounts";
 import schemas from "../common/schemas";
 import config from "../config";
+import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
 
 const defaultValues = {
@@ -18,16 +18,16 @@ export default function EditModal({
     onClose,
     balance,
     availableAmount,
+    retryListings,
     oldAmount,
     oldPrice,
     paymentToken,
 }) {
-    const effectiveAvailableAmount = Math.min(
-        availableAmount + oldAmount,
-        balance
-    );
-
-    const [editAmount, setEditAmount] = useState(false);
+    // editListing compares both the old quantity and the balance as int256.
+    const amountTooLarge = oldAmount >= 2n ** 255n || balance >= 2n ** 255n;
+    const canEditAmount =
+        balance != null && availableAmount != null && !amountTooLarge;
+    const [editAmount, setAmountSelected] = useState(false);
     const [editPrice, setEditPrice] = useState(false);
 
     const {
@@ -37,14 +37,16 @@ export default function EditModal({
         watch,
     } = useForm({
         defaultValues,
+        shouldUnregister: true,
         mode: "onChange",
         resolver: joiResolver(schemas.edit),
     });
 
-    const watchAmount = watch("amount");
+    const watchAmount = positiveQuantity(watch("amount"));
     const watchPrice = watch("price");
 
     const closeModal = (data) => {
+        if (data && editAmount && !canEditAmount) return;
         setIsOpen(false);
         if (data) {
             const amount = editAmount ? data.amount : null;
@@ -55,18 +57,21 @@ export default function EditModal({
 
     const warningMessage = () => {
         let message = "";
-        if (effectiveAvailableAmount == 0) {
+        if (availableAmount == 0) {
             message +=
                 'You don\'t have any "free" (not tied to listings) tokens. ';
         } else {
-            message += `You only have ${effectiveAvailableAmount} "free" (not tied to listings) token${
-                effectiveAvailableAmount == 1 ? "" : "s"
+            message += `You only have ${availableAmount} "free" (not tied to listings) token${
+                availableAmount == 1 ? "" : "s"
             }. `;
         }
 
-        message += `Proceeding will use ${
-            watchAmount - effectiveAvailableAmount
-        } token${watchAmount - effectiveAvailableAmount == 1 ? "" : "s"} `;
+        message += `Proceeding will use ${subtractAmounts(
+            watchAmount,
+            availableAmount
+        )} token${
+            subtractAmounts(watchAmount, availableAmount) == 1 ? "" : "s"
+        } `;
         message +=
             "tied to existing listings, making some listings unfulfillable.";
 
@@ -75,8 +80,9 @@ export default function EditModal({
 
     const validCheckboxes = () =>
         (editAmount || editPrice) &&
-        !(editAmount && watchAmount === "") &&
-        !(editPrice && watchPrice === "");
+        (!editAmount ||
+            (canEditAmount && watchAmount != null && watchAmount <= balance)) &&
+        (!editPrice || !!watchPrice);
 
     if (!isOpen) return <></>;
 
@@ -85,31 +91,45 @@ export default function EditModal({
             title="Edit Listing"
             onDismiss={() => closeModal(null, null)}
         >
-            <section className="modal-card-body">
+            <section className="modal-card-body nft-quantity">
                 <p>
-                    Current listing: {oldAmount} for {oldPrice}{" "}
+                    Current listing: {oldAmount?.toString()} for {oldPrice}{" "}
                     {config.tokens[paymentToken].symbol}
                 </p>
-                <p>Balance: {balance}</p>
-                {balance != effectiveAvailableAmount ? (
-                    <p>
-                        Available (not listed) balance:{" "}
-                        {effectiveAvailableAmount}
-                    </p>
-                ) : (
-                    <></>
-                )}
+                {balance != null && <p>Balance: {balance.toString()}</p>}
+                <AvailableBalance
+                    balance={balance}
+                    availableAmount={availableAmount}
+                    retryListings={retryListings}
+                />
                 <div className="is-divider" />
                 <div className="field">
                     <label className="checkbox label">
                         <input
                             type="checkbox"
                             checked={editAmount}
+                            disabled={!editAmount && !canEditAmount}
                             className="mr-1"
-                            onChange={(e) => setEditAmount(e.target.checked)}
+                            onChange={(e) =>
+                                setAmountSelected(e.target.checked)
+                            }
                         />
                         Edit Amount
                     </label>
+                    {balance == null ? (
+                        <p className="help">
+                            Your balance is unavailable. You can still edit the
+                            price.
+                        </p>
+                    ) : (
+                        amountTooLarge && (
+                            <p className="help">
+                                The listed quantity or your balance exceeds the
+                                contract’s limit for quantity edits. You can
+                                still edit the price.
+                            </p>
+                        )
+                    )}
 
                     {editAmount ? (
                         <div className="control">
@@ -174,7 +194,8 @@ export default function EditModal({
                 </div>
 
                 {editAmount &&
-                watchAmount > Math.min(balance, effectiveAvailableAmount) ? (
+                canEditAmount &&
+                watchAmount > availableAmount ? (
                     watchAmount <= balance ? (
                         <p className="notification is-warning">
                             <b>Warning</b>: {warningMessage()}
@@ -182,7 +203,7 @@ export default function EditModal({
                     ) : (
                         <p className="notification is-danger">
                             <b>Error</b>: Cannot list more tokens than you own (
-                            {balance}).
+                            {balance?.toString()}).
                         </p>
                     )
                 ) : (
@@ -192,11 +213,7 @@ export default function EditModal({
             <footer className="modal-card-foot">
                 <button
                     className="button is-black"
-                    disabled={
-                        (!isValid && isDirty) ||
-                        !validCheckboxes() ||
-                        watchAmount > balance
-                    }
+                    disabled={(!isValid && isDirty) || !validCheckboxes()}
                     onClick={handleSubmit(closeModal)}
                 >
                     Edit

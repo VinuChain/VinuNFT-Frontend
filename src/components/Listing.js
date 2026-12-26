@@ -6,7 +6,7 @@ export default function Listing({ price, amount, children, paymentToken }) {
         <div className="mt-4 is-flex is-flex-direction-column is-align-items-center">
             <div
                 style={{ width: "100%" }}
-                className="is-flex is-justify-content-space-around"
+                className="is-flex is-justify-content-space-around nft-quantity"
             >
                 <div className="has-text-centered">
                     <p className="is-size-7">LIST PRICE</p>
@@ -16,7 +16,7 @@ export default function Listing({ price, amount, children, paymentToken }) {
                 </div>
                 <div className="has-text-centered">
                     <p className="is-size-7">LIST AMOUNT</p>
-                    <p className="is-size-5">{amount}</p>
+                    <p className="is-size-5">{amount?.toString()}</p>
                 </div>
             </div>
             {children}
