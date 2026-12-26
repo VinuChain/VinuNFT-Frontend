@@ -1,0 +1,211 @@
+name: Repeat text NFT presses
+
+on:
+  push:
+    branches: [tmp/123-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    name: Repeat frame entry (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [guarded, current]
+    env:
+      ONLY: hears-each-press
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Check formatting
+        run: node node_modules/prettier/bin-prettier.js --check test/rendered.test.mjs
+      - name: Restore only the earlier guard
+        if: matrix.variant == 'guarded'
+        run: |
+          test "$ONLY" = hears-each-press
+          node <<'JS'
+          const fs = require("node:fs");
+          const file = "src/components/Header.js";
+          const from = "if (node?.contentDocument) {";
+          const text = fs.readFileSync(file, "utf8");
+          if (text.split(from).length !== 2) throw Error("guard target count");
+          fs.writeFileSync(file, text.replace(from, "if (node !== last && node?.contentDocument) {"));
+          JS
+          git diff -- src
+      - run: timeout 600 yarn build
+      - run: npx playwright install --with-deps chromium webkit firefox
+      - name: Compare page clicks and focus changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i 's/const { chromium } = await import("playwright");/const chromium = (await import("playwright"))[process.env.BROWSER];/' test/helpers/browserHarness.mjs
+          grep -F 'const chromium = (await import("playwright"))[process.env.BROWSER];' test/helpers/browserHarness.mjs
+          cat > "$RUNNER_TEMP/check.cjs" <<'JS'
+          const { spawnSync } = require("node:child_process");
+          const { BROWSER, VARIANT, ONLY } = process.env;
+          if (ONLY !== "hears-each-press") throw Error("wrong step");
+          const guarded = VARIANT === "guarded" && BROWSER !== "firefox";
+          for (let i = 1; i <= (BROWSER === "firefox" ? 2 : 5); ++i) {
+            const result = spawnSync(process.execPath, ["--import", "tsx", "--test", "--test-reporter=tap", "--test-timeout=90000", "--test-name-pattern=plain text again", "test/rendered.test.mjs"], {encoding:"utf8", timeout:120000});
+            const log = result.stdout;
+            const cases = log.split("\n").filter(line => /^(not )?ok /.test(line) && !line.includes("# SKIP"));
+            const errors = log.split("\n").filter(line => /^  error:/.test(line));
+            console.log(BROWSER, VARIANT, i, cases, errors);
+            const shown = log.match(/\{"shown":\{[^\n{}]+\},"strip":[\d.]+\}/);
+            const measurement = shown && JSON.parse(shown[0]);
+            if (measurement) console.log(measurement);
+            const covered = measurement && measurement.shown.hasFocus === true && measurement.shown.y + measurement.shown.height > measurement.strip;
+            const pass = result.status === Number(guarded) && cases.length === 2 &&
+              /^ok \d+ - Tab .*plain text again in a text NFT/.test(cases[0]) &&
+              cases[1].startsWith(guarded ? "not ok " : "ok ") &&
+              cases[1].includes("plain text again after a focus change in a text NFT") &&
+              errors.length === Number(guarded) && (!guarded || covered);
+            if (!pass) {
+              console.log(log.split("\n").filter(line => !line.includes("# SKIP")).join("\n").match(/not ok [\s\S]{0,1200}/)?.[0]);
+              process.exitCode = 1;
+            }
+          }
+          JS
+          status=0
+          BROWSER=chromium node "$RUNNER_TEMP/check.cjs" || status=1
+          BROWSER=firefox node "$RUNNER_TEMP/check.cjs" || status=1
+          sed -i 's/^\( *\)await routeOffline(page, origin/\1await noTouch(page);\n&/' test/rendered.test.mjs
+          cat >> test/rendered.test.mjs <<'JS'
+          function noTouch(page) {
+              return page.addInitScript(() => {
+                  const make = Document.prototype.createEvent;
+                  Document.prototype.createEvent = function (type) {
+                      if (type === "TouchEvent") throw new DOMException("no", "NotSupportedError");
+                      return make.call(this, type);
+                  };
+              });
+          }
+          JS
+          grep -c "await noTouch(page);" test/rendered.test.mjs
+          BROWSER=webkit node "$RUNNER_TEMP/check.cjs" || status=1
+          exit "$status"
+
+  checks:
+    name: Lint, unit tests, audit and deployed truth
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ci-checks-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: yarn lint
+      # Runs without a build, exactly as it did before the build step in the
+      # old serial job, so the CSP and rendered tests skip themselves here and
+      # run for real in the build and rendered jobs.
+      - run: yarn test
+      - run: yarn audit:triage
+      - name: Verify deployed contract truth (addresses, first blocks, ABI/deployment agreement)
+        run: yarn verify:deployed
+
+  build:
+    name: Build and verify the CSP
+    runs-on: ubuntu-latest
+    # Above the build step's own 10 minute ceiling, so that one reports first.
+    timeout-minutes: 15
+    concurrency:
+      group: ci-build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          save-cache: "true"
+      # Timed, and capped well above the ~90s a clean build takes here: this
+      # catches a build that has structurally blown up, not a slow runner.
+      - name: Build (fails past a 10 minute ceiling)
+        run: time timeout 600 yarn build
+      # Must run after the build: the policy is injected into public/ by
+      # add_csp.js, so before it there is nothing to check and the CSP tests
+      # skip themselves.
+      - name: Verify the injected Content-Security-Policy
+        run: yarn verify:csp
+      # The rendered shards test this exact build, CSP included, rather than
+      # rebuilding it.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: public
+          path: public
+          include-hidden-files: true
+          if-no-files-found: error
+          # A full re-run uploads again under the same name.
+          overwrite: true
+          # As long as GitHub allows re-runs: "Re-run failed jobs" does not
+          # rebuild, so the shards need this artifact to still exist.
+          retention-days: 30
+
+  rendered:
+    name: Rendered pages, mobile layout and accessibility (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ci-rendered-${{ matrix.shard }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The shard count is strategy.job-total, so changing this list is the
+        # only edit needed; scripts/rendered-shards.mjs splits the files.
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: public
+          path: public
+      # The rendered tests skip themselves when there is no build, so a missing
+      # artifact must fail here instead of passing as all-skipped.
+      - name: Require the production build
+        run: |
+          if [ ! -f public/index.html ]; then
+            echo "::error::public/index.html is missing: the build artifact did not arrive"
+            exit 1
+          fi
+      - name: Read the Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
+      # System libraries always come from apt; the browser download is skipped
+      # when the cache already holds this Playwright version's Chromium.
+      - name: Install Chromium for rendered checks
+        run: npx playwright install --with-deps chromium
+      - if: matrix.shard == 1 && steps.browsers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browsers.outputs.cache-primary-key }}
+      - name: Verify rendered pages, mobile layout and accessibility basics
+        run: node scripts/rendered-shards.mjs ${{ strategy.job-index }} ${{ strategy.job-total }}
+
+  frontend:
+    name: frontend
+    if: always()
+    needs: [checks, build, rendered]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every CI job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "checks, build, rendered: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::a CI job did not succeed ($r)"; exit 1; }
+          done
