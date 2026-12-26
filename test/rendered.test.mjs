@@ -2631,8 +2631,8 @@ for (const [what, selector, index, again] of [
                 const before = await scrolledTo(page);
                 await page.mouse.move(at.x + 5, at.y + 8);
                 await page.mouse.down();
-                // Released on the link, it would open that.
-                if (what !== "a link") await page.mouse.up();
+                const held = what === "a link";
+                if (!held) await page.mouse.up();
                 assert.equal(await scrolledTo(page), before, "the press");
                 if (again) {
                     assert.ok(
@@ -2642,6 +2642,22 @@ for (const [what, selector, index, again] of [
                 }
 
                 await page.keyboard.press("Tab");
+                if (held) {
+                    assert.equal(
+                        await scrolledTo(page),
+                        before,
+                        "held link moved"
+                    );
+                    assert.ok((await lookIntoFrame(page, "a", 9)).hasFocus);
+                    // Release in place without following the original link.
+                    await page.evaluate(() =>
+                        document
+                            .querySelector("iframe")
+                            .contentDocument.querySelectorAll("a")[8]
+                            .removeAttribute("href")
+                    );
+                    await page.mouse.up();
+                }
                 await scrolledTo(page);
                 assert.deepEqual(said, []);
                 // Firefox tells the page nothing of the press, so it places the
@@ -2666,6 +2682,45 @@ for (const [what, selector, index, again] of [
         }
     );
 }
+
+/** A simulated pen can stay down while the keyboard moves into a frame. */
+const pen = (page, type, buttons) =>
+    page.evaluate(
+        ([type, buttons]) => {
+            document.body.dispatchEvent(
+                new PointerEvent(type, {
+                    pointerId: 17,
+                    pointerType: "pen",
+                    buttons,
+                    bubbles: true,
+                })
+            );
+        },
+        [type, buttons]
+    );
+
+test(
+    "Tab into a text NFT during a pen press waits for release",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, links, fail } = await openTextNft({
+            width: 1280,
+            height: 650,
+        });
+        try {
+            await pen(page, "pointerdown", 1);
+            const top = await tabIntoFrame(page, links.first());
+            assert.ok(top < 80, `pen moved link to ${top}`);
+            await pen(page, "pointerup", 0);
+            await scrolledTo(page);
+            const link = await lookIntoFrame(page, "a", 0);
+            assert.ok(link.hasFocus && link.y >= 80, JSON.stringify(link));
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
 
 for (const order of [
     "press first",
@@ -2753,6 +2808,13 @@ for (const order of [
                     "menu after release"
                 );
                 if (!tabbed) assert.equal(released, before);
+                else {
+                    const focused = page.locator(
+                        'input[name="description"]:focus'
+                    );
+                    assert.equal(await focused.count(), 1);
+                    assert.equal(await coveredBy(focused), null);
+                }
             } finally {
                 await context.close();
             }
@@ -2760,41 +2822,237 @@ for (const order of [
     );
 }
 
+for (const end of ["pointerup", "lostpointercapture", "pointerout"]) {
+    test(
+        `Tab during a pen press under an open error reveals the field after ${end}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openMint({
+                width: 1280,
+                height: 650,
+            });
+            try {
+                await pen(page, "pointerdown", 1);
+                if (end !== "pointerup") await pen(page, end, 1);
+                const field = page.locator('input[name="title"]');
+                await field.evaluate((node) => {
+                    document.activeElement.dispatchEvent(
+                        new KeyboardEvent("keydown", {
+                            key: "Tab",
+                            bubbles: true,
+                        })
+                    );
+                    node.focus({ preventScroll: true });
+                    scrollBy(0, node.getBoundingClientRect().top - 40);
+                });
+                await scrolledTo(page);
+                const top = async () => (await field.boundingBox()).y;
+                assert.ok((await top()) < 80, "field moved while pen held");
+                await pen(page, end, 0);
+                await scrolledTo(page);
+                assert.ok(
+                    await field.evaluate(
+                        (node) => node === document.activeElement
+                    )
+                );
+                assert.ok(
+                    (await top()) >= 80,
+                    "field still under header after release"
+                );
+                assert.equal(await coveredBy(field), null);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+// Run the input and the wait in the same browser turn to catch even the
+// first frame. A separate timer still fires if rendering stops.
+const installFrameWait = (page) =>
+    page.evaluate(() => {
+        window.waitForFrames = (count) =>
+            new Promise((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    cancelAnimationFrame(frame);
+                    reject(new Error("animation frames timed out"));
+                }, 5000);
+                const tick = () => {
+                    if (--count) frame = requestAnimationFrame(tick);
+                    else {
+                        clearTimeout(timer);
+                        resolve();
+                    }
+                };
+                let frame = requestAnimationFrame(tick);
+            });
+    });
+
+for (const action of ["a mouse press", "a wheel scroll"])
+    test(
+        `${action} right after Tab moves nothing under an open error`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openMint({
+                width: 1280,
+                height: 650,
+            });
+            try {
+                await installFrameWait(page);
+                // In the page: only there is it sure to be quick enough. In the
+                // first frame the focus has moved and nothing else has. In the
+                // third the page has scrolled, and is still looking.
+                for (const frames of [1, 3]) {
+                    const moved = await page.evaluate(
+                        async ([frames, action]) => {
+                            const send = (Type, type, init) =>
+                                document.activeElement.dispatchEvent(
+                                    new Type(type, { bubbles: true, ...init })
+                                );
+                            const field = document.querySelector(
+                                'input[name="title"]'
+                            );
+                            // Its top is under the header, 80px high.
+                            const hide = () =>
+                                scrollBy(
+                                    0,
+                                    field.getBoundingClientRect().top - 40
+                                );
+                            document.activeElement.blur();
+                            hide();
+                            send(KeyboardEvent, "keydown", { key: "Tab" });
+                            field.focus({ preventScroll: true });
+                            await window.waitForFrames(frames);
+                            if (action === "a mouse press")
+                                send(PointerEvent, "pointerdown", {
+                                    buttons: 1,
+                                });
+                            else send(WheelEvent, "wheel", { deltaY: 48 });
+                            hide();
+                            const before = scrollY;
+                            await new Promise((done) => setTimeout(done, 300));
+                            if (action === "a mouse press")
+                                send(PointerEvent, "pointerup");
+                            return scrollY - before;
+                        },
+                        [frames, action]
+                    );
+                    assert.equal(moved, 0, `after ${frames} frames`);
+                }
+            } finally {
+                await context.close();
+            }
+        }
+    );
+
 test(
-    "a mouse press right after Tab moves nothing under an open error",
+    "a wheel scroll under an open error keeps the next Tab in a text NFT working",
     { skip: !hasBuild },
     async () => {
-        const { page, context } = await openMint({ width: 1280, height: 650 });
+        const { page, context, links, fail } = await openTextNft({
+            width: 1280,
+            height: 650,
+        });
         try {
-            // In the page: only there is it sure to be quick enough. In the
-            // first frame the focus has moved and nothing else has. In the
-            // third the page has scrolled, and is still looking.
-            for (const frames of [1, 3]) {
-                const moved = await page.evaluate(async (frames) => {
-                    const send = (Type, type, init) =>
-                        document.activeElement.dispatchEvent(
-                            new Type(type, { bubbles: true, ...init })
-                        );
-                    const field = document.querySelector('input[name="title"]');
-                    // Its top is under the header, 80px high.
-                    const hide = () =>
-                        scrollBy(0, field.getBoundingClientRect().top - 40);
-                    document.activeElement.blur();
-                    hide();
-                    send(KeyboardEvent, "keydown", { key: "Tab" });
-                    field.focus({ preventScroll: true });
-                    for (let i = 0; i < frames; i++) {
-                        await new Promise(requestAnimationFrame);
-                    }
-                    send(PointerEvent, "pointerdown");
-                    hide();
-                    const before = scrollY;
-                    await new Promise((done) => setTimeout(done, 300));
-                    send(PointerEvent, "pointerup");
-                    return scrollY - before;
-                }, frames);
-                assert.equal(moved, 0, `after ${frames} frames`);
-            }
+            await tabIntoFrame(page, links.first());
+            const before = await page.evaluate(() => {
+                const frame = document.activeElement;
+                frame.dispatchEvent(
+                    new WheelEvent("wheel", { bubbles: true, deltaY: 80 })
+                );
+                const link = frame.contentDocument.querySelectorAll("a")[1];
+                scrollBy(
+                    0,
+                    frame.getBoundingClientRect().top +
+                        frame.clientTop +
+                        link.getBoundingClientRect().top -
+                        40
+                );
+                return scrollY;
+            });
+            assert.equal(await scrolledTo(page), before, "wheel scroll undone");
+            assert.ok((await lookIntoFrame(page, "a", 1)).y < 80);
+            await page.keyboard.press("Tab");
+            await scrolledTo(page);
+            const next = await lookIntoFrame(page, "a", 1);
+            assert.ok(next.hasFocus && next.y >= 80, JSON.stringify(next));
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "Tab and blur on the old page leave no work after navigation",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint({
+            width: 1280,
+            height: 650,
+            fails: false,
+        });
+        try {
+            // Hold only the frames queued by these events until Gatsby
+            // replaces the header, leaving navigation itself free to render.
+            await page.evaluate(() => {
+                const request = window.requestAnimationFrame;
+                const cancel = window.cancelAnimationFrame;
+                const pending = new Map();
+                window.requestAnimationFrame = (callback) => {
+                    const id = request(() => {});
+                    pending.set(id, callback);
+                    return id;
+                };
+                window.cancelAnimationFrame = (id) => {
+                    pending.delete(id);
+                    cancel(id);
+                };
+                document.body.dispatchEvent(
+                    new KeyboardEvent("keydown", { key: "Tab", bubbles: true })
+                );
+                window.dispatchEvent(new Event("blur"));
+                window.requestAnimationFrame = request;
+                window.oldFrames = pending;
+                window.oldHeader = document.querySelector(
+                    ".vinunft-header-shell"
+                );
+                window.___navigate("/");
+            });
+            await page.waitForFunction(
+                () => window.oldHeader && !window.oldHeader.isConnected
+            );
+            await scrolledTo(page);
+            assert.equal(
+                await page.evaluate(() => window.oldFrames.size),
+                0,
+                "frames survived navigation"
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error keeps the toast reachable at 375 by 60",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            width: 375,
+            height: 60,
+        });
+        try {
+            const box = page.locator(".Toastify__toast-container");
+            const dismiss = box.getByRole("button", { name: "Dismiss notification" }).first();
+            await dismiss.waitFor({ state: "attached" });
+            const strip = await error.boundingBox();
+            const toast = await box.boundingBox();
+            assert.ok(toast && toast.height >= 24, "toast clipped away");
+            assert.ok(toast.y >= 0 && toast.y + toast.height <= strip.y);
+            await dismiss.click({ timeout: CONDITION_TIMEOUT });
+            await box.waitFor({ state: "hidden", timeout: CONDITION_TIMEOUT });
+            assert.ok(await error.isVisible());
         } finally {
             await context.close();
         }
@@ -3143,12 +3401,9 @@ for (const { how, menu, ...options } of [
             const { page, context, mint } = await openMint(options);
             try {
                 if (menu) await page.locator(".vinunft-header__burger").click();
+                await installFrameWait(page);
                 const frames = () =>
-                    page.evaluate(async () => {
-                        for (let i = 0; i < 5; i++) {
-                            await new Promise(requestAnimationFrame);
-                        }
-                    });
+                    page.evaluate(() => window.waitForFrames(5));
                 const places = async () =>
                     steady([
                         await mint.boundingBox(),

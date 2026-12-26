@@ -1,4 +1,4 @@
-name: Frame input signals
+name: Error strip round 9 before
 on:
   push:
     branches: [tmp/123-proof]
@@ -19,7 +19,7 @@ jobs:
           fetch-depth: 2
       - name: Check the source against the existing build
         run: |
-          test "$(git rev-parse HEAD^)" = 940621157b8bddcb2e6151fac04579dc2f891de0
+          test "$(git rev-parse HEAD^)" = 06edc2c63b6634ddc131fe048f48196224bf01e3
           git diff --exit-code HEAD^ -- src static
       - uses: ./.github/actions/setup
       - uses: actions/download-artifact@v8
@@ -48,43 +48,9 @@ jobs:
           }
           JS
           grep -c "await noTouch(page);" test/rendered.test.mjs
-      - name: Trace a held press
+      - name: Exercise previous implementation
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          f = Path("test/rendered.test.mjs")
-          t = f.read_text()
-          a = t.index('                await page.mouse.move(at.x + 5')
-          b = t.index('                if (again)',t.index('                assert.deepEqual(said',a))
-          f.write_text(t[:a] + """
-                await page.evaluate(() => {
-                    window.probe=[];
-                    for (const e of ['blur','focus','pointerdown','pointerup','keydown','keyup','wheel']) window.addEventListener(e,event=>window.probe.push(e+':'+event.target.nodeName),true);
-                });
-                const log=async phase=>console.log('SIGNAL',phase,JSON.stringify(await page.evaluate(()=>{
-                    const doc=document.querySelector('iframe').contentDocument;
-                    const active=d=>Array.from(d.querySelectorAll(':active')).map(n=>n.tagName);
-                    return {probe:window.probe.splice(0),parent:active(document),frame:active(doc),focus:document.hasFocus(),current:document.activeElement.tagName,link:doc.activeElement.innerText?.slice(0,12),y:scrollY};
-                })));
-                await page.mouse.move(at.x + 5, at.y + 8);
-                await page.mouse.down();
-                await scrolledTo(page);
-                await log('down');
-                await page.keyboard.press('Tab');
-                const held=await scrolledTo(page);
-                await log('held');
-                await page.mouse.move(5,50);
-                await log('moved');
-                await page.mouse.up();
-                await scrolledTo(page);
-                await log('released');
-                await page.mouse.move(at.x + 5, at.y + 8);
-                await page.mouse.wheel(0,-50);
-                await scrolledTo(page);
-                await log('wheel');
-                assert.equal(held,before,'moved during held Tab');
-          """+t[b:])
-          PY
-          node --import tsx --test --test-reporter=tap --test-timeout=90000 --test-name-pattern='^Tab after a mouse press on (a link|plain text) in a text NFT' test/rendered.test.mjs > cases.tap || tail -12 cases.tap
-          grep -E 'SIGNAL|^not ok|error: |actual:|expected:' cases.tap
-          test "$(grep -c 'SIGNAL wheel' cases.tap)" = 2
+          test -f public/index.html
+          node --import tsx --test --test-reporter=tap --test-timeout=150000 --test-name-pattern='^Tab after a mouse press on a link|^Tab into a text NFT during|^Tab during a pen|^a wheel scroll|^Tab and blur|toast reachable|press with Tab under' test/rendered.test.mjs > cases.tap || true
+          grep -E '^(not )?ok [0-9]+ - .*[^P]$|error: |actual: |expected: |^# (pass|fail)' cases.tap | grep -v '# SKIP' | tail -70
+          grep -Eq '^# fail [4-9]$' cases.tap
