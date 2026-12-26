@@ -1,6 +1,6 @@
 import React from "react";
-import { useEffect, useMemo, useState } from "react";
-import { useRecoilState, useSetRecoilState } from "recoil";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRecoilState } from "recoil";
 import {
     defaultReadProvider,
     useReadProvider,
@@ -45,11 +45,7 @@ import { formatTokenAmount } from "../../common/utils";
 import NFTHistory from "../../components/NFTHistory";
 
 import Address from "../../components/Address";
-import {
-    getTokenAllowances,
-    tokenAddressToId,
-    tokenAllowancesState,
-} from "../../common/user";
+import { tokenAddressToId } from "../../common/user";
 import {
     fetchTokenMetadata,
     getTokenContent,
@@ -167,8 +163,6 @@ function NFTDetail({ location }) {
     // Bumped by the Retry beside a history that could not be read.
     const [historyReload, setHistoryReload] = useState(0);
 
-    const setTokenAllowances = useSetRecoilState(tokenAllowancesState);
-
     const [, setStandardError] = useRecoilState(standardErrorState);
 
     const queryEvents = () => {
@@ -218,8 +212,15 @@ function NFTDetail({ location }) {
         }
     };
 
+    // Reads of the creator so far. Two overlap whenever the wallet changes, and
+    // only the newest may decide: an older failure would withhold a token the
+    // newer one cleared, and an older success would show one it could not check.
+    const authorReads = useRef(0);
+
     const queryTokenAuthor = async () => {
         if (!id) return;
+        const read = ++authorReads.current;
+        const isStale = () => authorReads.current !== read;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -228,6 +229,7 @@ function NFTDetail({ location }) {
         );
         try {
             const author = await getNftAuthor(nftContract, id);
+            if (isStale()) return author;
             setTokenAuthor(author);
             // This read answered the same question a concurrent one may have
             // just failed. Clearing only that error: a metadata or media
@@ -244,6 +246,7 @@ function NFTDetail({ location }) {
             setAuthorRead(true);
             return author;
         } catch (e) {
+            if (isStale()) return null;
             if (!isTokenExistenceError(e)) {
                 console.log(e);
                 setStandardError(formatError(e));
@@ -397,6 +400,7 @@ function NFTDetail({ location }) {
             setRoyaltyInfo(null);
             setTotalSupply(null);
             setListings(null);
+            resets.current++;
             setListingSellerBalances({});
 
             // Media is NOT chained onto the metadata here: it waits for the
@@ -428,6 +432,10 @@ function NFTDetail({ location }) {
     // === Listing info ===
 
     const [listingSellerBalances, setListingSellerBalances] = useState({});
+    // Reads of each address's balance so far, so only the newest one counts.
+    const balanceReads = useRef({});
+    // Resets so far: a balance read before the last one is no longer wanted.
+    const resets = useRef(0);
 
     const activeListings = () => {
         return listings
@@ -522,7 +530,7 @@ function NFTDetail({ location }) {
         return addressAvailableAmount(walletAddress);
     };
 
-    const queryListings = async () => {
+    const queryListings = async (isStale) => {
         if (!id) return;
 
         const contract = new ethers.Contract(
@@ -563,9 +571,11 @@ function NFTDetail({ location }) {
 
             newListings.sort((a, b) => a.price - b.price);
 
+            if (isStale()) return;
             // If a listing has seller 0x0000... it has been delisted
             setListings(newListings);
         } catch (e) {
+            if (isStale()) return;
             setStandardError(formatError(e));
         }
     };
@@ -578,13 +588,21 @@ function NFTDetail({ location }) {
             nftABI,
             readProvider
         );
+        const read = (balanceReads.current[sellerAddress] ?? 0) + 1;
+        balanceReads.current[sellerAddress] = read;
+        const reset = resets.current;
+        const isStale = () =>
+            resets.current !== reset ||
+            balanceReads.current[sellerAddress] !== read;
         try {
             const balance = await nftContract.balanceOf(sellerAddress, id);
+            if (isStale()) return;
             setListingSellerBalances((currentBalance) => ({
                 ...currentBalance,
                 [sellerAddress]: balance.toNumber(),
             }));
         } catch (e) {
+            if (isStale()) return;
             setStandardError(formatError(e));
         }
     };
@@ -616,8 +634,18 @@ function NFTDetail({ location }) {
         }
     };
 
+    // Also on `readProvider` and `reload`: resetInfo clears the listings and the
+    // balances on both, so they have to be read again. An answer from before
+    // the latest run may be for another token or provider, so it is dropped.
     useEffect(() => {
-        queryListings();
+        let stale = false;
+        queryListings(() => stale);
+        return () => {
+            stale = true;
+        };
+    }, [updateTracker, id, walletProvider, readProvider, reload]);
+
+    useEffect(() => {
         queryTotalSupply();
         queryRoyaltyInfo();
         queryTokenAuthor();
@@ -649,22 +677,11 @@ function NFTDetail({ location }) {
 
     useEffect(() => {
         queryUserBalance();
-    }, [updateTracker, walletAddress, id]);
+    }, [updateTracker, walletAddress, id, readProvider, reload]);
 
     useEffect(() => {
         queryListingSellerBalances();
     }, [listings]);
-
-    async function queryTokenAllowances() {
-        if (!walletAddress) return;
-        getTokenAllowances(walletAddress, readProvider).then((allowances) =>
-            setTokenAllowances(allowances)
-        );
-    }
-
-    useEffect(() => {
-        queryTokenAllowances();
-    }, [id, walletAddress, updateTracker]);
 
     const onUpdate = () => {
         setUpdateTracker((counter) => counter + 1);

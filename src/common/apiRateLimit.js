@@ -6,7 +6,7 @@ function firstHeader(value) {
 }
 
 function lastForwardedFor(value) {
-    const raw = Array.isArray(value) ? value[0] : value;
+    const raw = Array.isArray(value) ? value.join(",") : value;
     const parts = raw
         ?.split(",")
         .map((part) => part.trim())
@@ -107,7 +107,7 @@ export function applyApiRateLimit(req, res, options) {
 }
 
 /**
- * The request body as an object, or null if it is not parseable.
+ * The parsed request body, {} if there is none, or null if it is not parseable.
  *
  * Returning null rather than throwing is the point: a host that hands the
  * handler a raw string body puts the parse before any try block a caller has
