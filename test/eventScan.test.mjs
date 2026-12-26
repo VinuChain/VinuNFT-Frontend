@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 const {
     blockRanges,
+    checkRunningScans,
     queryFilterChunked,
     scanContracts,
     topicsMatch,
@@ -541,7 +542,40 @@ test("scanContracts: a scan stopped by its caller goes on for the reads that wai
     assert.ok(c.asked.length <= 2 * (1 + SCAN_CONCURRENCY));
 });
 
-test("a read that starts after a scan was stopped does not wait for it", async () => {
+test("scanContracts: a scan stopped while it waits for another one sends nothing", async () => {
+    _resetLogCache();
+    const c = fakeContract(HEAD_AT_AUDIT + 1, [log(10, SIG_A)]);
+    const history = queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
+    const scan = scanContracts(
+        [{ contract: c, fromBlock: 0 }],
+        HEAD_AT_AUDIT + 1,
+        () => {
+            throw new Error("taken over");
+        }
+    );
+    await assert.rejects(scan, { message: "taken over" });
+    assert.equal((await history).length, 1);
+    assert.equal(c.asked.length, 148);
+});
+
+test("scanContracts: a finished scan is built on, also when its caller has stopped since", async () => {
+    _resetLogCache();
+    const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
+    const targets = [{ contract: c, fromBlock: 0 }];
+    let lost = false;
+    await scanContracts(targets, HEAD_AT_AUDIT, () => {
+        if (lost) throw new Error("taken over");
+    });
+    lost = true;
+    checkRunningScans();
+    c.asked.length = 0;
+    const [events] = await scanContracts(targets, HEAD_AT_AUDIT);
+    assert.equal(events.length, 1);
+    assert.equal(c.asked.length, 1);
+});
+
+// If the read did wait, nothing would release the call that hangs.
+test("a read that starts after a scan was stopped does not wait for it", { timeout: 20000 }, async () => {
     const later = {
         "a plain read": (c) => queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT),
         "a scan": (c, targets) => scanContracts(targets, HEAD_AT_AUDIT),

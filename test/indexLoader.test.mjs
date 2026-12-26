@@ -1380,7 +1380,8 @@ test("only a long scan through our own RPC waits for a turn", async (t) => {
 
 for (const thiefStored of [true, false]) {
     const next = thiefStored ? "uses the stored index" : "scans again";
-    test(`a tab whose scan was taken over keeps nothing of it, and ${next} on its next turn`, async (t) => {
+    // If the next turn did wait, nothing would release the calls that hang.
+    test(`a tab whose scan was taken over keeps nothing of it, and ${next} on its next turn`, { timeout: 20000 }, async (t) => {
         const data = withStorage(t);
         await loadIndex(ownRpc());
         const stored = data.get(STORED);

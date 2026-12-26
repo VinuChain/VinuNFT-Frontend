@@ -158,7 +158,9 @@ async function currentIndex(readProvider, keep) {
         turns += 1;
         if (turns > 1) {
             // Another tab took over this tab's last scan. Without this, a new
-            // one would wait until every call of the old one has given up.
+            // one would wait until every call of the old one has given up. It
+            // still builds on the old one if item history or `/activity/` in
+            // this tab needs that.
             checkRunningScans();
         }
         // Both can have moved on while this tab waited.

@@ -205,7 +205,9 @@ export function checkRunningScans() {
 /**
  * The last pass for `key` that can be built on. One that failed cannot: one
  * throttled range out of ~135 would otherwise fail every later caller until a
- * reload. Neither can one that will end without its logs.
+ * reload. Neither can one that was stopped and that nothing needs: it ends
+ * without its logs. One with a failed range is still used until it ends, and
+ * whoever waits for it gets its error.
  */
 function lastGoodEntry(key) {
     let entry = logCache.get(key);
@@ -250,18 +252,7 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     const pass = { onRange, waiting: new Set() };
     pending.forEach((entry) => entry?.pass.waiting.add(pass));
 
-    const events = fetchContractEvents(
-        targets,
-        toBlock,
-        maxSpan,
-        pending,
-        () => {
-            tell(pass);
-            if (isAbandoned(pass)) {
-                throw pass.stopped.error;
-            }
-        }
-    )
+    const events = fetchContractEvents(targets, toBlock, maxSpan, pending, pass)
         .catch((error) => {
             pass.failed = true;
             throw error;
@@ -292,16 +283,16 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     });
 }
 
-async function fetchContractEvents(
-    targets,
-    toBlock,
-    maxSpan,
-    pending,
-    onRange
-) {
+async function fetchContractEvents(targets, toBlock, maxSpan, pending, pass) {
+    const endIfAbandoned = () => {
+        if (isAbandoned(pass)) {
+            throw pass.stopped.error;
+        }
+    };
     const previous = await Promise.all(
         pending.map((entry) => entry?.promise ?? [])
     );
+    endIfAbandoned();
     // One scan covers every target, so it starts where the one with the most
     // left to read does.
     const scanFrom = Math.min(
@@ -320,7 +311,10 @@ async function fetchContractEvents(
         provider,
         blockRanges(scanFrom, toBlock, maxSpan),
         (range) => readRange(provider, addresses, range),
-        onRange
+        () => {
+            tell(pass);
+            endIfAbandoned();
+        }
     );
 
     return targets.map(({ contract }, i) => {
