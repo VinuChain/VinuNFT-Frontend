@@ -91,7 +91,15 @@ export default function Header() {
         // browser tab: the focus is then where it was. The window can also lose
         // the focus to such a frame, so this lets afterTab see that move first.
         const onBlur = () =>
-            requestAnimationFrame(() => (last = document.activeElement));
+            requestAnimationFrame(() => {
+                const node = document.activeElement;
+                // A press in such a frame: only a later Tab in it counts.
+                // Firefox tells the page nothing of that press.
+                if (node !== last && node?.contentDocument) {
+                    keepInView(node, node.contentDocument.activeElement);
+                }
+                last = node;
+            });
         // Early, as the Markdown editor keeps the event to itself.
         document.addEventListener("keydown", onKey, true);
         document.addEventListener("keyup", onKey, true);

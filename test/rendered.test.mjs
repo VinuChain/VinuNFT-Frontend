@@ -2471,6 +2471,64 @@ for (const [label, viewport] of [
     );
 }
 
+for (const [what, place] of [
+    ["a link", (frame, i) => frame.locator("a").nth(i)],
+    ["plain text", (frame, i) => frame.locator("p").nth(2 * i + 1)],
+]) {
+    test(
+        `Tab after a mouse press on ${what} in a text NFT shows the next link, and the press moves nothing`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, fail, banner, links } = await openTextNft({
+                width: 1280,
+                height: 650,
+            });
+            try {
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                const { y: strip } = await banner.boundingBox();
+                // Just above the error, so that the next link is under it.
+                const pressed = place(page.frameLocator("iframe"), 8);
+                const { y } = await pressed.boundingBox();
+                await page.evaluate((by) => scrollBy(0, by), y - strip + 25);
+                const before = await scrolledTo(page);
+                const next = links.nth(9);
+                const hidden = await next.boundingBox();
+                assert.ok(hidden.y + hidden.height > strip, "it is in view");
+                const said = [];
+                page.on("console", (message) => said.push(message.text()));
+                const at = await pressed.boundingBox();
+                await page.mouse.move(at.x + 5, at.y + 8);
+                await page.mouse.down();
+                // Released on the link, it would open that.
+                if (what !== "a link") await page.mouse.up();
+                assert.equal(await scrolledTo(page), before, "the press");
+
+                await page.keyboard.press("Tab");
+                await scrolledTo(page);
+                assert.deepEqual(said, []);
+                // Firefox tells the page nothing of the press, so it places the
+                // next link by itself.
+                if (browser.browserType().name() === "firefox") return;
+                assert.ok(
+                    await next.evaluate(
+                        (node) => node === node.ownerDocument.activeElement
+                    ),
+                    "the next link has no focus"
+                );
+                const shown = await next.boundingBox();
+                assert.ok(
+                    shown.y >= 80 && shown.y + shown.height <= strip,
+                    JSON.stringify({ shown, strip })
+                );
+            } finally {
+                fail();
+                await context.close();
+            }
+        }
+    );
+}
+
 /** How far the page is scrolled, once a key has had time to move it. */
 const scrolledTo = (page) =>
     page.evaluate(async () => {
