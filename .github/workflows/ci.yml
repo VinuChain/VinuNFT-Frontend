@@ -111,7 +111,8 @@ jobs:
           path: ~/.cache/chromium-packages
           key: chromium-packages-${{ steps.versions.outputs.image }}-playwright-${{ steps.versions.outputs.playwright }}-${{ hashFiles('scripts/install-chromium.sh') }}
       # Takes seconds, but a slow package mirror once made it 6.5 minutes and it
-      # still finished. With both caches filled it needs no network (#150).
+      # still finished. With both caches filled, no package or browser download is
+      # needed (#150).
       - name: Install Chromium for rendered checks
         id: chromium
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
