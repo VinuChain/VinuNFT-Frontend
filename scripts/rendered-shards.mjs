@@ -18,21 +18,18 @@ import { readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-/**
- * Seconds per file, measured in CI run 51890369279 (ubuntu-latest), and
- * marketplaceIndex in run 51878477471.
- */
+/** Seconds per file, all measured in CI run 51890369279 (ubuntu-latest). */
 export const WEIGHTS = {
     "test/journeys.buy.test.mjs": 193,
     "test/marketplacePage.test.mjs": 118,
     "test/rendered.test.mjs": 88,
     "test/wallet.test.mjs": 72,
     "test/perf.test.mjs": 65,
-    "test/marketplaceIndex.test.mjs": 39,
     "test/nftDetail.test.mjs": 33,
     "test/modals.test.mjs": 27,
     "test/journeys.tx.test.mjs": 19,
     "test/journeys.listing.test.mjs": 16,
+    "test/marketplaceIndex.test.mjs": 14,
     "test/journeys.mint.test.mjs": 8,
     "test/journeys.ownership.test.mjs": 7,
     "test/bridgeApproval.test.mjs": 6,
