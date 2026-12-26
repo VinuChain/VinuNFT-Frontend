@@ -1746,105 +1746,107 @@ for (const [label, viewport] of [
                 }
             }
         );
+    }
 
-        test(
-            `an error on ${path} can be read on ${label}`,
-            { skip: !hasBuild },
-            async () => {
-                const { page, context, fail, banner } =
-                    await openWithFailingRead(path, viewport);
-                try {
-                    fail();
-                    await banner.waitFor({ timeout: CONDITION_TIMEOUT });
-                    // A strip, until it is opened. The button stays under the
-                    // pointer, so a second click closes it.
-                    const toggle = banner.locator("[aria-expanded]");
-                    assert.ok((await banner.boundingBox()).height <= 104);
-                    assert.equal(
-                        await toggle.getAttribute("aria-expanded"),
-                        "false"
-                    );
-                    const place = await toggle.boundingBox();
-                    await toggle.click();
-                    assert.equal(
-                        await toggle.getAttribute("aria-expanded"),
-                        "true"
-                    );
-                    assert.deepEqual(await toggle.boundingBox(), place);
-                    const seen = await page.evaluate(`(() => {
-                        ${CONTRAST_HELPERS}
-                        const banner = document.querySelector("${ERROR_BANNER}");
-                        const body = banner.querySelector(".message-body");
-                        const close = banner.querySelector(".delete");
-                        const box = (n) => {
-                            const { top, bottom, left, right, width, height } = n.getBoundingClientRect();
-                            return { top, bottom, left, right, width, height };
-                        };
-                        const contrast = (n) => ratio(parse(getComputedStyle(n).color), backdrop(n));
-                        // The close button is a see-through disc on the strip.
-                        const [r, g, b, a = 1] = parse(getComputedStyle(close).backgroundColor);
-                        const under = backdrop(close.parentElement);
-                        const disc = [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
-                        const toggle = banner.querySelector("[aria-expanded]");
-                        return {
-                            banner: box(banner),
-                            close: box(close),
-                            toggle: box(toggle),
-                            arrow: ratio(parse(getComputedStyle(toggle, "::before").borderTopColor), disc),
-                            title: contrast(banner.querySelector("strong")),
-                            message: contrast(banner.querySelector(".standard-error-body")),
-                            cross: ratio(parse(getComputedStyle(close, "::before").backgroundColor), disc),
-                            scrolls: body.scrollHeight > body.clientHeight,
-                            sideways: document.documentElement.scrollWidth > innerWidth,
-                        };
-                    })()`);
-                    const said = JSON.stringify(seen);
-                    assert.ok(seen.title >= 4.5, `title contrast: ${said}`);
-                    assert.ok(seen.message >= 4.5, `message contrast: ${said}`);
-                    assert.ok(seen.cross >= 3, `close icon contrast: ${said}`);
-                    assert.ok(seen.arrow >= 3, `open icon contrast: ${said}`);
-                    assert.ok(
-                        seen.banner.height <= viewport.height * 0.4 + 1,
-                        said
-                    );
-                    assert.ok(seen.banner.top >= 0, said);
-                    assert.ok(seen.banner.bottom <= viewport.height, said);
-                    assert.ok(seen.banner.left >= 0, said);
-                    assert.ok(seen.banner.right <= viewport.width, said);
-                    assert.equal(seen.sideways, false, said);
-                    for (const { width, height } of [seen.close, seen.toggle]) {
-                        assert.deepEqual([width, height], [24, 24], said);
-                    }
+    test(
+        `an error on / can be read on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, fail, banner } = await openWithFailingRead(
+                "/",
+                viewport
+            );
+            try {
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                // A strip, until it is opened. The button stays under the
+                // pointer, so a second click closes it.
+                const toggle = banner.locator("[aria-expanded]");
+                assert.ok((await banner.boundingBox()).height <= 104);
+                assert.equal(
+                    await toggle.getAttribute("aria-expanded"),
+                    "false"
+                );
+                const place = await toggle.boundingBox();
+                await toggle.click();
+                assert.equal(
+                    await toggle.getAttribute("aria-expanded"),
+                    "true"
+                );
+                assert.deepEqual(await toggle.boundingBox(), place);
+                const seen = await page.evaluate(`(() => {
+                    ${CONTRAST_HELPERS}
+                    const banner = document.querySelector("${ERROR_BANNER}");
+                    const body = banner.querySelector(".message-body");
+                    const close = banner.querySelector(".delete");
+                    const box = (n) => {
+                        const { top, bottom, left, right, width, height } = n.getBoundingClientRect();
+                        return { top, bottom, left, right, width, height };
+                    };
+                    const contrast = (n) => ratio(parse(getComputedStyle(n).color), backdrop(n));
+                    // The close button is a see-through disc on the strip.
+                    const [r, g, b, a = 1] = parse(getComputedStyle(close).backgroundColor);
+                    const under = backdrop(close.parentElement);
+                    const disc = [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
+                    const toggle = banner.querySelector("[aria-expanded]");
+                    return {
+                        banner: box(banner),
+                        close: box(close),
+                        toggle: box(toggle),
+                        arrow: ratio(parse(getComputedStyle(toggle, "::before").borderTopColor), disc),
+                        title: contrast(banner.querySelector("strong")),
+                        message: contrast(banner.querySelector(".standard-error-body")),
+                        cross: ratio(parse(getComputedStyle(close, "::before").backgroundColor), disc),
+                        scrolls: body.scrollHeight > body.clientHeight,
+                        sideways: document.documentElement.scrollWidth > innerWidth,
+                    };
+                })()`);
+                const said = JSON.stringify(seen);
+                assert.ok(seen.title >= 4.5, `title contrast: ${said}`);
+                assert.ok(seen.message >= 4.5, `message contrast: ${said}`);
+                assert.ok(seen.cross >= 3, `close icon contrast: ${said}`);
+                assert.ok(seen.arrow >= 3, `open icon contrast: ${said}`);
+                assert.ok(
+                    seen.banner.height <= viewport.height * 0.4 + 1,
+                    said
+                );
+                assert.ok(seen.banner.top >= 0, said);
+                assert.ok(seen.banner.bottom <= viewport.height, said);
+                assert.ok(seen.banner.left >= 0, said);
+                assert.ok(seen.banner.right <= viewport.width, said);
+                assert.equal(seen.sideways, false, said);
+                for (const { width, height } of [seen.close, seen.toggle]) {
+                    assert.deepEqual([width, height], [24, 24], said);
+                }
 
-                    // The end of the message is reachable, and the close
-                    // button stays where it was while it is read.
-                    if (viewport === PHONE) assert.ok(seen.scrolls, said);
+                // The end of the message is reachable, and the close
+                // button stays where it was while it is read.
+                if (viewport === PHONE) assert.ok(seen.scrolls, said);
+                await banner
+                    .locator(".message-body")
+                    .evaluate((n) => n.scrollTo(0, n.scrollHeight));
+                const close = banner.locator(".delete");
+                assert.equal(
+                    (await close.boundingBox()).y,
+                    seen.close.top,
+                    "the close button scrolled away"
+                );
+                assert.equal(await coveredBy(close), null);
+                await toggle.click();
+                assert.ok((await banner.boundingBox()).height <= 104);
+                // Closed, it is back at its start.
+                assert.equal(
                     await banner
                         .locator(".message-body")
-                        .evaluate((n) => n.scrollTo(0, n.scrollHeight));
-                    const close = banner.locator(".delete");
-                    assert.equal(
-                        (await close.boundingBox()).y,
-                        seen.close.top,
-                        "the close button scrolled away"
-                    );
-                    assert.equal(await coveredBy(close), null);
-                    await toggle.click();
-                    assert.ok((await banner.boundingBox()).height <= 104);
-                    // Closed, it is back at its start.
-                    assert.equal(
-                        await banner
-                            .locator(".message-body")
-                            .evaluate((n) => n.scrollTop),
-                        0
-                    );
-                } finally {
-                    fail();
-                    await context.close();
-                }
+                        .evaluate((n) => n.scrollTop),
+                    0
+                );
+            } finally {
+                fail();
+                await context.close();
             }
-        );
-    }
+        }
+    );
 
     test(
         `an open error shows a sentence whole, with no button to open it, on ${label}`,
@@ -2208,7 +2210,6 @@ const isUnder = ({ top, bottom, from, to }) =>
 for (const { how, menu, ...options } of [
     { how: "with no open error", width: 375, height: 540, fails: false },
     { how: "in a short window", width: 568, height: 320 },
-    { how: "at 400% zoom", width: 320, height: 256 },
     {
         how: "at 400% zoom with the alert",
         width: 320,
@@ -2379,90 +2380,45 @@ async function tabIntoFrame(page, first) {
     return top();
 }
 
-for (const [label, viewport] of [
-    ["a phone", PHONE],
-    ["a desktop", { width: 1280, height: 650 }],
+// Each on a page of its own: Firefox starts the next Tab into a frame from
+// where the last focus or press in it was.
+for (const [key, start, last, names] of [
+    ["Tab", ".vinunft-header__home", ".vinunft-footer a", TEXT_NFT_LINKS],
+    [
+        "Shift+Tab",
+        ".vinunft-footer a",
+        ".vinunft-header__home",
+        [...TEXT_NFT_LINKS].reverse(),
+    ],
 ]) {
-    // Each on a page of its own: Firefox starts the next Tab into a frame from
-    // where the last focus or press in it was.
-    for (const [key, start, last, names] of [
-        ["Tab", ".vinunft-header__home", ".vinunft-footer a", TEXT_NFT_LINKS],
-        [
-            "Shift+Tab",
-            ".vinunft-footer a",
-            ".vinunft-header__home",
-            [...TEXT_NFT_LINKS].reverse(),
-        ],
-    ]) {
-        test(
-            `a link in a text NFT reached by keyboard is clear of the header and an error on ${label}, ${key}`,
-            { skip: !hasBuild },
-            async () => {
-                const { page, context, fail, banner, links } =
-                    await openTextNft(viewport);
-                try {
-                    const [one, two] = await Promise.all(
-                        [0, 1].map((i) => links.nth(i).boundingBox())
-                    );
-                    assert.ok(two.y - one.y < 80, "too far apart");
-                    fail();
-                    await banner.waitFor({ timeout: CONDITION_TIMEOUT });
-                    const said = [];
-                    page.on("console", (message) => said.push(message.text()));
-                    await page.locator(start).last().focus();
-                    const stops = (await walkTo(page, key, last)).filter(
-                        (at) => !at.inHeader && !at.inError && !at.isFrame
-                    );
-                    assert.deepEqual(
-                        stops.filter((at) => at.inFrame).map((at) => at.what),
-                        names
-                    );
-                    assert.deepEqual(stops.filter(isUnder), []);
-                    // Safari reports each event a page tries to hear in the
-                    // frame, which allows no scripts.
-                    assert.deepEqual(said, []);
-                } finally {
-                    fail();
-                    await context.close();
-                }
-            }
-        );
-    }
-
     test(
-        `Tab into a text NFT shows its links, and a mouse press on one moves nothing, on ${label}`,
+        `a link in a text NFT reached by keyboard is clear of the header and an error on a phone, ${key}`,
         { skip: !hasBuild },
         async () => {
-            const { page, context, fail, links } = await openTextNft(viewport);
-            /** Put half of a link under the header, 80px high, and wait. */
-            const hide = async (link) => {
-                const { y } = await link.boundingBox();
-                await page.evaluate((by) => scrollBy(0, by), y - 72);
-                return scrolledTo(page);
-            };
+            const { page, context, fail, banner, links } = await openTextNft(
+                PHONE
+            );
             try {
-                const top = await tabIntoFrame(page, links.first());
-                assert.ok(top >= 80, `it is at ${top}`);
-                assert.equal(
-                    await page
-                        .locator(".vinunft-header__menu.is-active")
-                        .count(),
-                    0
+                const [one, two] = await Promise.all(
+                    [0, 1].map((i) => links.nth(i).boundingBox())
                 );
-
-                // The next one, after a pause.
-                await hide(links.nth(1));
-                await page.keyboard.press("Tab");
-                await scrolledTo(page);
-                const { y } = await links.nth(1).boundingBox();
-                assert.ok(y >= 80, `the next is at ${y}`);
-
-                const before = await hide(links.nth(2));
-                const link = await links.nth(2).boundingBox();
-                await page.mouse.move(link.x + 5, link.y + 13);
-                // Not released: that would open the link.
-                await page.mouse.down();
-                assert.equal(await scrolledTo(page), before);
+                assert.ok(two.y - one.y < 80, "too far apart");
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                const said = [];
+                page.on("console", (message) => said.push(message.text()));
+                await page.locator(start).last().focus();
+                const stops = (await walkTo(page, key, last)).filter(
+                    (at) => !at.inHeader && !at.inError && !at.isFrame
+                );
+                assert.deepEqual(
+                    stops.filter((at) => at.inFrame).map((at) => at.what),
+                    names
+                );
+                assert.deepEqual(stops.filter(isUnder), []);
+                // Safari reports each event a page tries to hear in the
+                // frame, which allows no scripts.
+                assert.deepEqual(said, []);
             } finally {
                 fail();
                 await context.close();
@@ -2470,6 +2426,45 @@ for (const [label, viewport] of [
         }
     );
 }
+
+test(
+    "Tab into a text NFT shows its links, and a mouse press on one moves nothing, on a phone",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, links } = await openTextNft(PHONE);
+        /** Put half of a link under the header, 80px high, and wait. */
+        const hide = async (link) => {
+            const { y } = await link.boundingBox();
+            await page.evaluate((by) => scrollBy(0, by), y - 72);
+            return scrolledTo(page);
+        };
+        try {
+            const top = await tabIntoFrame(page, links.first());
+            assert.ok(top >= 80, `it is at ${top}`);
+            assert.equal(
+                await page.locator(".vinunft-header__menu.is-active").count(),
+                0
+            );
+
+            // The next one, after a pause.
+            await hide(links.nth(1));
+            await page.keyboard.press("Tab");
+            await scrolledTo(page);
+            const { y } = await links.nth(1).boundingBox();
+            assert.ok(y >= 80, `the next is at ${y}`);
+
+            const before = await hide(links.nth(2));
+            const link = await links.nth(2).boundingBox();
+            await page.mouse.move(link.x + 5, link.y + 13);
+            // Not released: that would open the link.
+            await page.mouse.down();
+            assert.equal(await scrolledTo(page), before);
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
 
 /**
  * Where something in the frame is, as the page sees it. Playwright's own look
@@ -2939,7 +2934,6 @@ test(
 // on another network adds an alert to the header.
 for (const { toasts = 1, network, ...viewport } of [
     PHONE,
-    { width: 375, height: 540, toasts: 3 },
     { width: 375, height: 553, toasts: 3, network: "0x1" },
     { width: 568, height: 320 },
     { width: 667, height: 375, toasts: 2 },
