@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Runs one shard of `yarn verify:rendered`, so CI can spread the Chromium
- * checks over parallel jobs instead of one 4.5 minute serial run.
+ * checks over parallel jobs.
  *
  *   node scripts/rendered-shards.mjs <index> <total>     (index is 0-based)
  *
@@ -18,25 +18,22 @@ import { readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-/**
- * Seconds per file, all measured in CI run 51876762126 (ubuntu-latest) from the
- * time each test finished.
- */
+/** Seconds per file, all measured in CI run 51890369279 (ubuntu-latest). */
 export const WEIGHTS = {
-    "test/journeys.buy.test.mjs": 182,
+    "test/journeys.buy.test.mjs": 193,
     "test/marketplacePage.test.mjs": 118,
-    "test/wallet.test.mjs": 71,
-    "test/rendered.test.mjs": 69,
-    "test/perf.test.mjs": 66,
-    "test/nftDetail.test.mjs": 51,
-    "test/modals.test.mjs": 28,
+    "test/rendered.test.mjs": 88,
+    "test/wallet.test.mjs": 72,
+    "test/perf.test.mjs": 65,
+    "test/nftDetail.test.mjs": 33,
+    "test/modals.test.mjs": 27,
     "test/journeys.tx.test.mjs": 19,
-    "test/journeys.listing.test.mjs": 19,
+    "test/journeys.listing.test.mjs": 16,
     "test/marketplaceIndex.test.mjs": 14,
     "test/journeys.mint.test.mjs": 8,
     "test/journeys.ownership.test.mjs": 7,
     "test/bridgeApproval.test.mjs": 5,
-    "test/harness.test.mjs": 2,
+    "test/harness.test.mjs": 1,
     "test/journeys.textcontent.test.mjs": 1,
     "test/contentSafety.test.mjs": 1,
 };
