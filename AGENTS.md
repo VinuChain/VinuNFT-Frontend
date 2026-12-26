@@ -12,39 +12,37 @@ in `package.json`). Check what you have, from inside the repo:
 node --version && yarn --version
 ```
 
-If one is missing or out of range, put temporary shims first on `PATH`. In Git
-Bash on Windows:
+If they don't fit and you have any Node with `npx`, this Git Bash block for
+Windows puts Node 20 and yarn first on `PATH` for the current shell:
 
 ```bash
-shims=$(mktemp -d) &&
-node20=$(npx -y -p node@20 -- node -p process.execPath) && [ -x "$node20" ] &&
-printf '#!/bin/sh\nexec "%s" "$@"\n' "$node20" > "$shims/node" &&
-chmod +x "$shims/node" &&
-corepack enable --install-directory "$(cygpath -m "$shims")" yarn &&
-export PATH="$shims:$PATH" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 &&
-node --version && yarn --version && echo "shims are in $shims"
+tools=$(mktemp -d) &&
+cp "$(npx -y -p node@20 -- node -p process.execPath)" "$tools/node.exe" &&
+yarn1=$(npx -y -p yarn@1.22.22 -- which yarn) &&
+export PATH="$tools:${yarn1%/*}:$PATH"
 ```
 
-- It must print v20.x and 1.22.22. If a step fails, `PATH` is unchanged.
-- A new shell needs the `export` line again, with the folder printed above.
-- `rm -r "$shims"` removes the shims when you are done.
-- Run `yarn` from inside the repo. Corepack takes the package manager from the
-  nearest `package.json`, so elsewhere it can pick another one and refuse.
+- Check the versions again afterwards. If a step fails, `PATH` is unchanged.
+- `rm -r "$tools"` removes the copy of Node when you are done.
+- Without any Node, install Node 20 or 22 first.
 - In scripts for Windows programs, write `C:/...` paths. Git Bash converts
   `/c/...` only in arguments and environment variables.
 
 ## Git hooks
 
 `yarn install --frozen-lockfile` runs the `prepare` script, `husky install`. That
-writes `.husky/_/husky.sh` and points Git at `.husky`, so each commit runs
-`.husky/pre-commit` (`yarn precommit`: lint-staged and prettier).
+writes `.husky/_/husky.sh` and sets `core.hooksPath` to `.husky`, so each commit
+runs `.husky/pre-commit`. The hook calls lint-staged, which formats staged `*.js`
+files with prettier. It does not cover `.mjs` or Markdown.
 
 - Every worktree needs its own install: Git ignores `.husky/_` and
   `node_modules`.
 - `core.hooksPath` is local Git config, not part of the repo. Before you commit,
-  `git config core.hooksPath` must print `.husky`; otherwise Git skips the hook
-  without a word.
-- If that setting or `husky.sh` is missing, run `yarn prepare`.
+  `git rev-parse --git-path hooks/pre-commit` should print `.husky/pre-commit`.
+  Git skips a hook that isn't there without a word.
+- If `husky.sh` is missing or `core.hooksPath` isn't set, run `yarn prepare`. It
+  overwrites `core.hooksPath`, so if that already points somewhere else, find out
+  why first.
 - The hook must run and pass. If it can't, stop and report it rather than
   committing past it.
 
