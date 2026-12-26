@@ -180,15 +180,16 @@ with.
 In CI all of this runs in one job, `frontend`. A failed check does not stop the
 others, so one run shows every problem; only the checks that need the build are
 skipped when the build fails. Every step after the setup has its own time limit,
-except the two cache steps, so a check that hangs fails by itself; only a hang
-in the checkout, the setup or a cache step runs into the job's limit.
-`verify:rendered` is split into four shards that run side by side on the same
-runner, against the build that job just made. `scripts/rendered-shards.mjs`
-reads the file list and flags from the `verify:rendered` script and places every
-file in exactly one shard, so the shards run exactly what `yarn verify:rendered`
-runs. A new test file that needs the build goes in the `verify:rendered` script,
-plus a measured weight in the `WEIGHTS` table of `scripts/rendered-shards.mjs`.
-`test/renderedShards.test.mjs` fails if either is missing.
+except the two cache steps, so a check that hangs fails by itself. Those limits
+add up to 44 minutes; the job's limit of 50 leaves 6 for the checkout, the setup
+and the cache steps. `verify:rendered` is split into four shards that run side
+by side on the same runner, against the build that job just made.
+`scripts/rendered-shards.mjs` reads the file list and flags from the
+`verify:rendered` script and places every file in exactly one shard, so the
+shards run exactly what `yarn verify:rendered` runs. A new test file that needs
+the build goes in the `verify:rendered` script, plus a measured weight in the
+`WEIGHTS` table of `scripts/rendered-shards.mjs`. `test/renderedShards.test.mjs`
+fails if either is missing.
 
 `yarn test` runs every `test/*.test.js` and `test/*.test.mjs` file.
 

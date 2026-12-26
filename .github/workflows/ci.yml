@@ -31,9 +31,9 @@ jobs:
     name: frontend
     runs-on: ubuntu-latest
     # Every step below the setup has its own limit, except the two cache steps,
-    # so one that hangs fails by itself and the rest still run. This limit is
-    # above all of those together (44 minutes) and only matters if the checkout,
-    # the setup or a cache step hangs.
+    # so one that hangs fails by itself and the rest still run. Those limits add
+    # up to 44 minutes, so this one leaves 6 for the checkout, the setup and the
+    # cache steps.
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
