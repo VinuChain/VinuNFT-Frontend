@@ -17,7 +17,8 @@ Windows puts Node 20 and yarn first on `PATH` for the current shell:
 
 ```bash
 tools=$(mktemp -d) &&
-cp "$(npx -y -p node@20 -- node -p process.execPath)" "$tools/node.exe" &&
+node20=$(npx -y -p node@20 -- node -p process.execPath) &&
+cp "$node20" "$tools/node.exe" &&
 yarn1=$(npx -y -p yarn@1.22.22 -- which yarn) &&
 export PATH="$tools:${yarn1%/*}:$PATH"
 ```
