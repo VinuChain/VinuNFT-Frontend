@@ -2544,7 +2544,8 @@ const lookIntoFrame = (page, selector, index) =>
 for (const [what, selector, index, again] of [
     ["a link", "a", 8],
     ["plain text", "p", 17],
-    ["plain text again", "p", 17, true],
+    ["plain text again", "p", 17, "click"],
+    ["plain text again after a focus change", "p", 17, "focus"],
 ]) {
     const pressed = [selector, index];
     test(
@@ -2564,19 +2565,25 @@ for (const [what, selector, index, again] of [
                 // Just above the error, so that the next link is under it.
                 const { y } = await lookIntoFrame(page, ...pressed);
                 await page.evaluate((by) => scrollBy(0, by), y - strip + 25);
+                const inFrame = () =>
+                    page.evaluate(
+                        () =>
+                            document.activeElement ===
+                            document.querySelector("iframe")
+                    );
                 if (again) {
-                    // Into the frame, and out to the page beside it.
-                    const inFrame = () =>
-                        page.evaluate(
-                            () =>
-                                document.activeElement ===
-                                document.querySelector("iframe")
-                        );
+                    // Leave the frame long enough for the page to stop
+                    // following its links. Focus can also move without a
+                    // pointer release or Tab on the page.
                     const { x, y } = await lookIntoFrame(page, ...pressed);
                     await page.mouse.click(x + 5, y + 8);
                     await scrolledTo(page);
                     assert.ok(await inFrame(), "the frame never got the focus");
-                    await page.mouse.click(5, y);
+                    if (again === "click") {
+                        await page.mouse.click(5, y);
+                    } else {
+                        await banner.locator(".delete").focus();
+                    }
                     await scrolledTo(page);
                     assert.equal(
                         await inFrame(),
@@ -2593,6 +2600,12 @@ for (const [what, selector, index, again] of [
                 // Released on the link, it would open that.
                 if (what !== "a link") await page.mouse.up();
                 assert.equal(await scrolledTo(page), before, "the press");
+                if (again) {
+                    assert.ok(
+                        await inFrame(),
+                        "the second press missed the frame"
+                    );
+                }
 
                 await page.keyboard.press("Tab");
                 await scrolledTo(page);
