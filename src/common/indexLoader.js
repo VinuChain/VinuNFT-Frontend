@@ -11,6 +11,7 @@ import {
     resolveCreators,
     rewind,
     tokenKey,
+    exactNumber,
 } from "./indexer";
 import { deriveTokenType } from "./nftInfo";
 import { tokenAddressToId } from "./user";
@@ -205,7 +206,9 @@ async function resolveSettlements(state, readProvider) {
             const platformFeeBps = await marketplace.platformFeePercentage({
                 blockTag,
             });
-            const total = ethers.BigNumber.from(sale.price).mul(sale.amount);
+            const total = ethers.BigNumber.from(sale.price).mul(
+                String(sale.amount)
+            );
             const remainder = total.sub(total.mul(platformFeeBps).div(10000));
             const [royaltyReceiver, royaltyAmount] = await nftContract(
                 sale.nftAddress,
@@ -377,7 +380,12 @@ export function listingRowsFromIndex(state, formats = {}) {
             // burns. Not the listed amount, and not a `totalSupply` read — the
             // scan that found the listing already carries the answer.
             supply: owners
-                ? Object.values(owners).reduce((sum, held) => sum + held, 0)
+                ? exactNumber(
+                      Object.values(owners).reduce(
+                          (sum, held) => sum + BigInt(held),
+                          BigInt(0)
+                      )
+                  )
                 : null,
             creator: state.tokens[key]?.creator ?? null,
             // Whether that null is an answer or a failed read. The content
