@@ -30,7 +30,11 @@ test("isChainType: single char returns false (min 2)", () => {
 });
 
 test("isChainType: bad chars returns false", () => {
-    assert.equal(isChainType("toolongchaintype!"), false);
+    assert.equal(isChainType("BNB;DROP"), false);
+});
+
+test("isChainType: more than 16 chars returns false", () => {
+    assert.equal(isChainType("TOOLONGCHAINTYPES"), false);
 });
 
 // isPositiveDecimal

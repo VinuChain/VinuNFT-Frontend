@@ -320,7 +320,6 @@ test("WanBridge port uses VinuNFT proxies and validated transaction creation", (
     assert.equal(createTx.includes("isDestinationAccount"), true);
     assert.equal(createTx.includes("isTokenIdentifier"), true);
     assert.equal(createTx.includes("isPositiveDecimal"), true);
-    assert.equal(validation.includes("BNB;DROP"), false);
     assert.equal(validation.includes("isChainType"), true);
     assert.equal(validation.includes("isDestinationAccount"), true);
     assert.equal(validation.includes("isTokenIdentifier"), true);

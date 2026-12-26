@@ -2,14 +2,21 @@
 
 ## Current State
 
-Markdown minting is enabled. HTML minting is disabled.
+For text NFTs, the mint form offers plain text and Markdown. It offers no HTML,
+because HTML has a broader tag and attribute surface than Markdown. Adding it
+needs a separate sanitizer review and editor copy that matches the actual allowed
+schema.
+
+HTML tokens minted directly on the contract still render, on cards and the NFT
+page.
 
 ## Sanitizer
 
-Markdown preview and NFT detail rendering use `schemas.validMarkdown`, through
-`src/common/sanitize.js`. HTML rendering remains dormant in the mint UI and must
-continue to use `HTMLViewer` with the `validHTML` sanitizer if it is enabled
-later.
+Both formats go through `src/common/sanitize.js` before they are shown:
+
+- Markdown, in the editor preview and through `MarkdownViewer`, uses
+  `schemas.validMarkdown`.
+- HTML, through `HTMLViewer`, uses `schemas.validHTML`.
 
 ## Disallowed Content
 
@@ -23,11 +30,11 @@ Users should expect unsupported markup to be removed.
 
 ## Rollback
 
-If unsafe rendering is found, remove the markdown option from the mint selector
-and keep the schema/test guardrails in place until the sanitizer issue is fixed.
+If unsafe rendering is found:
 
-## HTML stays disabled
-
-HTML minting stays disabled for this release because it has a broader tag and
-attribute surface than markdown. Enabling it later requires a separate sanitizer
-review and concise editor copy that matches the actual allowed schema.
+1. Make `deriveTokenType` in `src/common/nftInfo.js` return `text/plain` for the
+   affected format. Cards and the NFT page then show its source as plain text,
+   for tokens that already exist too.
+2. For Markdown, remove the option from the mint selector.
+3. Keep the schema and test guardrails in place until the sanitizer issue is
+   fixed.
