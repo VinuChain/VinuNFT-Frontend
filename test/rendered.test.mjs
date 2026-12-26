@@ -2383,32 +2383,33 @@ for (const [label, viewport] of [
     ["a phone", PHONE],
     ["a desktop", { width: 1280, height: 650 }],
 ]) {
-    test(
-        `a link in a text NFT reached by keyboard is clear of the header and an error on ${label}`,
-        { skip: !hasBuild },
-        async () => {
-            const { page, context, fail, banner, links } = await openTextNft(
-                viewport
-            );
-            const said = [];
-            page.on("console", (message) => said.push(message.text()));
-            try {
-                const places = await Promise.all(
-                    [0, 1].map((i) => links.nth(i).boundingBox())
-                );
-                assert.ok(places[1].y - places[0].y < 80, "too far apart");
-                fail();
-                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
-                said.length = 0;
-                await page.locator(".vinunft-header__home").focus();
-                for (const [key, last, names] of [
-                    ["Tab", ".vinunft-footer a", TEXT_NFT_LINKS],
-                    [
-                        "Shift+Tab",
-                        ".vinunft-header__home",
-                        [...TEXT_NFT_LINKS].reverse(),
-                    ],
-                ]) {
+    // Each on a page of its own: Firefox starts the next Tab into a frame from
+    // where the last focus or press in it was.
+    for (const [key, start, last, names] of [
+        ["Tab", ".vinunft-header__home", ".vinunft-footer a", TEXT_NFT_LINKS],
+        [
+            "Shift+Tab",
+            ".vinunft-footer a",
+            ".vinunft-header__home",
+            [...TEXT_NFT_LINKS].reverse(),
+        ],
+    ]) {
+        test(
+            `a link in a text NFT reached by keyboard is clear of the header and an error on ${label}, ${key}`,
+            { skip: !hasBuild },
+            async () => {
+                const { page, context, fail, banner, links } =
+                    await openTextNft(viewport);
+                try {
+                    const [one, two] = await Promise.all(
+                        [0, 1].map((i) => links.nth(i).boundingBox())
+                    );
+                    assert.ok(two.y - one.y < 80, "too far apart");
+                    fail();
+                    await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                    const said = [];
+                    page.on("console", (message) => said.push(message.text()));
+                    await page.locator(start).last().focus();
                     const stops = (await walkTo(page, key, last)).filter(
                         (at) => !at.inHeader && !at.inError && !at.isFrame
                     );
@@ -2416,25 +2417,29 @@ for (const [label, viewport] of [
                         stops.filter((at) => at.inFrame).map((at) => at.what),
                         names
                     );
-                    assert.deepEqual(stops.filter(isUnder), [], key);
+                    assert.deepEqual(stops.filter(isUnder), []);
+                    // Safari reports each event a page tries to hear in the
+                    // frame, which allows no scripts.
+                    assert.deepEqual(said, []);
+                } finally {
+                    fail();
+                    await context.close();
                 }
-                // Safari reports each event a page tries to hear in the frame,
-                // which allows no scripts.
-                assert.deepEqual(said, []);
-            } finally {
-                fail();
-                await context.close();
             }
-        }
-    );
+        );
+    }
 
-    // On a page of its own: Firefox starts the next Tab into a frame from where
-    // the last focus or press in it was.
     test(
-        `Tab into a text NFT shows its first link, and a mouse press on the next moves nothing, on ${label}`,
+        `Tab into a text NFT shows its links, and a mouse press on one moves nothing, on ${label}`,
         { skip: !hasBuild },
         async () => {
             const { page, context, fail, links } = await openTextNft(viewport);
+            /** Put half of a link under the header, 80px high, and wait. */
+            const hide = async (link) => {
+                const { y } = await link.boundingBox();
+                await page.evaluate((by) => scrollBy(0, by), y - 72);
+                return scrolledTo(page);
+            };
             try {
                 const top = await tabIntoFrame(page, links.first());
                 assert.ok(top >= 80, `it is at ${top}`);
@@ -2445,11 +2450,15 @@ for (const [label, viewport] of [
                     0
                 );
 
-                // Half of it is under the header, 80px high.
+                // The next one, after a pause.
+                await hide(links.nth(1));
+                await page.keyboard.press("Tab");
+                await scrolledTo(page);
                 const { y } = await links.nth(1).boundingBox();
-                await page.evaluate((by) => scrollBy(0, by), y - 72);
-                const before = await scrolledTo(page);
-                const link = await links.nth(1).boundingBox();
+                assert.ok(y >= 80, `the next is at ${y}`);
+
+                const before = await hide(links.nth(2));
+                const link = await links.nth(2).boundingBox();
                 await page.mouse.move(link.x + 5, link.y + 13);
                 // Not released: that would open the link.
                 await page.mouse.down();
