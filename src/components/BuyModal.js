@@ -12,7 +12,7 @@ import {
 } from "../common/provider";
 import config from "../config";
 import { useTransactionHelper } from "../common/transaction_status";
-import { formatTokenAmount } from "../common/utils";
+import { formatFee, formatTokenAmount } from "../common/utils";
 import {
     BUSY_PHASES,
     checkBeforeWrap,
@@ -48,19 +48,6 @@ const VC = config.nativeCurrency.symbol;
 
 const formatVc = (amount) =>
     ethers.utils.formatUnits(amount, config.nativeCurrency.decimals);
-
-// A network fee to two significant digits, for reading only. It is rounded up,
-// so it is never lower than the quote, and it keeps its whole part whatever its
-// size.
-const formatFee = (fee) => {
-    const dropped = Math.min(
-        Math.max(fee.toString().length - 2, 0),
-        config.nativeCurrency.decimals
-    );
-    const unit = ethers.BigNumber.from(10).pow(dropped);
-    const rounded = fee.add(unit).sub(1).div(unit).mul(unit);
-    return formatVc(rounded).replace(/\.0$/, "");
-};
 
 const STATE_LABELS = {
     done: "Done",
