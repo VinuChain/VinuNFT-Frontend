@@ -71,8 +71,9 @@ html:not([data-hydrated]) label.file-label {
     z-index: 30;
 }
 
-/* It is 80px high, and 181px with the network alert. In a short window, such as
- * a phone on its side or a page at 400% zoom, it would take too much of it. */
+/* The header is about 80px high, or 181 to 182px with the network alert.
+ * A sticky header would take up too much space in a short window, such as
+ * a phone on its side or a page at 400% zoom. */
 @media (min-height: 540px) {
     .vinunft-header-shell {
         position: sticky;

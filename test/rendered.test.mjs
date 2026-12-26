@@ -2236,8 +2236,9 @@ const isUnder = ({ top, bottom, from, to }) =>
     // The top of a taller one is what counts.
     (bottom > to && bottom - top + 16 < to - from);
 
-// The header lies over the top of the window from 540px high. It is 80px, 181px
-// with the alert for a wallet on another network, and more with the menu open.
+// The header lies over the top of the window from 540px high. It is about
+// 80px high, or 181 to 182px with the network alert, and taller with the
+// menu open.
 for (const { how, menu, expand, ...options } of [
     { how: "with no open error", width: 375, height: 540, fails: false },
     { how: "in a short window", width: 568, height: 320 },
@@ -2264,7 +2265,7 @@ for (const { how, menu, expand, ...options } of [
         `a control reached by keyboard is clear of the header and an error ${how}`,
         { skip: !hasBuild },
         async () => {
-            const { page, context, mint, error } = await openMint(options);
+            const { page, context, error } = await openMint(options);
             const toggle = error.locator("[aria-expanded]");
             const burger = page.locator(".vinunft-header__burger");
             try {
