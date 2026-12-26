@@ -310,10 +310,10 @@ const useTransactionStatus = () => {
 const classifyTransactionError = (e, transaction) => {
     if (e?.code === "TRANSACTION_REPLACED") {
         const hash = e.replacement?.hash;
-        // The replacement is the transaction that MINED. Content functions
-        // render their own explorer link from `transaction.hash` — the mint one
-        // does — so describing the superseded original sends the user to a hash
-        // the chain does not have.
+        // The replacement is the transaction that MINED. The mint's content
+        // function renders its own explorer link from `transaction.hash`, so
+        // describing the superseded original sends the user to a hash the
+        // chain does not have.
         const replacement = hash ? { ...transaction, hash } : transaction;
         // Mined is not the same as successful: ethers does not check the
         // replacement's receipt, as it does the original's.
@@ -327,7 +327,7 @@ const classifyTransactionError = (e, transaction) => {
         }
         if (e.reason === "repriced") {
             // This receipt comes straight from the provider, not from a
-            // contract's wait(), so its logs are raw — and every content
+            // contract's wait(), so its logs are raw — and the mint's content
             // function reads the parsed `events` array unguarded.
             return {
                 status: "success",

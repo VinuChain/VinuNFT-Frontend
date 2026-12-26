@@ -5,13 +5,11 @@ import { loadIndex, profileFromIndex } from "./indexLoader";
 /**
  * Everything one address has done with both collections, from the index.
  *
- * This used to walk the latest 12 token ids per type and read balanceOf and
- * authorOf for each. That silently hid every older token: an address whose only
- * NFT was token 1 of a thousand looked like it owned nothing, and there was no
- * way for the page to tell that apart from an empty profile. The index is a
- * fold over each contract's whole life, so every edition, listing and sale is
- * reachable — bounded by the block it was scanned to, which is returned so the
- * page can say so.
+ * The index is a fold over each contract's whole life, so every edition, listing
+ * and sale is reachable, however old the token. Reading only the latest token ids
+ * could make an address whose only NFT is an older token look empty. The result
+ * goes up to the block the index was scanned to, which is returned so the page
+ * can say so.
  */
 export async function loadAddressProfileNfts(readProvider, address) {
     if (!ethers.utils.isAddress(address)) {
