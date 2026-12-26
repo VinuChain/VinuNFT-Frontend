@@ -38,7 +38,20 @@ function exceedsTokenDecimals(amount, tokenId) {
 }
 
 /**
- * Network fee for a contract call, as a decimal string in the native currency.
+ * A network fee in the native currency, to two significant digits, for reading
+ * only. It is rounded up, so it is never lower than the quote, and it keeps its
+ * whole part whatever its size.
+ */
+function formatFee(fee) {
+    const { decimals } = config.nativeCurrency;
+    const dropped = Math.min(Math.max(fee.toString().length - 2, 0), decimals);
+    const unit = ethers.BigNumber.from(10).pow(dropped);
+    const rounded = fee.add(unit).sub(1).div(unit).mul(unit);
+    return ethers.utils.formatUnits(rounded, decimals).replace(/\.0$/, "");
+}
+
+/**
+ * Network fee for a contract call, as `formatFee` writes it.
  *
  * null whenever the node will not quote one: a failed estimate is not a fee of
  * zero, and someone shown "0" would be told the transaction is free.
@@ -50,10 +63,7 @@ async function estimateFee(estimateCall, provider) {
             provider.getGasPrice(),
         ]);
 
-        return ethers.utils.formatUnits(
-            gas.mul(gasPrice),
-            config.nativeCurrency.decimals
-        );
+        return formatFee(gas.mul(gasPrice));
     } catch {
         return null;
     }
@@ -98,6 +108,7 @@ export {
     parseTokenAmount,
     formatTokenAmount,
     exceedsTokenDecimals,
+    formatFee,
     estimateFee,
     coverageSentence,
 };

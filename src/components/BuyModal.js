@@ -12,7 +12,7 @@ import {
 } from "../common/provider";
 import config from "../config";
 import { useTransactionHelper } from "../common/transaction_status";
-import { formatTokenAmount } from "../common/utils";
+import { formatFee, formatTokenAmount } from "../common/utils";
 import {
     BUSY_PHASES,
     checkBeforeWrap,
@@ -708,7 +708,7 @@ export default function BuyModal({
                         <p className="notification is-danger mt-4" role="alert">
                             <b>Error</b>: Insufficient balance.{" "}
                             {plan.needsWrap && quote?.fees
-                                ? `You also need about ${formatVc(
+                                ? `You also need about ${formatFee(
                                       quote.fees.wrap.add(quote.fees.later)
                                   )} ${VC} for the network fees of all the steps. `
                                 : ""}
@@ -748,9 +748,9 @@ export default function BuyModal({
                                     {step.id === "wrap" && plan.needsWrap ? (
                                         <p className="is-size-7">
                                             {quote?.fees
-                                                ? `Network fee: about ${formatVc(
+                                                ? `Network fee: about ${formatFee(
                                                       quote.fees.wrap
-                                                  )} ${VC}. The steps after it cost up to about ${formatVc(
+                                                  )} ${VC}. The steps after it cost up to about ${formatFee(
                                                       quote.fees.later
                                                   )} ${VC} more.`
                                                 : quoteFailed

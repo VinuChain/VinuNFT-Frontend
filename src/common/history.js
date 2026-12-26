@@ -18,8 +18,14 @@ const blockToDateState = atom({
  * Expanding here keeps one parser for both shapes rather than teaching every
  * consumer the batch layout.
  *
+ * The amounts of a batch are read by position. Their name, `values`, is also a
+ * method of the array that ethers decodes a log to, and the method wins.
+ *
  * `subIndex` separates the entries of one batch log, which otherwise share a
  * (transactionHash, logIndex) identity and would collapse under any dedup.
+ *
+ * A log that was fetched for one token (`onlyTokenId`) expands to that token's
+ * entries alone. A batch can move others too, and they are not its history.
  */
 const expandTransfers = (event) => {
     const args = event?.args;
@@ -38,20 +44,22 @@ const expandTransfers = (event) => {
         nftType: event.nftType,
     };
 
+    let records = [];
     if (event.event === "TransferSingle") {
-        return [{ ...base, id: args.id, value: args.value, subIndex: 0 }];
-    }
-
-    if (event.event === "TransferBatch") {
-        return args.ids.map((id, subIndex) => ({
+        records = [{ ...base, id: args.id, value: args.value, subIndex: 0 }];
+    } else if (event.event === "TransferBatch") {
+        records = args.ids.map((id, subIndex) => ({
             ...base,
             id,
-            value: args.values[subIndex],
+            value: args[4][subIndex],
             subIndex,
         }));
     }
 
-    return [];
+    const { onlyTokenId = null } = event;
+    return records.filter(
+        ({ id }) => onlyTokenId === null || id == onlyTokenId
+    );
 };
 
 const getTransferEvents = async (
@@ -161,12 +169,9 @@ const getTransferEvents = async (
         const events = await Promise.all(eventPromises);
 
         for (const eventGroup of events) {
-            for (const event of eventGroup) {
-                // A batch log carries many ids; `args.id` is undefined on it,
-                // so the relevance test has to run over the expansion.
-                const relevant = expandTransfers(event).filter(
-                    (record) => id === null || record.id == id
-                );
+            for (const log of eventGroup) {
+                const event = { ...log, onlyTokenId: id };
+                const relevant = expandTransfers(event);
 
                 for (const record of relevant) {
                     addAddress(record.from);

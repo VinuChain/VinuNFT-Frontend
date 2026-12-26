@@ -109,6 +109,42 @@ async function fillCommon(page, { title, description, editionSize = "1" }) {
 }
 
 test(
+    "the mint fee is shown to two digits, rounded up",
+    { skip: !hasBuild },
+    async () => {
+        // The page reads the gas price from the wallet. At 200,000 gas this one
+        // makes a fee of 0.0073660460298.
+        const { page, context } = await openMint({
+            chain: { gasPrice: ethers.utils.hexValue(36830230149) },
+        });
+        const feeLine = page.locator("p", { hasText: "Estimated network fee" });
+        try {
+            await page.locator("select#content").selectOption("text/plain");
+            await fillCommon(page, {
+                title: "Quoted",
+                description: "A text NFT",
+            });
+            await page.locator("textarea.textarea").fill("Hello world");
+            await waitForTextMatch(
+                feeLine,
+                /^Estimated network fee: 0\.0074 VC$/
+            );
+
+            await page.evaluate(() => {
+                window.__chainState.gasPrice = "0x0";
+            });
+            await page.locator("textarea.textarea").fill("Hello world!");
+            await waitForTextMatch(
+                feeLine,
+                /^Estimated network fee: 0 VC$/
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
     "a text mint is quoted before the creator commits, and never guessed",
     { skip: !hasBuild },
     async () => {
