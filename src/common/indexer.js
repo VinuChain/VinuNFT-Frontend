@@ -178,7 +178,7 @@ export function normaliseEvent(log) {
 }
 
 /**
- * A uint256 as a Number while that is exact, and as a BigInt above 2^53.
+ * A uint256 as a Number up to the safe integer limit, then a BigInt from 2^53 up.
  *
  * Both compare with `<`, `>` and `<=`. Adding them needs BigInt() on each side,
  * and JSX needs String(): React renders a bare BigInt as nothing.

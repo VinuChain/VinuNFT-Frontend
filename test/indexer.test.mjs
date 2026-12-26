@@ -103,12 +103,9 @@ test("listing text:1:1 folds to amount 3, matching the live listings() read", ()
     assert.equal(state.listings[TEXT_1_1].seller, ALICE);
 });
 
-test("amounts above 2^53 stay exact through purchases, balances and reconcile", async () => {
-    // Number(2^53 + 1) is 2^53, so a Number fold loses the unit sold here.
-    const listed = 2n ** 53n + 2n;
-    const left = 2n ** 53n + 1n;
+function purchaseOne(listed) {
     const base = { nftAddress: TEXT, tokenId: "9", listingId: "0" };
-    const state = deserialize({
+    return deserialize({
         version: INDEX_SCHEMA_VERSION,
         events: Object.fromEntries(
             [
@@ -136,6 +133,19 @@ test("amounts above 2^53 stay exact through purchases, balances and reconcile", 
             ])
         ),
     });
+}
+
+test("listing 2^53 + 1 preserves the last unit before a purchase", () => {
+    const listed = 2n ** 53n + 1n;
+    const state = purchaseOne(listed);
+    const key = listingKey(TEXT, "9", "0");
+    assert.equal(rewind(state, 3).listings[key].amount, listed);
+    assert.equal(state.listings[key].amount, 2n ** 53n);
+});
+
+test("amounts above 2^53 stay exact through purchases, balances and reconcile", async () => {
+    const state = purchaseOne(2n ** 53n + 2n);
+    const left = 2n ** 53n + 1n;
     const key = listingKey(TEXT, "9", "0");
 
     assert.equal(state.listings[key].amount, left);
@@ -781,8 +791,8 @@ test(
                 marketplace.listings(nftAddress, tokenId, listingId),
             listingCount: async (nftAddress, tokenId) =>
                 (await marketplace.listingCount(nftAddress, tokenId)).toNumber(),
-            balanceOf: async (nftAddress, address, tokenId) =>
-                (await nft(nftAddress).balanceOf(address, tokenId)).toNumber(),
+            balanceOf: (nftAddress, address, tokenId) =>
+                nft(nftAddress).balanceOf(address, tokenId),
         });
 
         assert.deepEqual(discrepancies, []);
