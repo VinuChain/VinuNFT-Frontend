@@ -177,10 +177,12 @@ it just produced. **`yarn verify:csp` is not optional after a build** — it is
 the only gate that catches a policy that no longer matches the bundle it ships
 with.
 
-In CI all of this runs in one job, `frontend`. Only `verify:rendered` is split
-there: four shards run side by side on the same runner, against the build that
-job just made. `scripts/rendered-shards.mjs` reads the file list and flags from
-the `verify:rendered` script and places every file in exactly one shard, so the
+In CI all of this runs in one job, `frontend`. A failed check does not stop the
+others, so one run shows every problem; only the checks that need the build are
+skipped when the build fails. `verify:rendered` is split into four shards that
+run side by side on the same runner, against the build that job just made.
+`scripts/rendered-shards.mjs` reads the file list and flags from the
+`verify:rendered` script and places every file in exactly one shard, so the
 shards run exactly what `yarn verify:rendered` runs. A new test file that needs
 the build goes in the `verify:rendered` script, plus a measured weight in the
 `WEIGHTS` table of `scripts/rendered-shards.mjs`. `test/renderedShards.test.mjs`

@@ -15,6 +15,10 @@ permissions:
 # and with the organization's runners busy that waiting cost more than the
 # split saved (measured in #109).
 #
+# A failed check does not stop the others: each step runs unless the run was
+# cancelled or a step it needs did not succeed. Any failed step still fails
+# `frontend`.
+#
 # A new push to a PR cancels that PR's older run. Each push to main or master
 # gets its own group (run_id), so those runs are never cancelled or dropped
 # from the queue.
@@ -32,27 +36,37 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
+        id: setup
         with:
           save-cache: "true"
       - run: yarn lint
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
       # Before the build, so the CSP and rendered tests skip themselves here and
       # run for real below.
       - run: yarn test
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
       - run: yarn audit:triage
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
       - name: Verify deployed contract truth (addresses, first blocks, ABI/deployment agreement)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: yarn verify:deployed
       # Timed, and capped well above the ~90s a clean build takes here: this
       # catches a build that has structurally blown up, not a slow runner.
       - name: Build (fails past a 10 minute ceiling)
+        id: build
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: time timeout 600 yarn build
       # Must run after the build: the policy is injected into public/ by
       # add_csp.js, so before it there is nothing to check and the CSP tests
       # skip themselves.
       - name: Verify the injected Content-Security-Policy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: yarn verify:csp
       # The rendered tests skip themselves when there is no build, so a missing
       # one must fail here instead of passing as all-skipped.
       - name: Require the production build
+        id: public
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           if [ ! -f public/index.html ]; then
             echo "::error::public/index.html is missing after the build"
@@ -60,17 +74,21 @@ jobs:
           fi
       - name: Read the Playwright version
         id: playwright
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: echo "version=$(node -p "require('playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: browsers
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
       # System libraries always come from apt; the browser download is skipped
       # when the cache already holds this Playwright version's Chromium.
       - name: Install Chromium for rendered checks
+        id: chromium
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npx playwright install --with-deps chromium
-      - if: steps.browsers.outputs.cache-hit != 'true'
+      - if: ${{ !cancelled() && steps.chromium.outcome == 'success' && steps.browsers.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/ms-playwright
@@ -79,6 +97,7 @@ jobs:
       # its end even if another fails, and any failure fails the step.
       - name: Verify rendered pages, mobile layout and accessibility basics
         id: rendered
+        if: ${{ !cancelled() && steps.public.outcome == 'success' && steps.chromium.outcome == 'success' }}
         timeout-minutes: 10
         run: |
           pids=()
@@ -91,7 +110,7 @@ jobs:
             wait "${pids[$i]}" || { echo "::error::rendered shard $((i + 1))/4 failed"; bad=1; }
           done
           exit "$bad"
-      # Its own step, so the output is there after a timeout too.
+      # Its own step, so the output is there after a timeout or a cancel too.
       - name: Output of the rendered checks, shard by shard
         if: always() && steps.rendered.outcome != 'skipped'
         run: cat "$RUNNER_TEMP"/rendered-?.log
