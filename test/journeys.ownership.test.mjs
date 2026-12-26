@@ -1458,19 +1458,20 @@ test("List announces a failed read after mounting and names both retry controls"
         await walletRead(page, approval);
         await page.evaluate(() => {
             new MutationObserver(() => {
-                const status = document.querySelector('[role="dialog"] [role="status"]');
-                if (status) window.firstStatus ??= status.textContent;
+                const regions = [...document.querySelectorAll('[role="dialog"] [role="status"]')];
+                if (regions.length) window.firstStatuses ??= regions.map((region) => region.textContent);
             }).observe(document.body, { childList: true, subtree: true });
         });
         await openModal(page, /^List$/);
         await waitForTextMatch(footerButton(page), /^Check again$/);
         const dialog = page.getByRole("dialog");
-        await waitForTextMatch(dialog.getByRole("status").first(), /could not be read/i);
+        // One region speaks for the fees, the other for the listings.
+        await dialog.getByRole("status").filter({ hasText: /could not be read/i }).waitFor({ state: "attached" });
         assert.deepEqual({
-            initial: await page.evaluate(() => window.firstStatus),
+            initial: await page.evaluate(() => window.firstStatuses),
             listings: await dialog.getByRole("button", { name: /Check again.*listings/i }).count(),
             approval: await dialog.getByRole("button", { name: /Check again.*approval/i }).count(),
-        }, { initial: "", listings: 1, approval: 1 });
+        }, { initial: ["", ""], listings: 1, approval: 1 });
     } finally {
         await context.close();
     }

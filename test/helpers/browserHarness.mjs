@@ -258,6 +258,25 @@ export function answerCall(table, body, misses = []) {
 }
 
 /**
+ * Wait until the page has sent nothing for 1.5 s. The pacer can hold a read
+ * back for a second, so a shorter pause would prove nothing about it.
+ */
+export async function waitForQuiet(page) {
+    let requests = 0;
+    const count = () => requests++;
+    page.on("request", count);
+    await waitUntil(
+        async () => {
+            const before = requests;
+            await page.waitForTimeout(1500);
+            return requests === before;
+        },
+        { label: "the page's reads to settle" }
+    );
+    page.off("request", count);
+}
+
+/**
  * A mined receipt. `transferSingle` adds the only event any app code reads
  * (src/common/minting.js); set `status: "0x0"` — before or during a run — to
  * make the transaction fail instead.
