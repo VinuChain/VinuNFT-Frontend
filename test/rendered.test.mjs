@@ -2491,13 +2491,15 @@ for (const [what, place] of [
                 const pressed = place(page.frameLocator("iframe"), 8);
                 const { y } = await pressed.boundingBox();
                 await page.evaluate((by) => scrollBy(0, by), y - strip + 25);
-                const before = await scrolledTo(page);
                 const next = links.nth(9);
                 const hidden = await next.boundingBox();
                 assert.ok(hidden.y + hidden.height > strip, "it is in view");
+                const at = await pressed.boundingBox();
+                const before = await scrolledTo(page);
+                // Only now: Playwright's own look into the frame is refused and
+                // reported too.
                 const said = [];
                 page.on("console", (message) => said.push(message.text()));
-                const at = await pressed.boundingBox();
                 await page.mouse.move(at.x + 5, at.y + 8);
                 await page.mouse.down();
                 // Released on the link, it would open that.

@@ -21,10 +21,10 @@ import { fileURLToPath } from "node:url";
 /**
  * Seconds per file, measured in CI run 51447606000 (serial, ubuntu-latest). The
  * files that load a whole paced scan (marketplaceIndex, wallet, perf) and
- * journeys.tx are from run 51839040474, and rendered from run 51873461287.
+ * journeys.tx are from run 51839040474, and rendered from run 51880523067.
  */
 export const WEIGHTS = {
-    "test/rendered.test.mjs": 200,
+    "test/rendered.test.mjs": 217,
     "test/wallet.test.mjs": 71,
     "test/nftDetail.test.mjs": 43,
     "test/modals.test.mjs": 39,
