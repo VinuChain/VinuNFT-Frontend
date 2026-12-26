@@ -33,8 +33,9 @@ Users should expect unsupported markup to be removed.
 If unsafe rendering is found:
 
 1. Make `deriveTokenType` in `src/common/nftInfo.js` return `text/plain` for the
-   affected format. Cards and the NFT page then show its source as plain text,
-   for tokens that already exist too.
+   affected format. For Markdown, that means both `data:text/markdown` and
+   `ipfs://` text tokens. Cards and the NFT page then show the source as plain
+   text, for tokens that already exist too.
 2. For Markdown, remove the option from the mint selector.
 3. Keep the schema and test guardrails in place until the sanitizer issue is
    fixed.

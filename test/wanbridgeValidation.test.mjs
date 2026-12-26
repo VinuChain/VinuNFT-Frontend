@@ -26,7 +26,7 @@ test("isChainType: empty string returns false", () => {
 });
 
 test("isChainType: single char returns false (min 2)", () => {
-    assert.equal(isChainType("x"), false);
+    assert.equal(isChainType("X"), false);
 });
 
 test("isChainType: bad chars returns false", () => {
