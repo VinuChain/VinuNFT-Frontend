@@ -20,22 +20,31 @@ const ALICE = "0x12BD0b15D5010De455DCe7944265Fe1D35a84023";
 const BOB = "0x90e839B02e0285bf3dC52FaeB96a967352e4f2f4";
 const BN = (n) => ethers.BigNumber.from(n);
 
-// ERC-1155 lets any holder call safeBatchTransferFrom, and both deployed NFT
-// ABIs declare TransferBatch — so these logs are reachable on mainnet today.
-const batchLog = (overrides = {}) => ({
+const TEXT_NFT = new ethers.utils.Interface(
+    JSON.parse(
+        fs.readFileSync(new URL("../src/abis/TextNFT.json", import.meta.url))
+    ).abi
+);
+
+/** The topics and data of a TransferBatch, as the chain has them. */
+const rawBatch = ({
+    operator = ALICE,
+    from = ZERO,
+    to = BOB,
+    ids = [1, 2],
+    amounts = [3, 4],
+} = {}) =>
+    TEXT_NFT.encodeEventLog("TransferBatch", [operator, from, to, ids, amounts]);
+
+// A batch log as eventScan.js passes it on: encoded, then decoded by ethers. An
+// object with the same field names would not have the shape of a real one.
+const batchLog = (fields) => ({
     event: "TransferBatch",
     blockNumber: 3700000,
     transactionIndex: 0,
     logIndex: 3,
     transactionHash: "0xbatch",
-    args: {
-        operator: ALICE,
-        from: ZERO,
-        to: BOB,
-        ids: [BN(1), BN(2)],
-        values: [BN(3), BN(4)],
-        ...overrides,
-    },
+    args: TEXT_NFT.parseLog(rawBatch(fields)).args,
 });
 
 const singleLog = (overrides = {}) => ({
@@ -143,7 +152,7 @@ test("computeBalances: a batch credits the recipient every id it carries", () =>
 test("computeBalances: a batch debits the sender", () => {
     const balances = computeBalances([
         singleLog({ from: ZERO, to: ALICE, id: BN(1), value: BN(10) }),
-        batchLog({ from: ALICE, to: BOB, ids: [BN(1)], values: [BN(4)] }),
+        batchLog({ from: ALICE, to: BOB, ids: [1], amounts: [4] }),
     ]);
     assert.deepEqual(balances, { [ALICE]: 6, [BOB]: 4 });
 });
@@ -191,19 +200,14 @@ function fakeLogProvider(logs, head) {
  * `filters.*` return the topic shape queryFilterChunked matches on, so a
  * missing TransferBatch filter means the log is never requested at all.
  */
-function fakeNftContract() {
-    const rawBatch = {
+function fakeNftContract(batch) {
+    const mint = {
+        ...rawBatch(batch),
         blockNumber: 3700000,
         transactionIndex: 0,
         logIndex: 3,
         transactionHash: "0xbatch",
         address: "0x8974168eC4c942C6D34161e994A759DC3F19b5a8",
-        topics: [
-            BATCH_TOPIC,
-            ethers.utils.hexZeroPad(ALICE, 32),
-            ethers.utils.hexZeroPad(ZERO, 32),
-            ethers.utils.hexZeroPad(BOB, 32),
-        ],
     };
     return {
         address: "0x8974168eC4c942C6D34161e994A759DC3F19b5a8",
@@ -215,22 +219,8 @@ function fakeNftContract() {
                 topics: [BATCH_TOPIC, ...normalise(topics)],
             }),
         },
-        interface: {
-            parseLog: (l) => {
-                if (l.topics[0] !== BATCH_TOPIC) throw new Error("unknown");
-                return {
-                    name: "TransferBatch",
-                    args: {
-                        operator: ALICE,
-                        from: ZERO,
-                        to: BOB,
-                        ids: [BN(1), BN(2)],
-                        values: [BN(3), BN(4)],
-                    },
-                };
-            },
-        },
-        provider: fakeLogProvider([rawBatch], 3700000),
+        interface: TEXT_NFT,
+        provider: fakeLogProvider([mint], 3700000),
     };
 }
 
@@ -269,6 +259,43 @@ test("getEvents: a batch transfer is fetched at all", async () => {
         "a TransferBatch log must be requested and kept, not filtered away"
     );
     assert.equal(events[0].event, "TransferBatch");
+    assert.deepEqual(
+        parseHistory(events).map(({ id, amount }) => [id, amount]),
+        [
+            [1, 3],
+            [2, 4],
+        ]
+    );
+});
+
+test("getEvents: of a batch, one token's history has that token only", async () => {
+    // Token 1 is in it twice, and token 3 not at all.
+    const batch = { ids: [1, 2, 1], amounts: [3, 4, 5] };
+    for (const [id, balances, rows] of [
+        // As the item page asks: socialPreview.js makes the id a number.
+        [1, { [BOB]: 8 }, [[1, 3], [1, 5]]],
+        [2, { [BOB]: 4 }, [[2, 4]]],
+        [3, {}, []],
+        ["1", { [BOB]: 8 }, [[1, 3], [1, 5]]],
+        // As /activity/ asks.
+        [null, { [BOB]: 12 }, [[1, 3], [2, 4], [1, 5]]],
+    ]) {
+        _resetLogCache();
+        const nftContract = fakeNftContract(batch);
+        const events = await getEvents(
+            id,
+            nftContract,
+            fakeMarketplace(nftContract.provider),
+            null,
+            3699900,
+            3699900
+        );
+        assert.deepEqual(computeBalances(events), balances, `token ${id}`);
+        assert.deepEqual(
+            parseHistory(events).map((row) => [row.id, row.amount]),
+            rows
+        );
+    }
 });
 
 // The rows the scan per contract gave before it was replaced, on the same logs:

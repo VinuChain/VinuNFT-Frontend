@@ -36,11 +36,9 @@ const config = {
         // VinuChain testnet. RECORDED COORDINATES, NOT A NETWORK THIS APP CAN
         // RUN AGAINST: no VinuNFT contract is deployed on chain 206, so
         // contractAddresses/firstBlocks have nothing to say about it and the
-        // CSP does not allow its RPC. It is here because the ledger recorded
-        // "no reachable VinuChain testnet" as a deployment blocker and that is
-        // no longer true — confirmed live 2026-09-02, eth_chainId 0xce, head
-        // ~1,603,000. Wiring it as a switchable network needs a deployment
-        // first; test/ecosystem.test.mjs holds that door shut.
+        // CSP does not allow its RPC. Making it a switchable network needs a
+        // deployment first. test/ecosystem.test.mjs fails if contractAddresses
+        // gets a second entry or add_csp.js names this RPC.
         testnet: {
             name: "VinuChain Testnet",
             chainId: 206,

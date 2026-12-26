@@ -46,7 +46,9 @@ const erc20Iface = new ethers.utils.Interface([
 const SELLER = ethers.utils.getAddress(
     "0x00000000000000000000000000000000000d1ea5"
 );
+const escapeDots = (text) => text.replaceAll(".", "\\.");
 const PRICE = "3.125";
+const PRICE_PATTERN = escapeDots(PRICE);
 const PRICE_RAW = ethers.utils.parseUnits(PRICE, WVC.decimals);
 const PLENTY = ethers.utils.parseUnits("1000", WVC.decimals).toString();
 
@@ -94,7 +96,12 @@ async function openNft(
     });
     const chainRpc = walletChainRpc(page);
     await routeOffline(page, origin, {
-        rpc: { ...chainRpc, ...rpc(chainRpc) },
+        rpc: {
+            ...chainRpc,
+            eth_gasPrice: () =>
+                page.evaluate(() => window.__chainState.gasPrice),
+            ...rpc(chainRpc),
+        },
     });
     await page.goto(`${origin}/nft/?type=text&id=1`, {
         waitUntil: "domcontentloaded",
@@ -260,7 +267,7 @@ test(
         const { page, context, errors } = await openNft(answers);
         try {
             await openBuyModal(page);
-            const approveLabel = new RegExp(`Approve ${PRICE} ${WVC.symbol}`);
+            const approveLabel = new RegExp(`Approve ${PRICE_PATTERN} ${WVC.symbol}`);
             // A zero allowance must offer approval, not a purchase.
             await waitForTextMatch(footerButton(page), approveLabel);
 
@@ -449,8 +456,8 @@ test(
 // MetaMask's own words, which ethers turns into its longest message.
 const METAMASK_DECLINE =
     "MetaMask Tx Signature: User denied transaction signature.";
-const wrapLabel = new RegExp(`^Wrap ${PRICE} VC into WVC$`);
-const approveLabel = new RegExp(`^Approve ${PRICE} WVC$`);
+const wrapLabel = new RegExp(`^Wrap ${PRICE_PATTERN} VC into WVC$`);
+const approveLabel = new RegExp(`^Approve ${PRICE_PATTERN} WVC$`);
 
 test(
     "a buyer with only VC wraps the shortfall, approves the total, then buys",
@@ -571,6 +578,97 @@ test(
             const sent = await checkedSends(page);
             assert.equal(sent.length, 2);
             assert.ok(sent.every(({ data }) => data !== DEPOSIT));
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+// In the harness the wrap uses 200,000 gas and the steps after it 400,000, so
+// the first fee here is 200,000 times the gas price and the second is twice it.
+const LIVE_LIKE_GAS_PRICE = 36830230149;
+const ALL_STEPS_GAS = 600000;
+const shownFees = [
+    // 0.0073660460298 and 0.0147320920596
+    { gasPrice: LIVE_LIKE_GAS_PRICE, wrap: "0.0074", later: "0.015" },
+    // 0.0099 has two digits already, and 0.00991 rounds up into the next place.
+    { gasPrice: 49.5e9, wrap: "0.0099", later: "0.02" },
+    { gasPrice: 49.55e9, wrap: "0.01", later: "0.02" },
+    { gasPrice: 0, wrap: "0", later: "0" },
+    { gasPrice: 1, wrap: "0.0000000000002", later: "0.0000000000004" },
+    { gasPrice: 5000e9, wrap: "1", later: "2" },
+    // 1.2345 and 2.469
+    { gasPrice: 6172.5e9, wrap: "1.3", later: "2.5" },
+    // 123.4 and 246.8: the whole part is never rounded away.
+    { gasPrice: 617000e9, wrap: "124", later: "247" },
+];
+
+test(
+    "network fees are shown to two digits, rounded up",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            nativeBalance("1000")
+        );
+        try {
+            for (const { gasPrice, wrap, later } of shownFees) {
+                await page.evaluate((price) => {
+                    window.__chainState.gasPrice = price;
+                }, ethers.utils.hexValue(gasPrice));
+                await openBuyModal(page);
+                const text = `about ${wrap} VC. The steps after it cost up to about ${later} VC more.`;
+                await waitForTextMatch(
+                    modalBody(page),
+                    new RegExp(`Network fee: ${escapeDots(text)}`)
+                );
+                await closeDialog(page);
+            }
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "only the text of a fee is rounded: the balance is checked against all of it",
+    { skip: !hasBuild },
+    async () => {
+        const gasPrice = ethers.utils.hexValue(LIVE_LIKE_GAS_PRICE);
+        const needed = PRICE_RAW.add(
+            ethers.BigNumber.from(LIVE_LIKE_GAS_PRICE).mul(ALL_STEPS_GAS)
+        );
+        const { page, context } = await openNft(
+            { ...buyFixture(), ...paymentBalance("0") },
+            { gasPrice, nativeBalance: ethers.utils.hexValue(needed.sub(1)) }
+        );
+        try {
+            // One base unit short. The exact fee is 0.0220981380894.
+            await openBuyModal(page);
+            await waitForTextMatch(
+                modalBody(page),
+                /You also need about 0\.023 VC for the network fees/
+            );
+            assert.equal(await footerButton(page).isDisabled(), true);
+            await closeDialog(page);
+
+            // Exactly enough, though less than the fee as it is written.
+            await page.evaluate((left) => {
+                window.__chainState.nativeBalance = left;
+            }, ethers.utils.hexValue(needed));
+            await openBuyModal(page);
+            await waitForTextMatch(
+                modalBody(page),
+                new RegExp(
+                    `and ${escapeDots(ethers.utils.formatEther(needed))} VC`
+                )
+            );
+            await clickFooter(page, wrapLabel);
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            const [deposit, ...others] = await checkedSends(page);
+            assert.equal(deposit.data, DEPOSIT);
+            assert.equal(BigInt(deposit.value), PRICE_RAW.toBigInt());
+            assert.deepEqual(others, []);
         } finally {
             await context.close();
         }

@@ -293,3 +293,84 @@ test("a visible tab takes over a scan that stands still, and both show the data"
         await context.close();
     }
 });
+
+test(
+    "a batch transfer shows on the pages that read the event log",
+    { skip: !hasBuild },
+    async () => {
+        // The batch is the only log that introduces token 8, and it supplies the
+        // balances of both tokens.
+        const logs = [
+            rawLog(
+                "text",
+                TEXT,
+                "TransferBatch",
+                [TEST_ACCOUNT, ZERO, TEST_ACCOUNT, [7, 8], [61, 62]],
+                3000002
+            ),
+            rawLog(
+                "marketplace",
+                MARKETPLACE,
+                "TokenListed",
+                [TEXT, 7, TEST_ACCOUNT, 0, 1, WVC, LISTED_PRICE],
+                3000003
+            ),
+        ];
+        const calls = chainAnswers(
+            [7, 8].map((id) => ({
+                to: "text",
+                fn: "authorOf",
+                args: [id],
+                returns: [TEST_ACCOUNT],
+            }))
+        );
+        const context = await browser.newContext();
+        try {
+            const owned = (page, id) =>
+                page
+                    .locator("section", { hasText: "Owned NFTs" })
+                    .getByRole("link", { name: `View text NFT #${id}` });
+            for (const [path, shown] of [
+                [
+                    "/marketplace/",
+                    (page) => [
+                        page.locator(".marketplace-listing", {
+                            hasText: "Supply61",
+                        }),
+                    ],
+                ],
+                [
+                    "/activity/",
+                    (page) => [
+                        page.getByText("AMOUNT: 61"),
+                        page.getByText("AMOUNT: 62"),
+                    ],
+                ],
+                [
+                    `/address/?address=${TEST_ACCOUNT}`,
+                    (page) => [owned(page, 7), owned(page, 8)],
+                ],
+                // One token's owners, without the other token's copies.
+                ["/nft/?type=text&id=7", (page) => [page.getByText("61 ×")]],
+                ["/nft/?type=text&id=8", (page) => [page.getByText("62 ×")]],
+            ]) {
+                const page = await context.newPage();
+                await routeOffline(page, origin, {
+                    rpc: {
+                        eth_call: (body) => answerCall(calls, body),
+                        eth_getLogs: (body) => answerLogs(logs, body),
+                    },
+                });
+                await page.goto(origin + path, {
+                    waitUntil: "domcontentloaded",
+                });
+                for (const wanted of shown(page)) {
+                    await wanted.first().waitFor({ timeout: 60000 });
+                }
+                await page.close();
+            }
+        } finally {
+            await context.close();
+        }
+    }
+);
