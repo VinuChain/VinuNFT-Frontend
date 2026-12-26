@@ -27,7 +27,7 @@ export default function BurnModal({
         mode: "onChange",
         resolver: joiResolver(schemas.burn),
     });
-    const watchAmount = watch("amount");
+    const watchAmount = Number(watch("amount"));
 
     const closeModal = (data) => {
         if (data) {

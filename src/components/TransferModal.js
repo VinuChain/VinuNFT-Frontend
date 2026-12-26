@@ -28,7 +28,7 @@ export default function TransferModal({
         mode: "onChange",
         resolver: joiResolver(schemas.transfer),
     });
-    const watchAmount = watch("amount");
+    const watchAmount = Number(watch("amount"));
 
     const closeModal = (data) => {
         if (data) {

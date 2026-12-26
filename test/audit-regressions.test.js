@@ -76,7 +76,7 @@ test("only a WVC deposit carries native value in a purchase", () => {
     const call = buyButton.match(/\.buyToken\(([^)]*)\)/)[1];
     assert.deepEqual(
         call.split(",").map((argument) => argument.trim()),
-        ["nftAddress", "nftId", "listingId", "amount", "parsedPrice"]
+        ["nftAddress", "nftId", "listingId", "amountText", "parsedPrice"]
     );
 
     for (const file of ["BuyButton", "BuyModal"]) {

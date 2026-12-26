@@ -28,7 +28,10 @@ export default function EditModal({
         balance
     );
 
-    const [editAmount, setEditAmount] = useState(false);
+    // editListing checks the old quantity using a signed int256.
+    const amountTooLarge = oldAmount >= 2n ** 255n;
+    const [amountSelected, setAmountSelected] = useState(false);
+    const editAmount = amountSelected && !amountTooLarge;
     const [editPrice, setEditPrice] = useState(false);
 
     const {
@@ -42,7 +45,7 @@ export default function EditModal({
         resolver: joiResolver(schemas.edit),
     });
 
-    const watchAmount = watch("amount");
+    const watchAmount = Number(watch("amount"));
     const watchPrice = watch("price");
 
     const closeModal = (data) => {
@@ -81,7 +84,7 @@ export default function EditModal({
 
     const validCheckboxes = () =>
         (editAmount || editPrice) &&
-        !(editAmount && watchAmount === "") &&
+        (!editAmount || watchAmount > 0) &&
         !(editPrice && watchPrice === "");
 
     if (!isOpen) return <></>;
@@ -111,11 +114,20 @@ export default function EditModal({
                         <input
                             type="checkbox"
                             checked={editAmount}
+                            disabled={amountTooLarge}
                             className="mr-1"
-                            onChange={(e) => setEditAmount(e.target.checked)}
+                            onChange={(e) =>
+                                setAmountSelected(e.target.checked)
+                            }
                         />
                         Edit Amount
                     </label>
+                    {amountTooLarge && (
+                        <p className="help">
+                            This listing exceeds the contract’s quantity limit
+                            for edits. You can still edit the price.
+                        </p>
+                    )}
 
                     {editAmount ? (
                         <div className="control">

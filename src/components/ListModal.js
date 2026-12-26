@@ -63,7 +63,7 @@ export default function ListModal({
         resolver: joiResolver(schemas.list),
     });
 
-    const watchAmount = watch("amount");
+    const watchAmount = Number(watch("amount"));
     const watchPrice = watch("price");
     const watchPaymentToken = watch("paymentToken");
     const selectedPaymentToken =

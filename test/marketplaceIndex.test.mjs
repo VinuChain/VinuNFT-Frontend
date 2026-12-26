@@ -18,6 +18,7 @@ import {
     BLOCK,
     installMockWallet,
     connectWallet,
+    openModal,
     nftPageAnswers,
 } from "./helpers/browserHarness.mjs";
 
@@ -148,6 +149,8 @@ async function assertLines(locator, digits, wrap) {
                 (r) =>
                     r.left >= box.left - 1 &&
                     r.right <= box.right + 1 &&
+                    r.top >= box.top - 1 &&
+                    r.bottom <= box.bottom + 1 &&
                     r.left >= 0 &&
                     r.right <= window.innerWidth
             ),
@@ -159,6 +162,48 @@ async function assertLines(locator, digits, wrap) {
         `${locator} spans ${lines} lines`
     );
 }
+
+test(
+    "ordinary marketplace and dialog quantities stay on one line",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMarketplace();
+        try {
+            const total = page.locator(".marketplace-listing__total");
+            await total.waitFor();
+            for (const width of [375, 1280]) {
+                await page.setViewportSize({ width, height: 812 });
+                await assertLines(total, String(LISTED_AMOUNT), false);
+                await assertPageFits(page);
+            }
+        } finally {
+            await context.close();
+        }
+        const owner = await browser.newContext();
+        try {
+            const page = await owner.newPage();
+            const answers = nftPageAnswers({ balances: { [TEST_ACCOUNT]: 5 } });
+            await installMockWallet(page, { chain: { answers, blockNumber: BLOCK } });
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: BLOCK,
+                    eth_call: (body) => answerCall(answers, body),
+                },
+            });
+            await page.goto(`${origin}/nft/?type=text&id=1`);
+            await connectWallet(page);
+            await openModal(page, /^Burn$/);
+            const balance = page.getByText("Balance: 5", { exact: true });
+            for (const width of [375, 1280]) {
+                await page.setViewportSize({ width, height: 812 });
+                await assertLines(balance, "5", false);
+                await assertPageFits(page);
+            }
+        } finally {
+            await owner.close();
+        }
+    }
+);
 
 test(
     "full-width quantities wrap at 375 px and ordinary quantities stay on one line",

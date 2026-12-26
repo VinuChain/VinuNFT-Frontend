@@ -464,8 +464,7 @@ test("computeBalances: amounts of 2^53 and more stay exact", () => {
     });
 });
 
-test("parseHistory keeps mixed token quantities exact", () => {
-    const LARGE = BN((2n ** 53n + 1n).toString());
+test("parseHistory keeps transfer, listing and purchase quantities exact", () => {
     const market = (event, args) => ({
         event,
         blockNumber: 3700001,
@@ -478,19 +477,29 @@ test("parseHistory keeps mixed token quantities exact", () => {
             ...args,
         },
     });
-    const rows = parseHistory([
-        singleLog(),
-        singleLog({ value: LARGE }),
-        market("TokenListed", { amount: LARGE }),
-        market("TokenPurchased", { _buyer: BOB, _amount: LARGE }),
-    ]);
-    assert.deepEqual(
-        rows.map((row) => [row.type, row.amount]),
-        [
-            ["mint", 100],
-            ["mint", 2n ** 53n + 1n],
-            ["list", 2n ** 53n + 1n],
-            ["purchase", 2n ** 53n + 1n],
-        ]
-    );
+    for (const expected of [
+        Number.MAX_SAFE_INTEGER,
+        2n ** 53n,
+        2n ** 53n + 1n,
+        2n ** 256n - 1n,
+    ]) {
+        const value = BN(String(expected));
+        const rows = parseHistory([
+            singleLog(),
+            singleLog({ value }),
+            singleLog({ from: ALICE, to: BOB, value }),
+            market("TokenListed", { amount: value }),
+            market("TokenPurchased", { _buyer: BOB, _amount: value }),
+        ]);
+        assert.deepEqual(
+            rows.map((row) => [row.type, row.amount]),
+            [
+                ["mint", 100],
+                ["mint", expected],
+                ["transfer", expected],
+                ["list", expected],
+                ["purchase", expected],
+            ]
+        );
+    }
 });

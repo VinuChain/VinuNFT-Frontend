@@ -130,7 +130,7 @@ export default function BuyModal({
         resolver: joiResolver(schemas.buy),
     });
 
-    const watchAmount = watch("amount", defaultValues.amount);
+    const watchAmount = Number(watch("amount", defaultValues.amount));
 
     const validAmount = () =>
         watchAmount <= minAmount(maxAmount, sellerBalance);
