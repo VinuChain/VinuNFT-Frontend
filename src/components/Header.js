@@ -77,11 +77,11 @@ export default function Header() {
     useEffect(() => {
         let last = document.activeElement;
         // A press can move the focus too, while Tab is still down.
-        let isPressed = false;
+        const pressed = new Set();
         let tabDuringPress = false;
         const afterTab = () => {
             const node = document.activeElement;
-            if (isPressed || node === last) return;
+            if (pressed.size || node === last) return;
             last = node;
             if (node !== document.body && !shell.current?.contains(node)) {
                 flushSync(() => setActive(false));
@@ -92,32 +92,32 @@ export default function Header() {
             if (key !== "Tab") return;
             if (type === "keydown") {
                 last = target;
-                tabDuringPress = isPressed;
+                tabDuringPress = pressed.size > 0;
             }
-            if (!isPressed) requestAnimationFrame(afterTab);
+            if (!pressed.size) requestAnimationFrame(afterTab);
         };
-        const onPress = () => {
-            isPressed = true;
+        const onPress = ({ pointerId }) => {
+            pressed.add(pointerId);
             holdStill();
         };
-        const onRelease = () => {
-            isPressed = false;
+        const onRelease = ({ pointerId }) => {
+            if (!pressed.delete(pointerId) || pressed.size) return;
             // Only follow a Tab that started during the press. A keyup
             // alone can belong to a Tab from before the pointer moved focus.
             if (tabDuringPress) requestAnimationFrame(afterTab);
             else last = document.activeElement;
             tabDuringPress = false;
         };
-        const onMove = ({ buttons }) => {
+        const onMove = (event) => {
             // A release outside the window can go unheard.
-            if (isPressed && !buttons) onRelease();
+            if (pressed.size && event.buttons === 0) onRelease(event);
         };
         // A Tab that comes from the browser's own bar, or out of a text NFT's
         // frame, only ends in the page. So does one that switches back to this
         // browser tab: the focus is then where it was. The window can also lose
         // the focus to such a frame, so this lets afterTab see that move first.
         const onBlur = () => {
-            isPressed = false;
+            pressed.clear();
             tabDuringPress = false;
             requestAnimationFrame(() => {
                 const node = document.activeElement;

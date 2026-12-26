@@ -2667,7 +2667,12 @@ for (const [what, selector, index, again] of [
     );
 }
 
-for (const order of ["press first", "Tab repeats", "mouse up before Tab up"]) {
+for (const order of [
+    "press first",
+    "Tab repeats",
+    "mouse up before Tab up",
+    "two pointers",
+]) {
     test(
         `a mouse press with Tab under an open error: ${order}`,
         { skip: !hasBuild },
@@ -2682,7 +2687,10 @@ for (const order of ["press first", "Tab repeats", "mouse up before Tab up"]) {
                 const burger = page.locator(".vinunft-header__burger");
                 await burger.click();
                 await burger.focus();
-                if (order !== "press first") {
+                if (
+                    order === "Tab repeats" ||
+                    order === "mouse up before Tab up"
+                ) {
                     await page.keyboard.down("Tab");
                     await scrolledTo(page);
                 }
@@ -2695,6 +2703,19 @@ for (const order of ["press first", "Tab repeats", "mouse up before Tab up"]) {
                 const { x, y } = await field.boundingBox();
                 await page.mouse.move(x + 20, y + 10);
                 await page.mouse.down();
+                // A touch remains down while the mouse button comes up.
+                const touch = (type) =>
+                    field.evaluate((node, type) => {
+                        node.dispatchEvent(
+                            new PointerEvent(type, {
+                                pointerType: "touch",
+                                pointerId: 42,
+                                bubbles: true,
+                                buttons: type === "pointerdown" ? 1 : 0,
+                            })
+                        );
+                    }, type);
+                if (order === "two pointers") await touch("pointerdown");
                 assert.ok(
                     await field.evaluate(
                         (node) => node === document.activeElement
@@ -2713,6 +2734,17 @@ for (const order of ["press first", "Tab repeats", "mouse up before Tab up"]) {
                 assert.equal(await menu.count(), 1, "menu closed during press");
                 assert.equal(held, before, "page moved during press");
                 await page.mouse.up();
+                if (order === "two pointers") {
+                    await page.mouse.move(x + 21, y + 10);
+                    const touched = await scrolledTo(page);
+                    assert.equal(
+                        await menu.count(),
+                        1,
+                        "menu closed during touch"
+                    );
+                    assert.equal(touched, before, "page moved during touch");
+                    await touch("pointercancel");
+                }
                 if (!tabbed) await page.keyboard.up("Tab");
                 const released = await scrolledTo(page);
                 assert.equal(
