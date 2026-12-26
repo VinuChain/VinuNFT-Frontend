@@ -169,8 +169,54 @@ export function _resetLogCache() {
     logCache.clear();
 }
 
-/** Waits for a pass on behalf of a read that no one can stop. */
-const needsAll = () => {};
+// A pass is { onRange, waiting, stopped, ended, failed }. `waiting` holds the
+// passes that wait for this one, and `stopped` what `onRange` threw.
+
+/** Waits for a pass on behalf of a read that takes its logs as they are. */
+const PLAIN_READ = { waiting: new Set() };
+
+/** Whether its caller has stopped a pass, and nothing that waits needs it. */
+const isAbandoned = ({ stopped, waiting }) =>
+    Boolean(stopped) && [...waiting].every(isAbandoned);
+
+/**
+ * Tell the caller of a pass that an answer came, and everyone who waits for it.
+ * If `onRange` throws, the pass goes on for as long as one of them needs it.
+ */
+function tell(pass) {
+    pass.waiting.forEach(tell);
+    if (!pass.stopped) {
+        try {
+            pass.onRange?.();
+        } catch (error) {
+            pass.stopped = { error };
+        }
+    }
+}
+
+/**
+ * Ask every running scan's `onRange` now whether it still wants its logs. A scan
+ * whose calls all hang would otherwise not find out until one is answered.
+ */
+export function checkRunningScans() {
+    logCache.forEach(({ pass }) => tell(pass));
+}
+
+/**
+ * The last pass for `key` that can be built on. One that failed cannot: one
+ * throttled range out of ~135 would otherwise fail every later caller until a
+ * reload. Neither can one that will end without its logs.
+ */
+function lastGoodEntry(key) {
+    let entry = logCache.get(key);
+    while (
+        entry &&
+        (entry.pass.ended ? entry.pass.failed : isAbandoned(entry.pass))
+    ) {
+        entry = entry.previous;
+    }
+    return entry;
+}
 
 /** `targets` is [{ contract, fromBlock }]; resolves to one list per target. */
 function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
@@ -183,7 +229,7 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     // through our RPC never build on it.
     const ownRpc = retriesItself(targets[0].contract.provider);
     const pending = keys.map((key) => {
-        const entry = logCache.get(key);
+        const entry = lastGoodEntry(key);
         return rescanTail && ownRpc && entry?.fromWallet ? undefined : entry;
     });
 
@@ -197,86 +243,52 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     // from "nothing happened". It still reuses everything below the rescan
     // window, so the cost is the same one tail pass a head advance would buy.
     if (!rescanTail && pending.every((entry) => entry?.toBlock >= toBlock)) {
-        pending.forEach((entry) => entry.waiting.add(needsAll));
+        pending.forEach((entry) => entry.pass.waiting.add(PLAIN_READ));
         return Promise.all(pending.map((entry) => entry.promise));
     }
 
-    // Whoever waits for this pass hears of each of its answers, as its own
-    // progress. If `onRange` throws, this pass goes on for as long as one of them
-    // still needs its logs, and only the caller of this one gets the error.
-    const waiting = new Set();
-    let stopped = null;
-    const answered = () => {
-        let needed = false;
-        waiting.forEach((tell) => {
-            try {
-                tell();
-                needed = true;
-            } catch (e) {
-                // Its own caller has stopped it, and nothing waits for it.
-            }
-        });
-        try {
-            if (!stopped) {
-                onRange?.();
-            }
-        } catch (error) {
-            stopped = { error };
-        }
-        if (stopped && !needed) {
-            throw stopped.error;
-        }
-    };
-    pending.forEach((entry) => entry?.waiting.add(answered));
+    const pass = { onRange, waiting: new Set() };
+    pending.forEach((entry) => entry?.pass.waiting.add(pass));
 
-    const pass = fetchContractEvents(
+    const events = fetchContractEvents(
         targets,
         toBlock,
         maxSpan,
         pending,
-        answered
-    );
+        () => {
+            tell(pass);
+            if (isAbandoned(pass)) {
+                throw pass.stopped.error;
+            }
+        }
+    )
+        .catch((error) => {
+            pass.failed = true;
+            throw error;
+        })
+        .finally(() => {
+            pass.ended = true;
+        });
     return Promise.all(
         keys.map((key, i) => {
             const entry = {
                 toBlock,
                 previous: pending[i],
-                waiting,
+                pass,
                 fromWallet: !ownRpc || Boolean(pending[i]?.fromWallet),
             };
-            entry.promise = pass
-                .then((events) => {
-                    entry.previous = null;
-                    return events[i];
-                })
-                .catch((error) => {
-                    // Never leave a rejected promise cached. One throttled
-                    // sub-range out of ~135 would otherwise be served to every
-                    // later caller, bricking history until reload instead of
-                    // failing a single attempt. The last pass that did not
-                    // fail is still good.
-                    entry.failed = true;
-                    let good = entry.previous;
-                    while (good?.failed) {
-                        good = good.previous;
-                    }
-                    if (logCache.get(key) === entry) {
-                        if (good) {
-                            logCache.set(key, good);
-                        } else {
-                            logCache.delete(key);
-                        }
-                    }
-                    throw error;
-                });
+            entry.promise = events.then((lists) => {
+                entry.previous = null;
+                return lists[i];
+            });
             logCache.set(key, entry);
             return entry.promise;
         })
-    ).then((events) => {
-        if (stopped) {
-            throw stopped.error;
+    ).then((lists) => {
+        if (pass.stopped) {
+            throw pass.stopped.error;
         }
-        return events;
+        return lists;
     });
 }
 
@@ -402,8 +414,9 @@ export async function queryFilterChunked(
  * Always re-reads the last REORG_RESCAN_DEPTH blocks, because its caller folds
  * the events into state that must follow a reorg.
  *
- * `onRange`, if given, is called after each range that is answered. If it throws,
- * the scan stops and rejects with its error.
+ * `onRange`, if given, is called after each range that is answered, also by a
+ * scan this one waits for. If it throws, this scan is stopped: it rejects once no
+ * call is in flight, or, if another read needs its logs, once it has them all.
  */
 export async function scanContracts(targets, toBlock, onRange) {
     const passes = await allContractEvents(

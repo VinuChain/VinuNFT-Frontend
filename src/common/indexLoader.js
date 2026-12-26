@@ -3,6 +3,7 @@ import config from "../config";
 import { v1 } from "./abi";
 import { formatError, isTransportFailure } from "./error";
 import {
+    checkRunningScans,
     MAX_LOG_BLOCK_RANGE,
     readWithRetry,
     REORG_RESCAN_DEPTH,
@@ -158,7 +159,7 @@ async function currentIndex(readProvider, keep) {
         if (turns > 1) {
             // Another tab took over this tab's last scan. Without this, a new
             // one would wait until every call of the old one has given up.
-            _resetLogCache();
+            checkRunningScans();
         }
         // Both can have moved on while this tab waited.
         const head = await readHead();

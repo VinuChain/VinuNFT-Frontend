@@ -10,7 +10,12 @@ const {
     profileFromIndex,
     _resetIndex,
 } = await import("../src/common/indexLoader.js");
-const { _resetLogCache, queryFilterChunked, scanContracts } = await import(
+const {
+    _resetLogCache,
+    queryFilterChunked,
+    scanContracts,
+    SCAN_CONCURRENCY,
+} = await import(
     "../src/common/eventScan.js"
 );
 const { emptyState, ingest, serialize } = await import(
@@ -1388,23 +1393,22 @@ for (const thiefStored of [true, false]) {
         let sent = 0;
         let release;
         const released = new Promise((resolve) => (release = resolve));
-        // The tenth call gets no answer until the end of the test.
+        // Every call that runs when the tab is robbed hangs until the end of the
+        // test, so none of them can tell the scan.
+        const sentWhenRobbed = 10 + SCAN_CONCURRENCY;
         provider.send = async (...args) => {
             sent += 1;
-            if (sent === 10) await released;
+            if (sent === sentWhenRobbed) {
+                setImmediate(() => {
+                    if (thiefStored) data.set(STORED, stored);
+                    turns.rob();
+                });
+            }
+            if (sent > 10 && sent <= sentWhenRobbed) await released;
             return send(...args);
         };
-        let sentWhenRobbed;
-        provider.failLogs = () => {
-            if (sent === 60 && !sentWhenRobbed) {
-                sentWhenRobbed = sent;
-                if (thiefStored) data.set(STORED, stored);
-                turns.rob();
-            }
-            return null;
-        };
 
-        // It ends although the tenth call is still out.
+        // It ends although those calls are still out.
         const { state } = await loadIndex(provider);
         assert.equal(turns.granted, 2);
         assert.equal(state.lastIndexedBlock, HEAD);
@@ -1417,6 +1421,53 @@ for (const thiefStored of [true, false]) {
         release();
         await new Promise((resolve) => setImmediate(resolve));
         assert.equal(data.get(STORED), kept);
+    });
+}
+
+for (const thiefStored of [true, false]) {
+    const what = thiefStored ? "stored the index" : "stored nothing";
+    test(`history keeps the logs it waits for when a tab that ${what} takes over`, async (t) => {
+        const data = withStorage(t);
+        await loadIndex(ownRpc());
+        const stored = data.get(STORED);
+        data.clear();
+        reset();
+
+        const turns = withTurns(t);
+        const provider = ownRpc();
+        let history;
+        const targets = [
+            ["marketplace", "Marketplace"],
+            ["text", "TextNFT"],
+            ["image", "ImageNFT"],
+        ].map(([name, file]) => ({
+            contract: new ethers.Contract(
+                fixture.contracts[name].address,
+                abi(file),
+                provider
+            ),
+            fromBlock: fixture.contracts[name].firstBlock,
+        }));
+        provider.failLogs = () => {
+            if (provider.counts.getLogs === 20) {
+                history = scanContracts(targets, HEAD);
+            }
+            if (provider.counts.getLogs === 60) {
+                if (thiefStored) data.set(STORED, stored);
+                turns.rob();
+            }
+            return null;
+        };
+        const { state } = await loadIndex(provider);
+        assert.equal(turns.granted, 2);
+        assert.equal(Object.keys(state.events).length, 15);
+        assert.equal((await history).flat().length, ALL_LOGS.length);
+        // Every range once, then the last blocks for history and for the index.
+        assert.equal(provider.counts.getLogs, RANGES + 2);
+        for (const { contract, fromBlock } of targets) {
+            await queryFilterChunked(contract, {}, fromBlock, HEAD);
+        }
+        assert.equal(provider.counts.getLogs, RANGES + 2);
     });
 }
 

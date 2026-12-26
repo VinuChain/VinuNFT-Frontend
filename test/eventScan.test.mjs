@@ -541,6 +541,45 @@ test("scanContracts: a scan stopped by its caller goes on for the reads that wai
     assert.ok(c.asked.length <= 2 * (1 + SCAN_CONCURRENCY));
 });
 
+test("a read that starts after a scan was stopped does not wait for it", async () => {
+    const later = {
+        "a plain read": (c) => queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT),
+        "a scan": (c, targets) => scanContracts(targets, HEAD_AT_AUDIT),
+        "a scan of more": (c, targets) =>
+            scanContracts(targets, HEAD_AT_AUDIT + 1),
+    };
+    for (const [what, read] of Object.entries(later)) {
+        _resetLogCache();
+        const c = fakeContract(HEAD_AT_AUDIT + 1, [log(10, SIG_A)]);
+        const targets = [{ contract: c, fromBlock: 0 }];
+        const { getLogs } = c.provider;
+        // The second call hangs until the end.
+        let release;
+        const released = new Promise((resolve) => (release = resolve));
+        c.provider.getLogs = async (params) => {
+            const hangs = c.asked.length === 1;
+            const answer = await getLogs(params);
+            if (hangs) await released;
+            return answer;
+        };
+        const stopped = assert.rejects(
+            scanContracts(targets, HEAD_AT_AUDIT, () => {
+                throw new Error("taken over");
+            }),
+            { message: "taken over" }
+        );
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.ok(c.asked.length <= SCAN_CONCURRENCY, what);
+        assert.equal((await read(c, targets)).flat().length, 1, what);
+        release();
+        await stopped;
+        // What was stopped does not take the place of what came after it.
+        const asked = c.asked.length;
+        await queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
+        assert.equal(c.asked.length, asked, what);
+    }
+});
+
 test("scanContracts: reports each answered range, and stops when the report throws", async () => {
     _resetLogCache();
     const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
