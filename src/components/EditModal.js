@@ -28,8 +28,8 @@ export default function EditModal({
         balance
     );
 
-    // editListing checks the old quantity using a signed int256.
-    const amountTooLarge = oldAmount >= 2n ** 255n;
+    // editListing compares both the old quantity and the balance as int256.
+    const amountTooLarge = oldAmount >= 2n ** 255n || balance >= 2n ** 255n;
     const [amountSelected, setAmountSelected] = useState(false);
     const editAmount = amountSelected && !amountTooLarge;
     const [editPrice, setEditPrice] = useState(false);
@@ -124,8 +124,9 @@ export default function EditModal({
                     </label>
                     {amountTooLarge && (
                         <p className="help">
-                            This listing exceeds the contract’s quantity limit
-                            for edits. You can still edit the price.
+                            The listed quantity or your balance exceeds the
+                            contract’s limit for quantity edits. You can still
+                            edit the price.
                         </p>
                     )}
 

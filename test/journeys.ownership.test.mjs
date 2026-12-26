@@ -386,19 +386,23 @@ test(
 );
 
 test(
-    "quantity edits require a signed expected amount and price edits use both sentinels",
+    "quantity edits require a signed listing and balance and price edits use both sentinels",
     { skip: !hasBuild },
     async (t) => {
-        for (const previous of [2n ** 255n - 1n, 2n ** 255n]) {
-            const priceOnly = previous === 2n ** 255n;
-            await t.test(priceOnly ? "2^255" : "2^255 - 1", async () => {
+        const boundary = 2n ** 255n;
+        for (const [label, previous, balance, priceOnly] of [
+            ["both at 2^255 - 1", boundary - 1n, boundary - 1n, false],
+            ["listing at 2^255", boundary, boundary, true],
+            ["one listed with a balance of 2^255", 1n, boundary, true],
+        ]) {
+            await t.test(label, async () => {
                 const amount = String(previous);
                 const answers = nftPageAnswers({
-                    totalSupply: amount,
+                    totalSupply: String(balance),
                     listings: [
                         { seller: TEST_ACCOUNT, paymentToken: "wvc", price: "1", amount },
                     ],
-                    balances: { [TEST_ACCOUNT]: amount },
+                    balances: { [TEST_ACCOUNT]: String(balance) },
                     approvals: { [TEST_ACCOUNT]: true },
                 });
                 const { page, context } = await openNft(answers, {
@@ -410,7 +414,10 @@ test(
                     const quantity = modal.getByLabel("Edit Amount");
                     assert.equal(await quantity.isDisabled(), priceOnly);
                     if (priceOnly) {
-                        assert.match(await modal.innerText(), /exceeds the.*quantity limit/i);
+                        assert.match(
+                            await modal.innerText(),
+                            /listed quantity or your balance exceeds the contract’s limit for quantity edits\. You can still edit the price\./
+                        );
                         await modal.getByLabel("Edit Price").check();
                         await modal.locator('[name="price"]').fill("2");
                     } else {
