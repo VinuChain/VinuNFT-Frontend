@@ -143,21 +143,27 @@ test("per-token first and last block are indexed", () => {
 // identity, idempotency and reorg rewind
 // ---------------------------------------------------------------------------
 
-const batchMint = {
+const textInterface = new ethers.utils.Interface(ABI.text.abi);
+const batchLog = (ids, amounts) => ({
     event: "TransferBatch",
     address: TEXT,
     blockNumber: 10,
     transactionIndex: 0,
     logIndex: 2,
     transactionHash: "0xbatch",
-    args: {
-        operator: ALICE,
-        from: ZERO,
-        to: BOB,
-        ids: [ethers.BigNumber.from(1), ethers.BigNumber.from(2)],
-        values: [ethers.BigNumber.from(3), ethers.BigNumber.from(4)],
-    },
-};
+    // Encoded and decoded by ethers, because an object with the same field names
+    // would not have the shape of a real log.
+    args: textInterface.parseLog(
+        textInterface.encodeEventLog("TransferBatch", [
+            ALICE,
+            ZERO,
+            BOB,
+            ids,
+            amounts,
+        ])
+    ).args,
+});
+const batchMint = batchLog([1, 2], [3, 4]);
 
 test("eventId distinguishes the entries expanded from one TransferBatch", () => {
     const ids = normaliseEvent(batchMint).map(eventId);
@@ -168,6 +174,13 @@ test("eventId distinguishes the entries expanded from one TransferBatch", () => 
 test("a batch mint folds into balances for every id it carries", () => {
     const state = ingest(emptyState(), [batchMint]);
     assert.equal(state.balances["text:1"][BOB], 3);
+    assert.equal(state.balances["text:2"][BOB], 4);
+});
+
+test("a batch that carries one token twice counts both amounts", () => {
+    const state = ingest(emptyState(), [batchLog([1, 2, 1], [3, 4, 5])]);
+    assert.equal(Object.keys(state.events).length, 3);
+    assert.equal(state.balances["text:1"][BOB], 8);
     assert.equal(state.balances["text:2"][BOB], 4);
 });
 
