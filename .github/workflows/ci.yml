@@ -10,53 +10,37 @@ on:
 permissions:
   contents: read
 
-# The checks are the same as when this was one serial job; they are only
-# spread over jobs that run side by side:
+# One job on purpose. Splitting these checks over seven jobs in three waves ran
+# a little faster on free runners, but every job waits for a runner of its own,
+# and with the organization's runners busy that waiting cost more than the
+# split saved (measured in #109).
 #
-#   checks ─────────────────────────────┐
-#   build ──> rendered (4 shards) ──────┴──> frontend
-#
-# `frontend` keeps the old job's check name and passes only if every job did.
-#
-# A new push to a PR cancels that PR's older jobs. `concurrency` is set per job
-# (and per shard, so shards never cancel each other), not on the workflow: the
-# old run's `frontend` still runs after a cancel, and a workflow-level group
-# would hold the whole new run until that job got a runner. `frontend` itself
-# has no group. Pushes to main or master each get their own groups (run_id), so
-# their jobs are never cancelled or dropped from the queue.
-jobs:
-  checks:
-    name: Lint, unit tests, audit and deployed truth
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: ci-checks-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-      - run: yarn lint
-      # Runs without a build, exactly as it did before the build step in the
-      # old serial job, so the CSP and rendered tests skip themselves here and
-      # run for real in the build and rendered jobs.
-      - run: yarn test
-      - run: yarn audit:triage
-      - name: Verify deployed contract truth (addresses, first blocks, ABI/deployment agreement)
-        run: yarn verify:deployed
+# A new push to a PR cancels that PR's older run. Each push to main or master
+# gets its own group (run_id), so those runs are never cancelled or dropped
+# from the queue.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-  build:
-    name: Build and verify the CSP
+jobs:
+  frontend:
+    name: frontend
     runs-on: ubuntu-latest
-    # Above the build step's own 10 minute ceiling, so that one reports first.
-    timeout-minutes: 15
-    concurrency:
-      group: ci-build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    # Above the build's and the rendered step's own 10 minute limits together,
+    # so those report first.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
           save-cache: "true"
+      - run: yarn lint
+      # Before the build, so the CSP and rendered tests skip themselves here and
+      # run for real below.
+      - run: yarn test
+      - run: yarn audit:triage
+      - name: Verify deployed contract truth (addresses, first blocks, ABI/deployment agreement)
+        run: yarn verify:deployed
       # Timed, and capped well above the ~90s a clean build takes here: this
       # catches a build that has structurally blown up, not a slow runner.
       - name: Build (fails past a 10 minute ceiling)
@@ -66,47 +50,12 @@ jobs:
       # skip themselves.
       - name: Verify the injected Content-Security-Policy
         run: yarn verify:csp
-      # The rendered shards test this exact build, CSP included, rather than
-      # rebuilding it.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: public
-          path: public
-          include-hidden-files: true
-          if-no-files-found: error
-          # A full re-run uploads again under the same name.
-          overwrite: true
-          # As long as GitHub allows re-runs: "Re-run failed jobs" does not
-          # rebuild, so the shards need this artifact to still exist.
-          retention-days: 30
-
-  rendered:
-    name: Rendered pages, mobile layout and accessibility (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: ci-rendered-${{ matrix.shard }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # The shard count is strategy.job-total, so changing this list is the
-        # only edit needed; scripts/rendered-shards.mjs splits the files.
-        shard: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-      - uses: actions/download-artifact@v8
-        with:
-          name: public
-          path: public
       # The rendered tests skip themselves when there is no build, so a missing
-      # artifact must fail here instead of passing as all-skipped.
+      # one must fail here instead of passing as all-skipped.
       - name: Require the production build
         run: |
           if [ ! -f public/index.html ]; then
-            echo "::error::public/index.html is missing: the build artifact did not arrive"
+            echo "::error::public/index.html is missing after the build"
             exit 1
           fi
       - name: Read the Playwright version
@@ -121,26 +70,28 @@ jobs:
       # when the cache already holds this Playwright version's Chromium.
       - name: Install Chromium for rendered checks
         run: npx playwright install --with-deps chromium
-      - if: matrix.shard == 1 && steps.browsers.outputs.cache-hit != 'true'
+      - if: steps.browsers.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.browsers.outputs.cache-primary-key }}
+      # Four shards side by side, one per CPU of the runner. Every shard runs to
+      # its end even if another fails, and any failure fails the step.
       - name: Verify rendered pages, mobile layout and accessibility basics
-        run: node scripts/rendered-shards.mjs ${{ strategy.job-index }} ${{ strategy.job-total }}
-
-  frontend:
-    name: frontend
-    if: always()
-    needs: [checks, build, rendered]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Every CI job passed
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+        id: rendered
+        timeout-minutes: 10
         run: |
-          echo "checks, build, rendered: $RESULTS"
-          for r in $RESULTS; do
-            [ "$r" = success ] || { echo "::error::a CI job did not succeed ($r)"; exit 1; }
+          pids=()
+          for i in 0 1 2 3; do
+            node scripts/rendered-shards.mjs "$i" 4 > "$RUNNER_TEMP/rendered-$i.log" 2>&1 &
+            pids+=($!)
           done
+          bad=0
+          for i in 0 1 2 3; do
+            wait "${pids[$i]}" || { echo "::error::rendered shard $((i + 1))/4 failed"; bad=1; }
+          done
+          exit "$bad"
+      # Its own step, so the output is there after a timeout too.
+      - name: Output of the rendered checks, shard by shard
+        if: always() && steps.rendered.outcome != 'skipped'
+        run: cat "$RUNNER_TEMP"/rendered-?.log
