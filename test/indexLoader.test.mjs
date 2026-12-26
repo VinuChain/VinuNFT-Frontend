@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import { ethers } from "ethers";
 import { fakeIndexedDb } from "./helpers/fakeIndexedDb.mjs";
@@ -1107,11 +1108,23 @@ test("an open tab treats a head behind its own index the same way", async (t) =>
     assert.equal(provider.counts.getLogs, 2 * RANGES);
 });
 
-/** Another tab: the loader again, with a memory of its own. */
+/**
+ * Another tab: the loader and the log cache again, each with a memory of its
+ * own. The sources load as CommonJS, where a query string alone gives the same
+ * module back.
+ */
+const { cache } = createRequire(import.meta.url);
 let tabs = 0;
 const openTab = async () => {
+    for (const file of Object.keys(cache)) {
+        if (/[\\/]common[\\/](indexLoader|indexCache|eventScan)\.js/.test(file)) {
+            delete cache[file];
+        }
+    }
     tabs += 1;
-    return (await import(`../src/common/indexLoader.js?tab=${tabs}`)).loadIndex;
+    const tab = await import(`../src/common/indexLoader.js?tab=${tabs}`);
+    assert.notEqual(tab.loadIndex, loadIndex);
+    return tab.loadIndex;
 };
 
 test("a tab that is a block behind does not bring back what another tab corrected", async (t) => {
