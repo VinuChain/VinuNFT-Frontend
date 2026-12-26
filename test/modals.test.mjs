@@ -9,6 +9,7 @@ import {
     routeOffline,
     installMockWallet,
     connectWallet,
+    openModal,
     chainReceipt,
     answerCall,
     nftPageAnswers,
@@ -157,6 +158,41 @@ const focusIsInDialog = (page) =>
         );
     });
 
+/**
+ * Take buttons, links and checkboxes out of the dialog's tab order. Safari
+ * skips them by default.
+ */
+const skipControls = (page) =>
+    activeCard(page).evaluate((card) => {
+        for (const node of card.querySelectorAll(
+            'a, button, [type="checkbox"]'
+        ))
+            node.tabIndex = -1;
+    });
+
+/** The focused element, if it is on the page behind the dialog. */
+const focusBehind = (page) =>
+    page.evaluate(() => {
+        const node = document.activeElement;
+        return node === document.body || node.closest(".modal.is-active")
+            ? null
+            : node.outerHTML.slice(0, 120);
+    });
+
+/** Where focus is among the open dialog's enabled controls, or "card". */
+const focusedControl = (page) =>
+    activeCard(page).evaluate((card) => {
+        if (document.activeElement === card) return "card";
+        const controls = [
+            ...card.querySelectorAll(
+                "a[href], button:enabled, input:enabled, select:enabled, textarea:enabled"
+            ),
+        ];
+        const at = controls.indexOf(document.activeElement);
+        if (at === 0) return "first";
+        return at === controls.length - 1 ? "last" : at;
+    });
+
 for (const modal of MODALS) {
     test(
         `${modal.label}: the dialog is announced and takes focus`,
@@ -246,6 +282,45 @@ for (const modal of MODALS) {
                         await focusIsInDialog(page),
                         "focus escaped the dialog backwards"
                     );
+                }
+
+                // Clicking plain text focuses the card itself, which is not one
+                // of its own controls.
+                const title = activeCard(page).locator(".modal-card-title");
+                const loseFocus = () =>
+                    page.evaluate(() => document.activeElement.blur());
+                for (const [key, control] of [
+                    ["Shift+Tab", "last"],
+                    ["Tab", "first"],
+                ]) {
+                    await title.click();
+                    assert.equal(await focusedControl(page), "card");
+                    await page.keyboard.press(key);
+                    assert.equal(
+                        await focusedControl(page),
+                        control,
+                        `${key} from the card must go to the ${control} control`
+                    );
+
+                    await loseFocus();
+                    await page.keyboard.press(key);
+                    assert.equal(
+                        await focusedControl(page),
+                        control,
+                        `${key} with nothing focused must go into the dialog`
+                    );
+                }
+
+                await skipControls(page);
+                for (const key of ["Tab", "Shift+Tab"]) {
+                    for (let i = 0; i < 6; i++) {
+                        await page.keyboard.press(key);
+                        assert.equal(
+                            await focusBehind(page),
+                            null,
+                            `${key} reached the page behind the dialog`
+                        );
+                    }
                 }
 
                 await page.keyboard.press("Escape");
@@ -354,3 +429,84 @@ for (const modal of MODALS) {
         }
     );
 }
+
+test(
+    "nothing behind a dialog can take focus until it closes",
+    { skip: !hasBuild },
+    async () => {
+        // The page shows HTML in a frame, which can take focus of its own.
+        const metadata = {
+            name: "Framed",
+            description: "d",
+            text_uri: "data:text/html,<p>In a frame</p>",
+        };
+        const { page, context } = await openRoute({
+            route: "/nft/?type=text&id=1",
+            answers: () =>
+                nftPageAnswers({
+                    balances: { [TEST_ACCOUNT]: 5 },
+                    uri:
+                        "data:application/json;base64," +
+                        Buffer.from(JSON.stringify(metadata)).toString(
+                            "base64"
+                        ),
+                }),
+        });
+        try {
+            await page.locator("iframe").waitFor();
+            // Try to focus everything outside the dialog and the toasts, and
+            // say what accepts it.
+            const focusable = () =>
+                page.evaluate(() =>
+                    [
+                        ...document.querySelectorAll(
+                            'a[href], button, input, iframe, [tabindex="0"]'
+                        ),
+                    ]
+                        .filter((node) => !node.closest(".modal, .Toastify"))
+                        .filter((node) => {
+                            node.focus();
+                            return document.activeElement === node;
+                        })
+                        .map((node) => node.tagName)
+                );
+            assert.ok((await focusable()).includes("IFRAME"));
+
+            await openModal(page, /^Gift$/);
+            assert.deepEqual(await focusable(), []);
+
+            // The page can still add to itself while the dialog is open.
+            await page.evaluate(() => {
+                const late = document.createElement("input");
+                document.querySelector(".modal").after(late);
+            });
+            assert.deepEqual(await focusable(), []);
+
+            assert.equal(
+                await page.locator(".Toastify").evaluate((node) => node.inert),
+                false,
+                "toasts must stay usable"
+            );
+
+            await page.keyboard.press("Escape");
+            await page
+                .locator(".modal.is-active")
+                .waitFor({ state: "detached" });
+            assert.equal(await page.locator("[inert]").count(), 0);
+
+            // React can remove a dialog before the hook cleans up, for example
+            // when the listing it belongs to disappears.
+            await openModal(page, /^Gift$/);
+            const errors = await page.evaluate(async () => {
+                const seen = [];
+                addEventListener("error", ({ message }) => seen.push(message));
+                document.querySelector(".modal").remove();
+                await new Promise((resolve) => setTimeout(resolve));
+                return seen;
+            });
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    }
+);
