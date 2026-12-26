@@ -3105,17 +3105,19 @@ test(
         });
         try {
             const last = page.locator(".vinunft-footer a").last();
+            // A browser can remember the active link while its own bar
+            // has focus. Check that the page has focus as well.
+            const onLastLink = () =>
+                last.evaluate(
+                    (node) =>
+                        document.hasFocus() && node === document.activeElement
+                );
             await last.focus();
-            assert.ok(
-                await last.evaluate((node) => node === document.activeElement)
-            );
             const before = await scrolledTo(page);
+            assert.ok(await onLastLink(), "the last link never got focus");
             await page.keyboard.press("Tab");
             const after = await scrolledTo(page);
-            assert.ok(
-                await last.evaluate((node) => node !== document.activeElement),
-                "focus stayed on the last link"
-            );
+            assert.ok(!(await onLastLink()), "focus stayed on the last link");
             assert.equal(after, before, "scroll after leaving the last link");
         } finally {
             await context.close();
