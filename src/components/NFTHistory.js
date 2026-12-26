@@ -174,7 +174,7 @@ export default function NFTHistory({ history, hideId }) {
                             )}
                         </p>
                         <p>
-                            {event.amount ? (
+                            {event.amount != null ? (
                                 <tt className="is-size-7 nft-quantity">
                                     AMOUNT: {event.amount.toString()}
                                 </tt>

@@ -37,17 +37,17 @@ const ZERO = ethers.constants.AddressZero;
  */
 const OUTSIDE_WINDOW_ID = 3;
 const LAST_TOKEN_ID = 40;
-const LISTED_AMOUNT = 2;
+const LISTED_AMOUNT = 1234;
 const LISTED_PRICE = ethers.utils.parseUnits("7", 18);
 
-// A mint of five units to the seller, then a listing of two of them. The mint
+// A mint to the seller, then a listing of some of those units. The mint
 // is what gives the fold a seller balance without a single balanceOf call.
 const LOGS = [
     rawLog(
         "text",
         TEXT,
         "TransferSingle",
-        [TEST_ACCOUNT, ZERO, TEST_ACCOUNT, OUTSIDE_WINDOW_ID, 5],
+        [TEST_ACCOUNT, ZERO, TEST_ACCOUNT, OUTSIDE_WINDOW_ID, 5000],
         3000000
     ),
     rawLog("marketplace", MARKETPLACE, "TokenListed", [
@@ -79,7 +79,7 @@ useBrowser();
 const fullAmount = ethers.constants.MaxUint256.toString();
 
 test(
-    "the vault shows both a full-width balance and an ordinary one",
+    "the vault renders cards for full-width and ordinary balances at 375 px",
     { skip: !hasBuild },
     async () => {
         const answers = chainAnswers([
@@ -182,7 +182,10 @@ test(
         const owner = await browser.newContext();
         try {
             const page = await owner.newPage();
-            const answers = nftPageAnswers({ balances: { [TEST_ACCOUNT]: 5 } });
+            const answers = nftPageAnswers({
+                totalSupply: 5678,
+                balances: { [TEST_ACCOUNT]: 5678 },
+            });
             await installMockWallet(page, { chain: { answers, blockNumber: BLOCK } });
             await routeOffline(page, origin, {
                 rpc: {
@@ -193,10 +196,10 @@ test(
             await page.goto(`${origin}/nft/?type=text&id=1`);
             await connectWallet(page);
             await openModal(page, /^Burn$/);
-            const balance = page.getByText("Balance: 5", { exact: true });
+            const balance = page.getByText("Balance: 5678", { exact: true });
             for (const width of [375, 1280]) {
                 await page.setViewportSize({ width, height: 812 });
-                await assertLines(balance, "5", false);
+                await assertLines(balance, "5678", false);
                 await assertPageFits(page);
             }
         } finally {

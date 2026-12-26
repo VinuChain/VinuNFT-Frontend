@@ -1,7 +1,7 @@
 import React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
-import { exactNumber, subtractAmounts } from "../../common/amounts";
+import { addAmounts, exactNumber, subtractAmounts } from "../../common/amounts";
 import {
     defaultReadProvider,
     useReadProvider,
@@ -497,41 +497,27 @@ function NFTDetail({ location }) {
         return newGroups;
     };
 
-    const addressBalance = (address) => {
-        return listingSellerBalances[address];
-    };
-
     const userBalance = () => {
-        return addressBalance(walletAddress);
+        return listingSellerBalances[walletAddress] ?? null;
     };
 
-    const addressAvailableAmount = (address) => {
-        if (!id || !walletAddress || activeListings() === null) return null;
-
-        let _availableAmount = addressBalance(address);
-
-        if (_availableAmount === null || _availableAmount === undefined) {
-            return null;
-        }
-
-        for (const listing of activeListings()) {
-            if (listing.seller == address) {
-                _availableAmount = subtractAmounts(
-                    _availableAmount,
-                    listing.amount
-                );
+    // Keep any shortfall until Edit has released the selected listing.
+    const listingRemainder = (() => {
+        const active = activeListings();
+        let remaining = userBalance();
+        if (!id || !walletAddress || !active || remaining == null) return null;
+        for (const listing of active) {
+            if (listing.seller === walletAddress) {
+                remaining = subtractAmounts(remaining, listing.amount);
             }
         }
+        return remaining;
+    })();
 
-        if (_availableAmount < 0) {
-            _availableAmount = 0;
-        }
-
-        return _availableAmount;
-    };
-
-    const userAvailableAmount = () => {
-        return addressAvailableAmount(walletAddress);
+    const userAvailableAmount = (released = 0) => {
+        if (listingRemainder == null) return null;
+        const available = addAmounts(listingRemainder, released);
+        return available < 0 ? 0 : available;
     };
 
     const queryListings = async (isStale) => {
@@ -1016,7 +1002,7 @@ function NFTDetail({ location }) {
                                 walletAddress={walletAddress}
                                 onUpdate={onUpdate}
                                 userBalance={userBalance()}
-                                userAvailableAmount={userAvailableAmount()}
+                                userAvailableAmount={userAvailableAmount}
                                 listingGroups={listingGroups()}
                             />
 

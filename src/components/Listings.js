@@ -40,7 +40,7 @@ export default function Listings({
                     nftType={nftType}
                     id={id}
                     userBalance={userBalance}
-                    userAvailableAmount={userAvailableAmount}
+                    userAvailableAmount={userAvailableAmount()}
                     onUpdate={onUpdate}
                     walletAddress={walletAddress}
                 />
@@ -81,9 +81,9 @@ export default function Listings({
                                                         listing.paymentToken
                                                     ]
                                                 }
-                                                availableAmount={
-                                                    userAvailableAmount
-                                                }
+                                                availableAmount={userAvailableAmount(
+                                                    listing.amount
+                                                )}
                                             />
                                             <DelistButton
                                                 nftType={nftType}

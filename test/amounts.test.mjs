@@ -1,11 +1,40 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { ethers } from "ethers";
 import * as _mod from "../src/common/amounts.js";
 
-const { addAmounts, exactNumber, minAmount, subtractAmounts } =
-    _mod.default || _mod;
+const {
+    addAmounts,
+    exactNumber,
+    minAmount,
+    positiveQuantity,
+    subtractAmounts,
+} = _mod.default || _mod;
 
 const LIMIT = 2n ** 53n;
+
+test("preview quantities accept only positive safe integers", () => {
+    for (const input of [3, "3e0", "3.0"]) {
+        assert.equal(positiveQuantity(input), 3);
+    }
+    assert.equal(positiveQuantity("9007199254740991"), Number.MAX_SAFE_INTEGER);
+    for (const input of [
+        "",
+        "3e",
+        "1.5",
+        "0",
+        "-1",
+        "9007199254740993",
+        undefined,
+    ]) {
+        assert.equal(positiveQuantity(input), null);
+    }
+});
+
+test("vault balanceOf results retain every digit of a uint256", () => {
+    assert.equal(exactNumber(ethers.constants.MaxUint256), 2n ** 256n - 1n);
+    assert.equal(exactNumber(ethers.BigNumber.from(1)), 1);
+});
 
 test("exactNumber is a Number below 2^53 and a BigInt from there up", () => {
     assert.equal(exactNumber("5"), 5);

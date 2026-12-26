@@ -12,6 +12,12 @@ export function exactNumber(value) {
         : BigInt(value);
 }
 
+/** Form previews use only quantities that can be submitted as whole numbers. */
+export function positiveQuantity(value) {
+    const quantity = Number(value);
+    return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null;
+}
+
 function combine(a, b, sign) {
     try {
         return exactNumber(BigInt(a) + BigInt(sign) * BigInt(b));

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
-import { minAmount } from "../common/amounts";
+import { minAmount, positiveQuantity } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { ethers } from "ethers";
@@ -130,9 +130,10 @@ export default function BuyModal({
         resolver: joiResolver(schemas.buy),
     });
 
-    const watchAmount = Number(watch("amount", defaultValues.amount));
+    const watchAmount = positiveQuantity(watch("amount", defaultValues.amount));
 
     const validAmount = () =>
+        watchAmount != null &&
         watchAmount <= minAmount(maxAmount, sellerBalance);
 
     const closeModal = (data) => {
@@ -802,7 +803,7 @@ export default function BuyModal({
                     ) : (
                         <></>
                     )}
-                    {validAmount() ? (
+                    {watchAmount == null || validAmount() ? (
                         <></>
                     ) : (
                         <p className="notification is-danger" role="alert">

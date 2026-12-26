@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
-import { minAmount, subtractAmounts } from "../common/amounts";
+import {
+    minAmount,
+    positiveQuantity,
+    subtractAmounts,
+} from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { useTransactionHelper } from "../common/transaction_status";
@@ -63,7 +67,7 @@ export default function ListModal({
         resolver: joiResolver(schemas.list),
     });
 
-    const watchAmount = Number(watch("amount"));
+    const watchAmount = positiveQuantity(watch("amount"));
     const watchPrice = watch("price");
     const watchPaymentToken = watch("paymentToken");
     const selectedPaymentToken =
@@ -394,7 +398,8 @@ export default function ListModal({
                     <></>
                 )}
 
-                {watchAmount > minAmount(balance, availableAmount) ? (
+                {watchAmount >
+                minAmount(balance, availableAmount ?? balance) ? (
                     watchAmount <= balance ? (
                         <p className="notification is-warning">
                             <b>Warning</b>: {warningMessage()}
@@ -447,6 +452,7 @@ export default function ListModal({
                         className="button is-black"
                         disabled={
                             (!isValid && isDirty) ||
+                            watchAmount == null ||
                             watchAmount > balance ||
                             priceTooPrecise
                         }

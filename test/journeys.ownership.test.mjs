@@ -338,13 +338,20 @@ test(
                     allowance: ethers.constants.MaxUint256,
                 }),
                 ...chainAnswers([
-                    { to: "wvc", fn: "balanceOf", returns: [unitPrice.mul(10)] },
+                    {
+                        to: "wvc",
+                        fn: "balanceOf",
+                        returns: [unitPrice.mul(10)],
+                    },
                 ]),
             };
             const { page, context, errors } = await openNft(answers);
             try {
                 await openModal(page, new RegExp(`^${action}$`));
                 const modal = modalBody(page);
+                if (action === "Gift") {
+                    await modal.locator('[name="to"]').fill(RECIPIENT);
+                }
                 if (editing) {
                     await waitForTextMatch(modal, /Current listing: 1 for/);
                     await modal.getByLabel("Edit Amount").check();
@@ -357,25 +364,73 @@ test(
                 for (const spelling of ["3e0", "3.0"]) {
                     await t.test(`${action} ${spelling}`, async () => {
                         await amount.fill("1");
-                        await modal.locator(".is-warning").waitFor({ state: "hidden" });
+                        await modal
+                            .locator(".is-warning")
+                            .waitFor({ state: "hidden" });
                         await amount.fill(spelling);
                         assert.equal(await amount.inputValue(), spelling);
                         await waitForTextMatch(
                             modal,
-                            action === "Buy" ? /Total: 3\.0 WVC/ : /will use 1 token/,
+                            action === "Buy"
+                                ? /Total: 3\.0 WVC/
+                                : /will use 1 token/,
                             { timeout: 3000 }
                         );
                         if (action === "List") {
-                            await waitForTextMatch(modal, /Buyer pays: 3\.0 WVC/);
+                            await waitForTextMatch(
+                                modal,
+                                /Buyer pays: 3\.0 WVC/
+                            );
                         }
-                        assert.doesNotMatch(await modal.innerText(), /Cannot (buy|list)/);
+                        assert.doesNotMatch(
+                            await modal.innerText(),
+                            /Cannot (buy|list)/
+                        );
                     });
                 }
-                await amount.fill("");
-                await amount.pressSequentially("3e");
-                assert.equal(await amount.inputValue(), "");
-                await amount.fill("1.5");
-                assert.doesNotMatch(await modal.innerText(), /NaN|will use|(?:Total|Buyer pays): 3\.0 WVC/);
+                for (const input of [
+                    "",
+                    "3e",
+                    "1.5",
+                    "0",
+                    String(2n ** 61n + 1n),
+                ]) {
+                    await t.test(
+                        `${action} invalid quantity "${input}"`,
+                        async () => {
+                            await amount.fill("");
+                            if (input === "3e") {
+                                await amount.pressSequentially(input);
+                                assert.equal(await amount.inputValue(), "");
+                            } else if (input) {
+                                await amount.fill(input);
+                            }
+                            await waitUntil(
+                                () => footerButton(page).isDisabled(),
+                                {
+                                    label: "disabled submit for invalid quantity",
+                                    timeout: 2000,
+                                }
+                            );
+                            if (input === "1.5") {
+                                await waitForTextMatch(
+                                    modal,
+                                    /must be an integer/
+                                );
+                            }
+                            assert.doesNotMatch(
+                                await modal.innerText(),
+                                /NaN|will use|Cannot (gift|burn|buy|list)|(?:Total|Buyer pays):\s*\d|If it sells/
+                            );
+                        }
+                    );
+                }
+                assert.equal(
+                    (await walletCalls(page)).some(
+                        (c) => c.method === "eth_estimateGas"
+                    ),
+                    false
+                );
                 assert.deepEqual(await sends(page), []);
                 assert.deepEqual(errors, []);
             } finally {
@@ -386,6 +441,102 @@ test(
 );
 
 test(
+    "editing releases only the selected listing before clamping availability",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openNft(
+            nftPageAnswers({
+                listings: ["1", "2"].map((price) => ({
+                    seller: TEST_ACCOUNT,
+                    paymentToken: "wvc",
+                    price,
+                    amount: 4,
+                })),
+                balances: { [TEST_ACCOUNT]: 5 },
+                approvals: { [TEST_ACCOUNT]: true },
+            })
+        );
+        try {
+            await openModal(page, /^List$/);
+            const modal = modalBody(page);
+            await waitForTextMatch(
+                modal,
+                /Available \(not listed\) balance: 0/
+            );
+            await page.locator(".modal-background").dispatchEvent("click");
+            await openModal(page, /^Edit$/);
+            assert.match(
+                await modal.innerText(),
+                /Available \(not listed\) balance: 1/
+            );
+            await modal.getByLabel("Edit Amount").check();
+            await modal.locator('[name="amount"]').fill("2");
+            await waitForTextMatch(modal, /will use 1 token tied/);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+for (const inactive of ["amount", "price"]) {
+    test(
+        `unticking an invalid ${inactive} leaves the other edit usable`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openNft(ownerFixture(), {
+                estimateGasError: "Stop at calldata",
+            });
+            try {
+                await openModal(page, /^Edit$/);
+                const modal = modalBody(page);
+                const priceOnly = inactive === "amount";
+                await modal.getByLabel("Edit Amount").check();
+                await modal.getByLabel("Edit Price").check();
+                await modal
+                    .locator('[name="amount"]')
+                    .fill(priceOnly ? "6" : "2");
+                await modal
+                    .locator('[name="price"]')
+                    .fill(priceOnly ? "2" : "-1");
+                await modal
+                    .locator(
+                        priceOnly
+                            ? ".notification.is-danger"
+                            : ".help.is-danger"
+                    )
+                    .waitFor();
+                assert.equal(await footerButton(page).isDisabled(), true);
+                await modal
+                    .getByLabel(priceOnly ? "Edit Amount" : "Edit Price")
+                    .uncheck();
+                await footerButton(page).click({ timeout: 3000 });
+                await waitForWalletCalls(page, "eth_estimateGas", 1);
+                const estimate = (await walletCalls(page)).find(
+                    (call) => call.method === "eth_estimateGas"
+                );
+                assert.equal(
+                    estimate.params[0].data,
+                    marketIface.encodeFunctionData("editListing", [
+                        NFT,
+                        1,
+                        0,
+                        ethers.utils.parseUnits(
+                            priceOnly ? "2" : "1.5",
+                            config.tokens.usdt.decimals
+                        ),
+                        priceOnly ? -1 : 2,
+                        priceOnly ? -1 : 3,
+                    ])
+                );
+                assert.deepEqual(await sends(page), []);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
     "quantity edits require a signed listing and balance and price edits use both sentinels",
     { skip: !hasBuild },
     async (t) => {
@@ -393,18 +544,41 @@ test(
         for (const [label, previous, balance, priceOnly] of [
             ["both at 2^255 - 1", boundary - 1n, boundary - 1n, false],
             ["listing at 2^255", boundary, boundary, true],
+            ["listing at 2^255 with a smaller balance", boundary, 1n, true],
             ["one listed with a balance of 2^255", 1n, boundary, true],
+            ["unknown balance", 1n, null, true],
         ]) {
             await t.test(label, async () => {
                 const amount = String(previous);
                 const answers = nftPageAnswers({
-                    totalSupply: String(balance),
+                    totalSupply: String(
+                        previous > balance ? previous : balance
+                    ),
                     listings: [
-                        { seller: TEST_ACCOUNT, paymentToken: "wvc", price: "1", amount },
+                        {
+                            seller: TEST_ACCOUNT,
+                            paymentToken: "wvc",
+                            price: "1",
+                            amount,
+                        },
                     ],
-                    balances: { [TEST_ACCOUNT]: String(balance) },
+                    balances: { [TEST_ACCOUNT]: String(balance ?? 1n) },
                     approvals: { [TEST_ACCOUNT]: true },
                 });
+                if (balance === null) {
+                    // An empty RPC response leaves the balance unknown.
+                    const [key] = Object.keys(
+                        chainAnswers([
+                            {
+                                to: "text",
+                                fn: "balanceOf",
+                                args: [TEST_ACCOUNT, 1],
+                                returns: [1],
+                            },
+                        ])
+                    );
+                    answers[key] = "0x";
+                }
                 const { page, context } = await openNft(answers, {
                     estimateGasError: "Stop at calldata",
                 });
@@ -412,17 +586,28 @@ test(
                     await openModal(page, /^Edit$/);
                     const modal = modalBody(page);
                     const quantity = modal.getByLabel("Edit Amount");
+                    if (balance !== null) {
+                        await waitForTextMatch(
+                            modal,
+                            new RegExp(`Balance: ${balance}`)
+                        );
+                    }
                     assert.equal(await quantity.isDisabled(), priceOnly);
                     if (priceOnly) {
                         assert.match(
                             await modal.innerText(),
-                            /listed quantity or your balance exceeds the contract’s limit for quantity edits\. You can still edit the price\./
+                            balance === null
+                                ? /balance.*unavailable/i
+                                : /listed quantity or your balance exceeds the contract’s limit for quantity edits\. You can still edit the price\./
                         );
                         await modal.getByLabel("Edit Price").check();
                         await modal.locator('[name="price"]').fill("2");
                     } else {
                         await quantity.check();
-                        assert.equal(await footerButton(page).isDisabled(), true);
+                        assert.equal(
+                            await footerButton(page).isDisabled(),
+                            true
+                        );
                         await modal.locator('[name="amount"]').fill("1");
                     }
                     await footerButton(page).click();
@@ -432,8 +617,12 @@ test(
                         .map((c) => c.params[0].data);
                     assert.deepEqual(estimates, [
                         marketIface.encodeFunctionData("editListing", [
-                            NFT, 1, 0, priceOnly ? unitPrice.mul(2) : unitPrice,
-                            priceOnly ? -1 : 1, priceOnly ? -1 : amount,
+                            NFT,
+                            1,
+                            0,
+                            priceOnly ? unitPrice.mul(2) : unitPrice,
+                            priceOnly ? -1 : 1,
+                            priceOnly ? -1 : amount,
                         ]),
                     ]);
                     assert.deepEqual(await sends(page), []);
@@ -457,7 +646,6 @@ for (const action of ["Gift", "Burn", "List", "Edit", "Buy"]) {
                 [limit, "3"],
             ];
             if (action === "Edit") cases.push(["1", limit], ["1", LARGE]);
-            if (["List", "Edit"].includes(action)) cases.push(["1.5", "3"]);
             for (const [quantity, previous] of cases) {
                 await t.test(`${quantity} (previous ${previous})`, async () => {
                     const buying = action === "Buy";
@@ -514,54 +702,42 @@ for (const action of ["Gift", "Burn", "List", "Edit", "Buy"]) {
                             (await walletCalls(page))
                                 .filter((c) => c.method === "eth_estimateGas")
                                 .map((c) => c.params[0].data);
-                        if (quantity === "1.5") {
-                            await waitForTextMatch(
-                                page.locator(".Toastify__toast").first(),
-                                /failed/i
-                            );
-                            assert.deepEqual(await estimates(), []);
-                        } else {
-                            await waitForWalletCalls(
-                                page,
-                                "eth_estimateGas",
-                                1,
-                                { timeout: 8000 }
-                            );
-                            const n =
-                                quantity === limit ? limit : Number(quantity);
-                            const [iface, method, args] = {
-                                Gift: [
-                                    nftIface,
-                                    "safeTransferFrom",
-                                    [TEST_ACCOUNT, RECIPIENT, 1, n, "0x"],
+                        await waitForWalletCalls(page, "eth_estimateGas", 1, {
+                            timeout: 8000,
+                        });
+                        const n = quantity === limit ? limit : Number(quantity);
+                        const [iface, method, args] = {
+                            Gift: [
+                                nftIface,
+                                "safeTransferFrom",
+                                [TEST_ACCOUNT, RECIPIENT, 1, n, "0x"],
+                            ],
+                            Burn: [nftIface, "burn", [TEST_ACCOUNT, 1, n]],
+                            List: [
+                                marketIface,
+                                "listToken",
+                                [
+                                    NFT,
+                                    1,
+                                    config.tokens.wvc.address,
+                                    unitPrice,
+                                    n,
                                 ],
-                                Burn: [nftIface, "burn", [TEST_ACCOUNT, 1, n]],
-                                List: [
-                                    marketIface,
-                                    "listToken",
-                                    [
-                                        NFT,
-                                        1,
-                                        config.tokens.wvc.address,
-                                        unitPrice,
-                                        n,
-                                    ],
-                                ],
-                                Edit: [
-                                    marketIface,
-                                    "editListing",
-                                    [NFT, 1, 0, unitPrice, n, previous],
-                                ],
-                                Buy: [
-                                    marketIface,
-                                    "buyToken",
-                                    [NFT, 1, 0, n, unitPrice],
-                                ],
-                            }[action];
-                            assert.deepEqual(await estimates(), [
-                                iface.encodeFunctionData(method, args),
-                            ]);
-                        }
+                            ],
+                            Edit: [
+                                marketIface,
+                                "editListing",
+                                [NFT, 1, 0, unitPrice, n, previous],
+                            ],
+                            Buy: [
+                                marketIface,
+                                "buyToken",
+                                [NFT, 1, 0, n, unitPrice],
+                            ],
+                        }[action];
+                        assert.deepEqual(await estimates(), [
+                            iface.encodeFunctionData(method, args),
+                        ]);
                         assert.deepEqual(await sends(page), []);
                     } finally {
                         await context.close();
@@ -643,15 +819,28 @@ test(
 );
 
 test(
-    "the owners and history tabs show a mint of more than 2^53 exactly",
+    "the owners and history tabs show a large mint and history includes a zero transfer",
     { skip: !hasBuild },
     async () => {
         const mint = rawLog(
             "text",
             NFT,
             "TransferSingle",
-            [TEST_ACCOUNT, ethers.constants.AddressZero, TEST_ACCOUNT, 1, LARGE],
+            [
+                TEST_ACCOUNT,
+                ethers.constants.AddressZero,
+                TEST_ACCOUNT,
+                1,
+                LARGE,
+            ],
             Number(BLOCK) - 1
+        );
+        const transfer = rawLog(
+            "text",
+            NFT,
+            "TransferSingle",
+            [TEST_ACCOUNT, TEST_ACCOUNT, STRANGER, 1, 0],
+            Number(BLOCK)
         );
         const answers = nftPageAnswers({ totalSupply: LARGE });
         const context = await browser.newContext();
@@ -662,7 +851,7 @@ test(
             await routeOffline(page, origin, {
                 rpc: {
                     eth_blockNumber: BLOCK,
-                    eth_getLogs: (body) => answerLogs([mint], body),
+                    eth_getLogs: (body) => answerLogs([mint, transfer], body),
                     eth_call: (body) => answerCall(answers, body),
                 },
             });
@@ -673,6 +862,11 @@ test(
             await waitForTextMatch(body, new RegExp(`${LARGE}\\s*×`));
             await page.locator('[role="tab"]', { hasText: "History" }).click();
             await waitForTextMatch(body, new RegExp(`AMOUNT: ${LARGE}`));
+            const row = page
+                .locator(".mb-4")
+                .filter({ has: page.getByText("TRANSFER", { exact: true }) })
+                .last();
+            assert.match(await row.innerText(), /AMOUNT: 0\b/);
             assert.deepEqual(errors, []);
         } finally {
             await context.close();

@@ -1,7 +1,7 @@
 import React from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
-import { subtractAmounts } from "../common/amounts";
+import { positiveQuantity, subtractAmounts } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import ModalCard from "./ModalCard";
@@ -28,7 +28,7 @@ export default function TransferModal({
         mode: "onChange",
         resolver: joiResolver(schemas.transfer),
     });
-    const watchAmount = Number(watch("amount"));
+    const watchAmount = positiveQuantity(watch("amount"));
 
     const closeModal = (data) => {
         if (data) {
@@ -71,7 +71,9 @@ export default function TransferModal({
                     errors={errors}
                     register={register}
                 />
-                {watchAmount > availableAmount && watchAmount <= balance ? (
+                {availableAmount != null &&
+                watchAmount > availableAmount &&
+                watchAmount <= balance ? (
                     <p className="notification is-warning">
                         <b>Warning</b>: You only have{" "}
                         {availableAmount?.toString()} "free" (not tied to
@@ -103,7 +105,11 @@ export default function TransferModal({
             <footer className="modal-card-foot">
                 <button
                     className="button is-black"
-                    disabled={(!isValid && isDirty) || watchAmount > balance}
+                    disabled={
+                        (!isValid && isDirty) ||
+                        watchAmount == null ||
+                        watchAmount > balance
+                    }
                     onClick={handleSubmit(closeModal)}
                 >
                     Gift

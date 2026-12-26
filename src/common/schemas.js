@@ -110,7 +110,7 @@ const buy = Joi.object().keys({
 });
 
 const edit = Joi.object().keys({
-    amount: Joi.number().min(1).empty("").label("Amount"),
+    amount: Joi.number().integer().min(1).empty("").label("Amount"),
     price: Joi.string()
         .custom(etherValidator("Price"))
         .empty("")
@@ -118,7 +118,7 @@ const edit = Joi.object().keys({
 });
 
 const list = Joi.object().keys({
-    amount: Joi.number().min(1).empty("").required().label("Amount"),
+    amount: Joi.number().integer().min(1).empty("").required().label("Amount"),
     price: Joi.string()
         .custom(etherValidator("Price"))
         .empty("")
