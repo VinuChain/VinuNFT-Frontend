@@ -3044,7 +3044,9 @@ test(
         });
         try {
             const box = page.locator(".Toastify__toast-container");
-            const dismiss = box.getByRole("button", { name: "Dismiss notification" }).first();
+            const dismiss = box
+                .getByRole("button", { name: "Dismiss notification" })
+                .first();
             await dismiss.waitFor({ state: "attached" });
             const strip = await error.boundingBox();
             const toast = await box.boundingBox();

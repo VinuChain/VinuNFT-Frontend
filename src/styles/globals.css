@@ -1387,10 +1387,13 @@ div:has(> .message.is-danger)::after {
 @media (max-width: 559.98px) {
     body:has(.standard-error-body):not(:has(.modal.is-active, .vinunft-header__menu.is-active))
         .Toastify__toast-container {
-        bottom: calc(var(--page-error-height) + 1.5rem);
+        /* Give up the gaps above and below the toast before clipping its
+         * dismiss button. At 60px there is just room for 24px over the strip. */
+        --gap: clamp(0px, calc((var(--window-height) - var(--page-error-height) - 0.75rem - 24px) / 2), 0.75rem);
+        bottom: calc(var(--page-error-height) + 0.75rem + var(--gap));
         max-height: calc(
             var(--window-height) - var(--page-error-height) -
-                var(--sticky-header-height) - 2.25rem
+                var(--sticky-header-height) - 0.75rem - 2 * var(--gap)
         );
         overflow-x: hidden;
         overflow-y: auto;
