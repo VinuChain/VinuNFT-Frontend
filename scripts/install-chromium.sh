@@ -9,6 +9,10 @@
 #   reads the Ubuntu archive as it was on the runner image's own date.
 # - With saved packages, exactly those are installed, and none is downloaded.
 #
+# Runners with one image version can still start with different packages, and
+# only what the first one lacked is saved. So a saved install is checked, and
+# anything still missing means installing afresh.
+#
 # CI caches $saved per runner image and Playwright version.
 set -euo pipefail
 shopt -s nullglob
@@ -32,6 +36,11 @@ install_saved() {
     mapfile -t debs < <(awk -v dir="$saved" '/\.deb$/ { print dir "/" $2 }' "$saved/$list")
     echo "Installing ${#debs[@]} saved packages"
     ((${#debs[@]} == 0)) || sudo dpkg --install "${debs[@]}"
+}
+
+# Asks apt what it would still install or update. Needs no network.
+nothing_is_missing() {
+    npx playwright install-deps --dry-run chromium
 }
 
 install_fresh() {
@@ -81,6 +90,7 @@ EOF
 
 if saved_is_complete; then
     install_saved
+    nothing_is_missing || install_fresh
 else
     install_fresh
 fi
