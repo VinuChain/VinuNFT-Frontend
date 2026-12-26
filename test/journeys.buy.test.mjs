@@ -94,7 +94,12 @@ async function openNft(
     });
     const chainRpc = walletChainRpc(page);
     await routeOffline(page, origin, {
-        rpc: { ...chainRpc, ...rpc(chainRpc) },
+        rpc: {
+            ...chainRpc,
+            eth_gasPrice: () =>
+                page.evaluate(() => window.__chainState.gasPrice),
+            ...rpc(chainRpc),
+        },
     });
     await page.goto(`${origin}/nft/?type=text&id=1`, {
         waitUntil: "domcontentloaded",
@@ -218,16 +223,12 @@ const doubleClickFooter = (button) =>
         element.click();
     });
 
-const clickableFooter = async (page, label) => {
+/** Click the footer once it offers `label`, so no other step can be signed. */
+async function clickFooter(page, label) {
     await footerReads(page, label);
     await waitUntil(() => footerButton(page).isEnabled(), {
         label: `${label} to be enabled`,
     });
-};
-
-/** Click the footer once it offers `label`, so no other step can be signed. */
-async function clickFooter(page, label) {
-    await clickableFooter(page, label);
     await footerButton(page).click();
 }
 
@@ -585,6 +586,7 @@ test(
 // the first fee here is 200,000 times the gas price and the second is twice it.
 const LIVE_LIKE_GAS_PRICE = 36830230149;
 const ALL_STEPS_GAS = 600000;
+const escapeDots = (text) => text.replaceAll(".", "\\.");
 const shownFees = [
     // 0.0073660460298 and 0.0147320920596
     { gasPrice: LIVE_LIKE_GAS_PRICE, wrap: "0.0074", later: "0.015" },
@@ -617,7 +619,7 @@ test(
                 const text = `about ${wrap} VC. The steps after it cost up to about ${later} VC more.`;
                 await waitForTextMatch(
                     modalBody(page),
-                    new RegExp(`Network fee: ${text.replaceAll(".", "\\.")}`)
+                    new RegExp(`Network fee: ${escapeDots(text)}`)
                 );
                 await closeDialog(page);
             }
@@ -637,28 +639,35 @@ test(
         );
         const { page, context } = await openNft(
             { ...buyFixture(), ...paymentBalance("0") },
-            { gasPrice, nativeBalance: ethers.utils.hexValue(needed) }
+            { gasPrice, nativeBalance: ethers.utils.hexValue(needed.sub(1)) }
         );
         try {
+            // One base unit short. The exact fee is 0.0220981380894.
             await openBuyModal(page);
-            await clickableFooter(page, wrapLabel);
-            await waitForTextMatch(
-                modalBody(page),
-                new RegExp(`${ethers.utils.formatEther(needed)} VC`)
-            );
-            await closeDialog(page);
-
-            await page.evaluate((left) => {
-                window.__chainState.nativeBalance = left;
-            }, ethers.utils.hexValue(needed.sub(1)));
-            await openBuyModal(page);
-            // The exact figure is 0.0220981380894.
             await waitForTextMatch(
                 modalBody(page),
                 /You also need about 0\.023 VC for the network fees/
             );
             assert.equal(await footerButton(page).isDisabled(), true);
-            assert.deepEqual(await sends(page), []);
+            await closeDialog(page);
+
+            // Exactly enough, though less than the fee as it is written.
+            await page.evaluate((left) => {
+                window.__chainState.nativeBalance = left;
+            }, ethers.utils.hexValue(needed));
+            await openBuyModal(page);
+            await waitForTextMatch(
+                modalBody(page),
+                new RegExp(
+                    `and ${escapeDots(ethers.utils.formatEther(needed))} VC`
+                )
+            );
+            await clickFooter(page, wrapLabel);
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            const [deposit, ...others] = await checkedSends(page);
+            assert.equal(deposit.data, DEPOSIT);
+            assert.equal(BigInt(deposit.value), PRICE_RAW.toBigInt());
+            assert.deepEqual(others, []);
         } finally {
             await context.close();
         }

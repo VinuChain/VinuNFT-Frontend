@@ -50,8 +50,8 @@ const formatVc = (amount) =>
     ethers.utils.formatUnits(amount, config.nativeCurrency.decimals);
 
 // A network fee to two significant digits, for reading only. It is rounded up,
-// so a buyer is never told a fee is lower than it is, and it keeps its whole
-// part whatever its size.
+// so it is never lower than the quote, and it keeps its whole part whatever its
+// size.
 const formatFee = (fee) => {
     const dropped = Math.min(
         Math.max(fee.toString().length - 2, 0),
