@@ -8,6 +8,9 @@ const isFixed = (node) => {
     return false;
 };
 
+// Entering a text NFT starts watching its frame on blur. That watch must
+// not cancel the first measurement queued by Tab in the same frame.
+let pending;
 let next;
 let until = 0;
 
@@ -41,8 +44,16 @@ export function keepInView(node, seen) {
     }
 }
 
+/** Wait for the menu or error to leave before measuring the focused control. */
+export function keepInViewNextFrame(node) {
+    cancelAnimationFrame(pending);
+    pending = requestAnimationFrame(() => keepInView(node));
+}
+
 /** A press must find the page still. */
 export function holdStill() {
+    cancelAnimationFrame(pending);
+    cancelAnimationFrame(next);
     until = 0;
 }
 

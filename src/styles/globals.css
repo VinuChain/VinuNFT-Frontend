@@ -1185,13 +1185,14 @@ input[type="radio"] {
  * when a chain read is refused, so it lies over the bottom of the window
  * instead of pushing the page down.
  *
- * It is a strip of up to four lines. Opened, a longer message takes at most 35%
- * of the window: in the shortest window with a sticky header, 540px, that leaves
+ * It is a strip of up to four lines. Opened, a longer message takes up to 35%
+ * of the window, with a 24px minimum for the buttons. In the shortest
+ * window with a sticky header, 540px, that leaves
  * room for the mint form's text box between the two. `svh` measures a phone's
  * window with the browser's own bars showing, which `vh` leaves out. */
 :root {
     --window-height: 100vh;
-    --page-error-open: calc(var(--window-height) * 0.35);
+    --page-error-open: max(24px, calc(var(--window-height) * 0.35));
     --page-error-height: min(6.5rem, var(--page-error-open));
     --sticky-header-height: 0rem;
 }
@@ -1237,6 +1238,9 @@ input[type="radio"] {
  * Markdown editor when it fills the screen (99999). `body` makes these outrank
  * Bulma's own rules in any order. White is 5.6:1 on this red. */
 body .message.is-danger {
+    /* In very short windows, give up padding before cutting into the
+     * buttons or the first line of text. */
+    --pad: min(0.75rem, calc((var(--page-error-open) - 24px) / 2));
     align-items: flex-end;
     background: #c8203f;
     bottom: 0.75rem;
@@ -1249,7 +1253,7 @@ body .message.is-danger {
     line-height: 1.25rem;
     margin: 0;
     max-width: 48rem;
-    padding: 0.75rem;
+    padding: var(--pad) 0.75rem;
     position: fixed;
     right: 0.75rem;
     z-index: 25;
@@ -1260,14 +1264,14 @@ body .message.is-danger .message-body {
     border: 0;
     color: inherit;
     flex: 1;
-    max-height: min(5rem, calc(var(--page-error-open) - 1.5rem));
+    max-height: min(5rem, calc(var(--page-error-open) - 2 * var(--pad)));
     min-width: 0;
     overflow: hidden;
     padding: 0;
 }
 
 body .message.is-danger.is-open .message-body {
-    max-height: calc(var(--page-error-open) - 1.5rem);
+    max-height: calc(var(--page-error-open) - 2 * var(--pad));
     overflow-y: auto;
 }
 
@@ -1402,13 +1406,16 @@ div:has(> .message.is-danger)::after {
         position: static;
     }
 
+    .page-error__buttons {
+        display: none;
+    }
+
     body .message.is-danger .message-body,
     body .message.is-danger.is-open .message-body {
         max-height: none;
         overflow: visible;
     }
 
-    .page-error__buttons,
     div:has(> .vinunft-header-shell)::after {
         display: none;
     }

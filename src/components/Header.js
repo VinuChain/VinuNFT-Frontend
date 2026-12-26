@@ -2,7 +2,11 @@ import React, { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { RoutingLink, WalletButton } from ".";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
-import { holdStill, keepInView } from "../common/keepInView";
+import {
+    holdStill,
+    keepInView,
+    keepInViewNextFrame,
+} from "../common/keepInView";
 import config from "../config";
 import { switchToVinuChain } from "../common/network";
 
@@ -73,38 +77,48 @@ export default function Header() {
     useEffect(() => {
         let last = document.activeElement;
         // A press can move the focus too, while Tab is still down.
-        let isPressed = false;
+        const pressed = new Set();
+        let tabDuringPress = false;
         const afterTab = () => {
             const node = document.activeElement;
-            if (isPressed || node === last) return;
+            if (pressed.size || node === last) return;
             last = node;
             if (node !== document.body && !shell.current?.contains(node)) {
                 flushSync(() => setActive(false));
             }
-            requestAnimationFrame(() => isPressed || keepInView(node));
+            keepInViewNextFrame(node);
         };
-        const onKey = ({ type, key, target, repeat }) => {
+        const onKey = ({ type, key, target }) => {
             if (key !== "Tab") return;
             if (type === "keydown") {
                 last = target;
-                // In case the end of a press never came.
-                if (!repeat) isPressed = false;
+                tabDuringPress = pressed.size > 0;
             }
-            requestAnimationFrame(afterTab);
+            if (!pressed.size) requestAnimationFrame(afterTab);
         };
-        const onPress = () => {
-            isPressed = true;
+        const onPress = ({ pointerId }) => {
+            pressed.add(pointerId);
             holdStill();
         };
-        const onRelease = () => {
-            isPressed = false;
-            last = document.activeElement;
+        const onRelease = ({ pointerId }) => {
+            if (!pressed.delete(pointerId) || pressed.size) return;
+            // Only follow a Tab that started during the press. A keyup
+            // alone can belong to a Tab from before the pointer moved focus.
+            if (tabDuringPress) requestAnimationFrame(afterTab);
+            else last = document.activeElement;
+            tabDuringPress = false;
+        };
+        const onMove = (event) => {
+            // A release outside the window can go unheard.
+            if (pressed.size && event.buttons === 0) onRelease(event);
         };
         // A Tab that comes from the browser's own bar, or out of a text NFT's
         // frame, only ends in the page. So does one that switches back to this
         // browser tab: the focus is then where it was. The window can also lose
         // the focus to such a frame, so this lets afterTab see that move first.
-        const onBlur = () =>
+        const onBlur = () => {
+            pressed.clear();
+            tabDuringPress = false;
             requestAnimationFrame(() => {
                 const node = document.activeElement;
                 // After a press in such a frame only a later Tab in it counts.
@@ -112,15 +126,16 @@ export default function Header() {
                 if (node?.contentDocument) {
                     keepInView(node, node.contentDocument.activeElement);
                 }
-                isPressed = false;
                 last = node;
             });
+        };
         // Early, as the Markdown editor keeps the event to itself.
         document.addEventListener("keydown", onKey, true);
         document.addEventListener("keyup", onKey, true);
         document.addEventListener("pointerdown", onPress, true);
         document.addEventListener("pointerup", onRelease, true);
         document.addEventListener("pointercancel", onRelease, true);
+        document.addEventListener("pointermove", onMove, true);
         window.addEventListener("blur", onBlur);
         return () => {
             document.removeEventListener("keydown", onKey, true);
@@ -128,6 +143,7 @@ export default function Header() {
             document.removeEventListener("pointerdown", onPress, true);
             document.removeEventListener("pointerup", onRelease, true);
             document.removeEventListener("pointercancel", onRelease, true);
+            document.removeEventListener("pointermove", onMove, true);
             window.removeEventListener("blur", onBlur);
         };
     }, []);

@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
 import { standardErrorState } from "../common/error";
-import { keepInView } from "../common/keepInView";
+import { keepInViewNextFrame } from "../common/keepInView";
 
 function PageError({ message, onClose }) {
     const body = useRef(null);
@@ -44,11 +44,9 @@ function PageError({ message, onClose }) {
             if (document.activeElement !== cameFrom.current) {
                 document.querySelector(".vinunft-header__home")?.focus();
             }
+            keepInViewNextFrame(document.activeElement);
         }
         onClose();
-        if (byKeyboard) {
-            requestAnimationFrame(() => keepInView(document.activeElement));
-        }
     };
 
     return (
