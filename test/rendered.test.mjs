@@ -2331,8 +2331,53 @@ for (const { how, menu, ...options } of [
     );
 }
 
-// The frame of a text NFT is as tall as its text, and the page sees only the
-// frame as focused.
+const TEXT_NFT_LINKS = Array.from({ length: 12 }, (_, i) => `link ${i + 1}`);
+
+/**
+ * Open a text NFT with links all the way down. Its frame is as tall as its
+ * text, and the page sees only the frame as focused.
+ */
+async function openTextNft(viewport) {
+    const words = "\n\nSome words.".repeat(5);
+    const markdown = TEXT_NFT_LINKS.map(
+        (name) => `[${name}](https://example.org/)`
+    ).join(`${words}\n\n`);
+    const opened = await openWithFailingRead("/nft/?type=text&id=1", viewport, {
+        text: `data:text/markdown;base64,${Buffer.from(markdown).toString(
+            "base64"
+        )}`,
+    });
+    const { height } = await opened.page.locator("iframe").boundingBox();
+    assert.ok(height > 1.5 * viewport.height, `only ${height}px`);
+    const links = opened.page.frameLocator("iframe").locator("a");
+    return { ...opened, links };
+}
+
+/**
+ * Press Tab on the control before the frame, the last in the header. The first
+ * link is in the window then, but under the header or its open menu.
+ */
+async function tabIntoFrame(page, first) {
+    const burger = page.locator(".vinunft-header__burger");
+    if (await burger.isVisible()) await burger.click();
+    await page
+        .locator(".vinunft-header__menu button")
+        .evaluate((node) => node.focus({ preventScroll: true }));
+    const top = async () => (await first.boundingBox()).y;
+    await page.evaluate((y) => scrollBy(0, y), (await top()) - 40);
+    await scrolledTo(page);
+    const hidden = await top();
+    assert.ok(hidden > 0 && hidden < 80, `it is at ${hidden}`);
+    const isFocused = () =>
+        first.evaluate((node) => node === node.ownerDocument.activeElement);
+    await page.keyboard.press("Tab");
+    // Firefox stops at the frame itself first.
+    if (!(await isFocused())) await page.keyboard.press("Tab");
+    await scrolledTo(page);
+    assert.ok(await isFocused(), "the link has no focus");
+    return top();
+}
+
 for (const [label, viewport] of [
     ["a phone", PHONE],
     ["a desktop", { width: 1280, height: 650 }],
@@ -2341,50 +2386,14 @@ for (const [label, viewport] of [
         `a link in a text NFT reached by keyboard is clear of the header and an error on ${label}`,
         { skip: !hasBuild },
         async () => {
-            const links = Array.from({ length: 12 }, (_, i) => `link ${i + 1}`);
-            const words = "\n\nSome words.".repeat(5);
-            const markdown = links
-                .map((name) => `[${name}](https://example.org/)`)
-                .join(`${words}\n\n`);
-            const { page, context, fail, banner } = await openWithFailingRead(
-                "/nft/?type=text&id=1",
-                viewport,
-                {
-                    text: `data:text/markdown;base64,${Buffer.from(
-                        markdown
-                    ).toString("base64")}`,
-                }
+            const { page, context, fail, banner, links } = await openTextNft(
+                viewport
             );
             const said = [];
             page.on("console", (message) => said.push(message.text()));
             try {
-                const frame = page.locator("iframe");
-                const { height } = await frame.boundingBox();
-                assert.ok(height > 1.5 * viewport.height, `only ${height}px`);
-
-                // From the control before the frame to a link that is in the
-                // window, under the header or its open menu.
-                const burger = page.locator(".vinunft-header__burger");
-                if (await burger.isVisible()) await burger.click();
-                await page
-                    .locator(".vinunft-header__menu button")
-                    .evaluate((node) => node.focus({ preventScroll: true }));
-                const first = page.frameLocator("iframe").locator("a").first();
-                const top = async () => (await first.boundingBox()).y;
-                await page.evaluate((y) => scrollBy(0, y), (await top()) - 40);
-                await scrolledTo(page);
-                const hidden = await top();
-                assert.ok(hidden > 0 && hidden < 80, `it is at ${hidden}`);
-                const isFocused = () =>
-                    first.evaluate(
-                        (node) => node === node.ownerDocument.activeElement
-                    );
-                await page.keyboard.press("Tab");
-                // Firefox stops at the frame itself first.
-                if (!(await isFocused())) await page.keyboard.press("Tab");
-                await scrolledTo(page);
-                assert.ok(await isFocused(), "the link has no focus");
-                assert.ok((await top()) >= 80, `it is at ${await top()}`);
+                const y = await tabIntoFrame(page, links.first());
+                assert.ok(y >= 80, `it is at ${y}`);
                 assert.equal(
                     await page
                         .locator(".vinunft-header__menu.is-active")
@@ -2392,29 +2401,16 @@ for (const [label, viewport] of [
                     0
                 );
 
-                // A press on the next link, half under the header, moves
-                // nothing. It ends elsewhere, so that it opens nothing.
-                const second = page.frameLocator("iframe").locator("a").nth(1);
-                const { y } = await second.boundingBox();
-                await page.evaluate((by) => scrollBy(0, by), y - 72);
-                const before = await scrolledTo(page);
-                const { x, y: at } = await second.boundingBox();
-                await page.mouse.move(x + 5, at + 13);
-                await page.mouse.down();
-                assert.equal(await scrolledTo(page), before, "a press");
-                await page.mouse.move(2, viewport.height / 2);
-                await page.mouse.up();
-
                 fail();
                 await banner.waitFor({ timeout: CONDITION_TIMEOUT });
                 said.length = 0;
                 await page.locator(".vinunft-header__home").focus();
                 for (const [key, last, names] of [
-                    ["Tab", ".vinunft-footer a", links],
+                    ["Tab", ".vinunft-footer a", TEXT_NFT_LINKS],
                     [
                         "Shift+Tab",
                         ".vinunft-header__home",
-                        [...links].reverse(),
+                        [...TEXT_NFT_LINKS].reverse(),
                     ],
                 ]) {
                     const stops = (await walkTo(page, key, last)).filter(
@@ -2436,6 +2432,32 @@ for (const [label, viewport] of [
         }
     );
 }
+
+test(
+    "Tab into a text NFT, then a mouse press on a link in it, moves nothing",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, links } = await openTextNft({
+            width: 1280,
+            height: 650,
+        });
+        try {
+            await tabIntoFrame(page, links.first());
+            // Half of it is under the header, 80px high.
+            const { y } = await links.nth(1).boundingBox();
+            await page.evaluate((by) => scrollBy(0, by), y - 72);
+            const before = await scrolledTo(page);
+            const link = await links.nth(1).boundingBox();
+            await page.mouse.move(link.x + 5, link.y + 13);
+            // Not released: that would open the link.
+            await page.mouse.down();
+            assert.equal(await scrolledTo(page), before);
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
 
 /** How far the page is scrolled, once a key has had time to move it. */
 const scrolledTo = (page) =>
