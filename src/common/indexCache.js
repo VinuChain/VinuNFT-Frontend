@@ -239,9 +239,10 @@ async function canStore() {
 export const SILENCE_LIMIT_MS = 10000;
 
 /**
- * The same, for a tab that has already had its turn. A call the RPC never
- * answers takes 46 s to fail with its retries. Two visible tabs that took over
- * from each other sooner than that would never get to show the error.
+ * The same, for a tab that has lost its turn once. A call the RPC never answers
+ * takes 46 s to fail with its retries. Two visible tabs that took over from each
+ * other sooner than that would never get to show the error. The limit doubles
+ * with each further turn lost, so that no longer silence can repeat that either.
  */
 export const SECOND_SILENCE_LIMIT_MS = 60000;
 
@@ -311,18 +312,18 @@ export async function scanInTurn(scan) {
                 channel.postMessage(null);
             }
         };
-        progress();
         try {
+            progress();
             return await scan(progress);
-        } catch (error) {
-            turn.failed = true;
-            throw error;
+        } finally {
+            turn.ended = true;
         }
     };
 
-    let turn = { scan: null, lost: false, failed: false };
+    let turn = { scan: null, lost: false, ended: false };
     let silenceLimit = SILENCE_LIMIT_MS;
     let steal = false;
+    // How often the browser dropped this tab, counted afresh for each turn.
     let dropped = 0;
 
     try {
@@ -343,48 +344,46 @@ export async function scanInTurn(scan) {
             }
 
             try {
-                const result = await navigator.locks.request(
-                    NAME,
-                    options,
-                    (lock) => {
-                        stopWatching();
-                        if (lock === null) {
-                            turn.lost = true;
-                            return undefined;
-                        }
-                        turn.scan ??= begin(turn);
-                        return turn.scan;
+                await navigator.locks.request(NAME, options, (lock) => {
+                    stopWatching();
+                    if (lock === null) {
+                        turn.lost = !turn.ended;
+                        return undefined;
                     }
-                );
+                    if (!turn.scan) {
+                        dropped = 0;
+                        turn.scan = begin(turn);
+                    }
+                    return turn.scan;
+                });
                 if (!turn.lost) {
-                    return result;
+                    return await turn.scan;
                 }
                 // Another tab has the lock. Wait for it like the rest.
-                turn.scan.catch(() => {});
-                turn = { scan: null, lost: false, failed: false };
-                silenceLimit = SECOND_SILENCE_LIMIT_MS;
+                turn = { scan: null, lost: false, ended: false };
+                silenceLimit = Math.max(
+                    SECOND_SILENCE_LIMIT_MS,
+                    2 * silenceLimit
+                );
                 heardAt = Date.now();
                 steal = false;
             } catch (error) {
-                if (turn.failed) {
-                    throw error;
+                if (turn.ended) {
+                    // Its own result or error, whatever became of the lock.
+                    return await turn.scan;
                 }
-                if (turn.scan) {
-                    // This tab lost the lock in the middle of its scan. Either
-                    // another tab took it, or the browser dropped it: Safari
-                    // does when it suspends a page. If it is free, go on.
-                    continue;
-                }
-                if (!steal && waiting.signal.aborted) {
+                if (!turn.scan && !steal && waiting.signal.aborted) {
                     steal = true;
                     continue;
                 }
                 dropped += 1;
                 if (error?.name !== "AbortError" || dropped > 3) {
-                    // The browser refuses locks to this page.
-                    return alone();
+                    // The browser refuses locks to this page. Finish without.
+                    return await (turn.scan ?? alone());
                 }
-                // Safari also drops a suspended page from the queue. Rejoin it.
+                // Safari drops the locks and requests of a page it suspends.
+                // Rejoin the queue, or go on with the scan if the lock is free.
+                // If it is not, another tab took it.
             } finally {
                 stopWatching();
             }

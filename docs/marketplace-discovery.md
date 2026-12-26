@@ -106,9 +106,9 @@ fixture at head 14724734:
   sighted), 2 `platformFeePercentage` and 2 `royaltyInfo` (one pair per sale, at
   that sale's block), and 1 `textURI` (one per listed text token).
 - Refresh in the same tab: **1** `eth_getLogs` — the reorg-rescan range —
-  and **0** `eth_call` and **0** receipts, because `eventScan`
-  caches each contract's decoded pass while creators, settlements and formats
-  are resolved once and kept.
+  and **0** `eth_call` and **0** receipts, because the scan starts from the last
+  indexed block, while creators, settlements and formats are resolved once and
+  kept.
 - Reload, or a new tab: ceil((L + 128) / 100,001) `eth_getLogs` for L new blocks,
   which is **1** for up to 99,873 of them (10.5 to 11.5 days at the measured
   rates), plus 1 `textURI` per listed text token. See *The Stored Index*.
@@ -133,10 +133,10 @@ identical data.
 
 `src/common/indexCache.js` keeps the serialized state in this browser after each
 successful load: in IndexedDB, or in localStorage if that fails, or only in the
-tab's memory. A store that does not answer within 2 s is not asked again until the
-page is reloaded. The next load folds the last 128 blocks and everything since on top
-of it. There is still no shared server-side store and no ingestion independent of
-a page load.
+tab's memory. A store that does not answer within 2 s is not asked again until
+the page is reloaded. The next load folds the last 128 blocks and everything since
+on top of it. There is still no shared server-side store and no ingestion
+independent of a page load.
 
 **It is deleted, and the chain scanned again, if anything about it is doubtful:**
 another schema version, chain, contract address or first block; text that is
@@ -164,10 +164,10 @@ nothing, because `deserialize` folds again.
 other tabs wait, then read the stored index and the last blocks. The scanning tab
 reports progress on a BroadcastChannel. If a visible tab hears nothing for 10 s,
 it takes the lock, and the other tab stops scanning and waits for its next turn. A
-tab that already had a turn waits 60 s, longer than an unanswered call takes to
-fail, so two tabs cannot take over from each other forever. That holds only while
-progress is reported between any two calls. Without Web Locks, BroadcastChannel or
-storage that can be written, each tab scans on its own.
+tab that lost a turn waits 60 s, longer than an unanswered call takes to fail, and
+twice as long after each further turn it loses. Two tabs therefore cannot take over
+from each other forever. Without Web Locks, BroadcastChannel or storage that can be
+written, each tab scans on its own.
 
 **A reorg deeper than 128 blocks is not detected.** What it orphaned stays in the
 stored index over later visits, until the index is deleted for another reason. The

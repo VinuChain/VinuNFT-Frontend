@@ -80,10 +80,10 @@ export function _resetIndex() {
  *
  * Concurrent callers share one pass — the marketplace and profile routes both
  * want the same index, and two simultaneous cold scans would double the ~135
- * range requests for identical data. A later call re-reads only the delta:
- * eventScan caches each contract's decoded pass, and `ingest` is set-assignment
- * on the canonical event id, so re-folding what is already indexed is free and
- * cannot double-count.
+ * range requests for identical data. A later call re-reads only the delta: it
+ * scans from the last indexed block, less the depth of a reorg. `ingest` is
+ * set-assignment on the canonical event id, so folding what is already indexed
+ * again cannot double-count.
  *
  * A load through a wallet's RPC is not shared with a caller that uses our own:
  * the wallet may have been disconnected because of what it answers.
@@ -241,7 +241,8 @@ async function extend(start, headBlock, readProvider, keep, progress) {
     next = await resolveSettlements(next, readProvider, progress);
 
     progress();
-    const fromWallet = start.fromWallet || !retriesItself(readProvider);
+    // Our RPC never continues a wallet's index: see `startingPoint`.
+    const fromWallet = !retriesItself(readProvider);
     keep({ state: next, fromWallet, formats });
     if (!fromWallet) {
         await storeIndex(next);
@@ -363,9 +364,13 @@ async function resolveSettlements(state, readProvider, progress) {
 
 /** The ERC-20 legs the buyer paid for one sale, from that sale's own receipt. */
 async function receiptLegs(readProvider, sale) {
-    const receipt = await readProvider.getTransactionReceipt(
-        sale.transactionHash
-    );
+    // ethers' getTransactionReceipt would also read the head block, for a count
+    // of confirmations: a second call that `progress` could not report. The
+    // network check is the one it makes, in case a wallet has switched chains.
+    await readProvider.getNetwork();
+    const receipt = await readProvider.send("eth_getTransactionReceipt", [
+        sale.transactionHash,
+    ]);
     const paymentToken = String(sale.paymentToken).toLowerCase();
     const buyer = String(sale.buyer).toLowerCase();
 

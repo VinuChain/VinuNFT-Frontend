@@ -112,10 +112,12 @@ function fakeLocalStorage() {
     const data = new Map();
     const storage = {
         data,
-        full: false,
+        room: Infinity,
         getItem: (key) => data.get(key) ?? null,
         setItem(key, value) {
-            if (storage.full) throw new Error("QuotaExceededError");
+            if (value.length > storage.room) {
+                throw new Error("QuotaExceededError");
+            }
             data.set(key, value);
         },
         removeItem: (key) => data.delete(key),
@@ -185,10 +187,14 @@ function fakeLocks() {
 function fakeBroadcastChannel() {
     const open = new Set();
     return class {
+        static open = open;
         constructor() {
             open.add(this);
         }
         postMessage(data) {
+            if (!open.has(this)) {
+                throw new DOMException("closed", "InvalidStateError");
+            }
             for (const channel of open) {
                 if (channel !== this) {
                     queueMicrotask(() => channel.onmessage?.({ data }));
@@ -297,7 +303,7 @@ test("an IndexedDB that never answers is given up on after 2 s", async (t) => {
 
 test("with every store full or blocked, nothing throws and nothing is found", async () => {
     idb.fail = "put";
-    local.full = true;
+    local.room = 0;
     await storeIndex(indexAt(HEAD));
     assert.equal(await readStoredIndex(HEAD, true), null);
 
@@ -707,6 +713,7 @@ test("tabs opened together scan one after another", async (t) => {
     tabs[2].runs[0].finish("c");
     await settle();
     assert.deepEqual(tabs[2].result, { value: "c" });
+    assert.equal(BroadcastChannel.open.size, 0, "no channel is left open");
 });
 
 test("a scan that fails shows its error in that tab, and the next tab scans", async (t) => {
@@ -822,34 +829,55 @@ test("two visible tabs on an RPC that takes 12 s a call both end in data", async
     );
 });
 
+test("each turn lost doubles the silence a tab allows", async (t) => {
+    mockClock(t);
+    // Two answers, 100 s apart: too long for the limits of 10 s and 60 s.
+    const jobs = [openTab(), openTab()].map((tab) => {
+        const job = { result: null };
+        tab.run(() =>
+            scanInTurn(async (progress) => {
+                for (let i = 0; i < 2; i++) {
+                    await new Promise((resolve) => setTimeout(resolve, 100000));
+                    progress();
+                }
+                return "data";
+            })
+        ).then((value) => (job.result = value));
+        return job;
+    });
+    await settle();
+    await advance(t, 1200000);
+    assert.deepEqual(
+        jobs.map(({ result }) => result),
+        ["data", "data"]
+    );
+});
+
 /**
  * Our own RPC over the recorded chain. Log ranges come at once, and every other
- * read takes `ms` and then ends as `read` does.
+ * call takes `ms`; creator and sale reads then end as `read` does. It is ethers'
+ * own class, so a read that makes two calls takes twice as long, as it would.
  */
-function slowRpc(ms, read) {
-    const slowly = () =>
-        new Promise((resolve) => setTimeout(resolve, ms)).then(read);
-    const provider = {
-        _isProvider: true,
-        scans: 0,
-        formatter: new ethers.providers.Formatter(),
-        getNetwork: async () => ({ chainId: 207, name: "vinu" }),
-        resolveName: async (name) => name,
-        getBlockNumber: async () => HEAD,
-        call: slowly,
-        getTransactionReceipt: slowly,
-        send: async (method, [{ fromBlock, toBlock }]) => {
-            if (Number(fromBlock) === config.firstBlocks.v1.image) {
-                provider.scans += 1;
-            }
-            return Object.values(fixture.logs)
-                .flat()
-                .filter(
-                    ({ blockNumber }) =>
-                        blockNumber >= Number(fromBlock) &&
-                        blockNumber <= Number(toBlock)
-                );
-        },
+function slowRpc(ms, read, count) {
+    const provider = new ethers.providers.StaticJsonRpcProvider(
+        "http://127.0.0.1:1",
+        { chainId: 207, name: "vinu" }
+    );
+    provider.send = async (method, [filter]) => {
+        if (method !== "eth_getLogs") {
+            await new Promise((resolve) => setTimeout(resolve, ms));
+            return method === "eth_blockNumber" ? HEAD : read();
+        }
+        const from = Number(filter.fromBlock);
+        if (from === config.firstBlocks.v1.image) {
+            count.scans += 1;
+        }
+        return Object.values(fixture.logs)
+            .flat()
+            .filter(
+                ({ blockNumber }) =>
+                    blockNumber >= from && blockNumber <= Number(filter.toBlock)
+            );
     };
     return paceProvider(provider, (send) => send());
 }
@@ -869,10 +897,10 @@ for (const [what, ms, read] of [
         mockClock(t);
         _resetIndex();
         _resetLogCache();
-        const rpc = slowRpc(ms, read);
+        const count = { scans: 0 };
         const results = [];
         for (const tab of [openTab(), openTab()]) {
-            tab.run(() => loadIndex(rpc)).then(
+            tab.run(() => loadIndex(slowRpc(ms, read, count))).then(
                 ({ state }) => results.push(state),
                 (error) => results.push(error)
             );
@@ -887,7 +915,7 @@ for (const [what, ms, read] of [
             assert.equal(state.sales.length, 2);
             assert.ok(state.sales.every(({ settlement }) => !settlement));
         }
-        assert.ok(rpc.scans <= 2, `${rpc.scans} scans from the first block`);
+        assert.ok(count.scans <= 2, `${count.scans} scans from the start`);
         // Nothing is held any more.
         const next = load(openTab());
         await settle();
@@ -936,6 +964,149 @@ test("a browser that keeps dropping a request does not loop forever", async (t) 
     assert.deepEqual(tab.result, { value: "ok" });
 });
 
+/** `navigator.locks` that answers request number n as `answer(n)` says. */
+function scriptedLocks(answer) {
+    const locks = { requests: 0 };
+    locks.request = (name, options, run) => {
+        locks.requests += 1;
+        // A loop that never waits would hang the test instead of failing it.
+        if (locks.requests > 20) return new Promise(() => {});
+        return answer(locks.requests, run, options);
+    };
+    define("navigator", { value: { locks } });
+    return locks;
+}
+
+for (const [name, requests] of [
+    ["InvalidStateError", 2],
+    ["SecurityError", 2],
+    ["AbortError", 4],
+]) {
+    test(`a scan whose lock is lost for good to ${name} is finished, not repeated`, async (t) => {
+        mockClock(t);
+        let drop;
+        const locks = scriptedLocks((n, run) => {
+            if (n > 1) return Promise.reject(new DOMException("no", name));
+            run({ name: NAME });
+            return new Promise((_, reject) => (drop = reject));
+        });
+        const tab = load(openTab());
+        await settle();
+        drop(abortError());
+        await settle();
+        assert.equal(locks.requests, requests);
+        // Long enough for the next answer to be told to the other tabs.
+        await advance(t, 2000);
+        tab.runs[0].answer();
+        tab.runs[0].finish("ok");
+        await settle();
+        assert.equal(tab.runs.length, 1);
+        assert.deepEqual(tab.result, { value: "ok" });
+    });
+}
+
+test("a tab robbed of a lock it took by force waits its turn", async (t) => {
+    mockClock(t);
+    let drop;
+    let last;
+    const locks = scriptedLocks((n, run, options) => {
+        last = options;
+        if (n === 3) return Promise.resolve(run(null));
+        return new Promise((_, reject) => {
+            drop = reject;
+            options.signal?.addEventListener("abort", () =>
+                reject(abortError())
+            );
+            if (n === 2) run({ name: NAME });
+        });
+    });
+    const tab = load(openTab());
+    await advance(t, SILENCE_LIMIT_MS + 1000);
+    assert.equal(last.steal, true);
+    // Its own scan lasts longer than the next silence it allows.
+    await advance(t, 2 * SECOND_SILENCE_LIMIT_MS);
+    drop(abortError());
+    await advance(t, SECOND_SILENCE_LIMIT_MS - 2000);
+    assert.equal(locks.requests, 4);
+    assert.equal(last.steal, undefined);
+    assert.equal(last.signal.aborted, false);
+    assert.equal(tab.runs.length, 1);
+});
+
+for (const [what, end, result] of [
+    ["is done", "finish", { value: "ok" }],
+    ["has failed", "fail", { error: "ok" }],
+]) {
+    test(`a scan that ${what} while its lock is lost ends the load`, async (t) => {
+        mockClock(t);
+        let drop;
+        const locks = scriptedLocks((n, run) => {
+            if (n > 1) return Promise.resolve(run(null));
+            run({ name: NAME }).catch(() => {});
+            return new Promise((_, reject) => (drop = reject));
+        });
+        const tab = load(openTab());
+        await settle();
+        // The scan ends first, and the browser reports the lost lock later.
+        tab.runs[0][end]("ok");
+        await settle();
+        drop(abortError());
+        await settle();
+        assert.deepEqual(tab.result, result);
+        assert.equal(tab.runs.length, 1);
+        assert.equal(locks.requests, 1);
+    });
+
+    test(`a scan that ${what} while it asks for its lost lock ends the load`, async (t) => {
+        mockClock(t);
+        let drop;
+        let answer;
+        scriptedLocks((n, run) => {
+            if (n > 1) {
+                return new Promise((resolve) => {
+                    answer = () => resolve(run(null));
+                });
+            }
+            run({ name: NAME }).catch(() => {});
+            return new Promise((_, reject) => (drop = reject));
+        });
+        const tab = load(openTab());
+        await settle();
+        drop(abortError());
+        await settle();
+        tab.runs[0][end]("ok");
+        await settle();
+        answer();
+        await settle();
+        assert.deepEqual(tab.result, result);
+        assert.equal(tab.runs.length, 1);
+    });
+}
+
+test("requests dropped before a turn do not hide that another tab took it over", async (t) => {
+    mockClock(t);
+    let drop;
+    const locks = scriptedLocks((n, run) => {
+        if (n <= 3) return Promise.reject(abortError());
+        if (n === 5) return Promise.resolve(run(null));
+        const scan = run({ name: NAME });
+        return new Promise((resolve, reject) => {
+            drop = reject;
+            scan.then(resolve, reject);
+        });
+    });
+    const tab = load(openTab());
+    await settle();
+    drop(abortError());
+    await settle();
+    assert.equal(locks.requests, 6);
+    assert.equal(tab.runs.length, 2);
+    assert.throws(tab.runs[0].answer, /took over/);
+    tab.runs[1].finish("ok");
+    await settle();
+    assert.deepEqual(tab.result, { value: "ok" });
+});
+
 for (const [what, remove] of Object.entries({
     "Web Locks": () => define("navigator", { value: {} }),
     BroadcastChannel: () => define("BroadcastChannel", { value: undefined }),
@@ -945,7 +1116,13 @@ for (const [what, remove] of Object.entries({
     },
     "room in storage": () => {
         idb.fail = "put";
-        local.full = true;
+        local.room = 0;
+    },
+    "room in storage for an index": async () => {
+        idb.fail = "open";
+        await storeIndex(indexAt(HEAD));
+        local.room = local.data.get(NAME).length - 1;
+        local.data.clear();
     },
     "a browser that allows locks here": () =>
         define("navigator", {
@@ -959,8 +1136,8 @@ for (const [what, remove] of Object.entries({
         }),
 })) {
     test(`without ${what} each tab scans on its own at once`, async (t) => {
+        await remove();
         mockClock(t);
-        remove();
         const tabs = [openTab(), openTab()].map(load);
         await settle();
         assert.deepEqual(

@@ -197,18 +197,35 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
         return Promise.all(pending.map((entry) => entry.promise));
     }
 
+    // A pass waits for the ones it continues. Their answers count as its own
+    // progress, but if its caller throws at one, only this pass ends, and at its
+    // own next answer.
+    const waiting = new Set();
+    const answered = () => {
+        waiting.forEach((tell) => {
+            try {
+                tell();
+            } catch (e) {
+                // See above.
+            }
+        });
+        onRange?.();
+    };
+    pending.forEach((entry) => entry?.waiting.add(answered));
+
     const pass = fetchContractEvents(
         targets,
         toBlock,
         maxSpan,
         pending,
-        onRange
+        answered
     );
     return Promise.all(
         keys.map((key, i) => {
             const entry = {
                 toBlock,
                 previous: pending[i],
+                waiting,
                 fromWallet: !ownRpc || Boolean(pending[i]?.fromWallet),
             };
             entry.promise = pass

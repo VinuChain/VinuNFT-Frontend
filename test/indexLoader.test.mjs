@@ -113,8 +113,12 @@ function fakeProvider({
                     log.blockNumber <= toBlock
             );
         },
-        async send(method, [{ address, fromBlock, toBlock }]) {
+        async send(method, params) {
+            if (method === "eth_getTransactionReceipt") {
+                return provider.receipt(params[0]);
+            }
             assert.equal(method, "eth_getLogs");
+            const [{ address, fromBlock, toBlock }] = params;
             assert.deepEqual(
                 address,
                 ["marketplace", "text", "image"].map((name) =>
@@ -160,7 +164,7 @@ function fakeProvider({
             }
             throw new Error(`unstubbed call ${fragment.name}`);
         },
-        async getTransactionReceipt(hash) {
+        async receipt(hash) {
             counts.receipt += 1;
             if (failReceipts) {
                 throw new Error("receipt unavailable");
@@ -1206,6 +1210,74 @@ test("our RPC does not share a load that runs through a wallet", async (t) => {
     assert.equal(storedBlock(data), HEAD);
 });
 
+test("a wallet's load that ends after ours does not replace this tab's index", async (t) => {
+    const data = withStorage(t);
+    const wallet = fakeProvider();
+    const own = ownRpc();
+    let answerHead;
+    wallet.getBlockNumber = () =>
+        new Promise((resolve) => (answerHead = resolve));
+    // The wallet's scan starts while ours runs, so the logs kept are the
+    // wallet's, and our RPC does not use those.
+    own.failLogs = () => answerHead(HEAD);
+    let walletScans;
+    const walletScan = new Promise((resolve) => (walletScans = resolve));
+    const { call } = own;
+    own.call = async (...args) => {
+        await walletScan;
+        return call(...args);
+    };
+    let ours;
+    const { getLogs } = wallet;
+    wallet.getLogs = async (filter) => {
+        walletScans();
+        await ours;
+        return getLogs(filter);
+    };
+
+    const through = loadIndex(wallet);
+    ours = loadIndex(own);
+    await ours;
+    await through;
+
+    // With no stored copy, only this tab's index saves a full scan.
+    data.clear();
+    await loadIndex(own);
+    assert.equal(own.counts.getLogs, RANGES + 1);
+});
+
+test("a wallet's load that ends during ours does not let a second scan start", async (t) => {
+    withStorage(t);
+    const own = ownRpc();
+    let answerHead;
+    const head = new Promise((resolve) => (answerHead = resolve));
+    own.getBlockNumber = () => head;
+    const through = loadIndex(fakeProvider());
+    const ours = loadIndex(own);
+    await through;
+    const again = loadIndex(own);
+    answerHead(HEAD);
+    assert.equal(await again, await ours);
+    assert.equal(own.counts.getLogs, RANGES);
+});
+
+test("nothing this tab knew is added to an index that another tab stored", async (t) => {
+    const data = withStorage(t);
+    await loadIndex(ownRpc({ head: HEAD + 1000 }));
+    const later = data.get(STORED);
+    data.clear();
+    reset();
+
+    const own = ownRpc();
+    const before = await loadIndex(own);
+    assert.equal(before.formats["text:1"], "text/markdown");
+    data.set(STORED, later);
+    own.head = HEAD + 1000;
+    own.textUri = "data:text/html,<p>hi</p>";
+    const after = await loadIndex(own);
+    assert.equal(after.formats["text:1"], "text/html");
+});
+
 test("connecting a wallet during a load shares that load", async (t) => {
     withStorage(t);
     const own = loadIndex(ownRpc());
@@ -1333,13 +1405,16 @@ test("a scanning tab is never silent for longer than one call takes to fail", as
     withStorage(t);
     const turns = withTurns(t);
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-    // Every read except the log scan takes 45 s, just under what it takes to
-    // fail. Silence for 60 s would let two visible tabs take over in turns.
+    // Every read takes 45 s, just under what it takes to fail, except the ranges
+    // after the first four. Silence for 60 s would let two visible tabs take over
+    // in turns.
     const provider = ownRpc();
-    for (const read of ["call", "getTransactionReceipt"]) {
+    for (const read of ["getBlockNumber", "getLogs", "call", "receipt"]) {
         const answer = provider[read];
         provider[read] = async (...args) => {
-            await new Promise((resolve) => setTimeout(resolve, 45000));
+            if (read !== "getLogs" || provider.counts.getLogs < 4) {
+                await new Promise((resolve) => setTimeout(resolve, 45000));
+            }
             return answer(...args);
         };
     }
@@ -1351,7 +1426,7 @@ test("a scanning tab is never silent for longer than one call takes to fail", as
     }
     assert.equal(ended.state.lastIndexedBlock, HEAD);
     const gaps = turns.heardAt.slice(1).map((at, i) => at - turns.heardAt[i]);
-    // 3 creators, then 3 reads for each of 2 sales.
-    assert.equal(gaps.filter((gap) => gap > 40000).length, 9);
+    // The head, the first ranges, 3 creators, then 3 reads for each of 2 sales.
+    assert.equal(gaps.filter((gap) => gap > 40000).length, 11);
     assert.ok(Math.max(...gaps) < 50000, `silent for ${Math.max(...gaps)} ms`);
 });

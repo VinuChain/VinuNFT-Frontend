@@ -477,6 +477,33 @@ test("queryFilterChunked: a log flagged removed is skipped (defensive only)", as
     assert.deepEqual(events.map((e) => e.blockNumber), [20]);
 });
 
+test("scanContracts: reports the answers of a scan it waits for, which goes on if the report throws", async () => {
+    for (const refuses of [false, true]) {
+        _resetLogCache();
+        const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
+        const history = queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
+        // One scan waits for history, and the next one waits for that.
+        const heard = [0, 0];
+        const scans = heard.map((_, i) =>
+            scanContracts(
+                [{ contract: c, fromBlock: 0 }],
+                HEAD_AT_AUDIT + 1 + i,
+                () => {
+                    heard[i] += 1;
+                    if (refuses) throw new Error("taken over");
+                }
+            )
+        );
+        const ends = Promise.allSettled(scans);
+        assert.equal((await history).length, 1);
+        assert.ok(Math.min(...heard) >= 147, `heard ${heard}`);
+        assert.deepEqual(
+            (await ends).map(({ status }) => status),
+            Array(2).fill(refuses ? "rejected" : "fulfilled")
+        );
+    }
+});
+
 test("scanContracts: reports each answered range, and stops when the report throws", async () => {
     _resetLogCache();
     const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
