@@ -132,9 +132,9 @@ export default function BuyModal({
 
     const watchAmount = positiveQuantity(watch("amount", defaultValues.amount));
 
+    const limit = minAmount(maxAmount, sellerBalance);
     const validAmount = () =>
-        watchAmount != null &&
-        watchAmount <= minAmount(maxAmount, sellerBalance);
+        watchAmount != null && limit != null && watchAmount <= limit;
 
     const closeModal = (data) => {
         if (data) {
@@ -803,7 +803,7 @@ export default function BuyModal({
                     ) : (
                         <></>
                     )}
-                    {watchAmount == null || validAmount() ? (
+                    {watchAmount == null || limit == null || validAmount() ? (
                         <></>
                     ) : (
                         <p className="notification is-danger" role="alert">

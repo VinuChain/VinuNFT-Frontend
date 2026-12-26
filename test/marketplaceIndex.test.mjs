@@ -79,15 +79,15 @@ useBrowser();
 const fullAmount = ethers.constants.MaxUint256.toString();
 
 test(
-    "the vault renders cards for full-width and ordinary balances at 375 px",
+    "the vault shows cards for a full-width balance and one unit, but not zero",
     { skip: !hasBuild },
     async () => {
         const answers = chainAnswers([
-            { to: "text", fn: "lastTokenId", returns: [2] },
+            { to: "text", fn: "lastTokenId", returns: [3] },
             { to: "image", fn: "lastTokenId", returns: [0] },
             { to: "text", fn: "authorOf", returns: [TEST_ACCOUNT] },
             { to: "text", fn: "uri", returns: ["data:text/plain,Hello"] },
-            ...[fullAmount, 1].map((value, i) => ({
+            ...[fullAmount, 1, 0].map((value, i) => ({
                 to: "text",
                 fn: "balanceOf",
                 args: [TEST_ACCOUNT, i + 1],
@@ -113,6 +113,12 @@ test(
                     .getByRole("link", { name: `View text NFT #${id}` })
                     .waitFor({ timeout: 15000 });
             }
+            assert.equal(
+                await page
+                    .getByRole("link", { name: "View text NFT #3" })
+                    .count(),
+                0
+            );
             await assertPageFits(page);
         } finally {
             await context.close();

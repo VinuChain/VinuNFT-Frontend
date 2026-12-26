@@ -16,6 +16,7 @@ export default function TransferButton({
     walletAddress,
     balance,
     availableAmount,
+    retryListings,
     onUpdate,
 }) {
     const nftAddress = config.contractAddresses.v1[nftType];
@@ -108,6 +109,7 @@ export default function TransferButton({
                 onClose={transfer}
                 balance={balance}
                 availableAmount={availableAmount}
+                retryListings={retryListings}
             />
         </div>
     );

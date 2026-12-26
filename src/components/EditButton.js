@@ -19,6 +19,7 @@ export default function EditButton({
     nftId,
     listingId,
     availableAmount,
+    retryListings,
     balance,
     onUpdate,
     oldAmount,
@@ -118,6 +119,7 @@ export default function EditButton({
                 onClose={edit}
                 balance={balance}
                 availableAmount={availableAmount}
+                retryListings={retryListings}
                 oldAmount={oldAmount}
                 oldPrice={oldPrice}
                 paymentToken={paymentToken}

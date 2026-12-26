@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ethers } from "ethers";
 import * as _mod from "../src/common/amounts.js";
 
 const {
@@ -22,6 +21,8 @@ test("preview quantities accept only positive safe integers", () => {
         "",
         "3e",
         "1.5",
+        "3.0000000000000001",
+        "0.99999999999999999",
         "0",
         "-1",
         "9007199254740993",
@@ -29,11 +30,6 @@ test("preview quantities accept only positive safe integers", () => {
     ]) {
         assert.equal(positiveQuantity(input), null);
     }
-});
-
-test("vault balanceOf results retain every digit of a uint256", () => {
-    assert.equal(exactNumber(ethers.constants.MaxUint256), 2n ** 256n - 1n);
-    assert.equal(exactNumber(ethers.BigNumber.from(1)), 1);
 });
 
 test("exactNumber is a Number below 2^53 and a BigInt from there up", () => {
@@ -64,5 +60,13 @@ test("minAmount accepts a BigInt on either side", () => {
     assert.equal(minAmount(LIMIT, 3), 3);
     assert.equal(minAmount(3, LIMIT), 3);
     assert.equal(minAmount(LIMIT + 1n, LIMIT), LIMIT);
-    assert.ok(Number.isNaN(minAmount(undefined, 3)));
+});
+
+test("a missing amount leaves the minimum unknown in either order", () => {
+    for (const missing of [null, undefined]) {
+        for (const known of [2n ** 60n, 3, 0]) {
+            assert.equal(minAmount(known, missing), null);
+            assert.equal(minAmount(missing, known), null);
+        }
+    }
 });

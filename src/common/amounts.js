@@ -1,3 +1,5 @@
+import Joi from "joi";
+
 /**
  * A uint256 as a Number up to the safe integer limit, then a BigInt from 2^53 up.
  *
@@ -12,10 +14,16 @@ export function exactNumber(value) {
         : BigInt(value);
 }
 
+export const quantitySchema = Joi.number()
+    .integer()
+    .min(1)
+    .empty("")
+    .label("Amount");
+
 /** Form previews use only quantities that can be submitted as whole numbers. */
 export function positiveQuantity(value) {
-    const quantity = Number(value);
-    return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null;
+    const result = quantitySchema.validate(value);
+    return result.error ? null : result.value ?? null;
 }
 
 function combine(a, b, sign) {
@@ -33,6 +41,7 @@ export const subtractAmounts = (a, b) => combine(a, b, -1);
 
 /** Math.min, which throws when it is given a BigInt. */
 export function minAmount(a, b) {
+    if (a == null || b == null) return null;
     if (typeof a !== "bigint" && typeof b !== "bigint") {
         return Math.min(a, b);
     }

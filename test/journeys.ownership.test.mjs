@@ -392,6 +392,8 @@ test(
                     "",
                     "3e",
                     "1.5",
+                    "3.0000000000000001",
+                    "0.99999999999999999",
                     "0",
                     String(2n ** 61n + 1n),
                 ]) {
@@ -444,18 +446,7 @@ test(
     "editing releases only the selected listing before clamping availability",
     { skip: !hasBuild },
     async () => {
-        const { page, context } = await openNft(
-            nftPageAnswers({
-                listings: ["1", "2"].map((price) => ({
-                    seller: TEST_ACCOUNT,
-                    paymentToken: "wvc",
-                    price,
-                    amount: 4,
-                })),
-                balances: { [TEST_ACCOUNT]: 5 },
-                approvals: { [TEST_ACCOUNT]: true },
-            })
-        );
+        const { page, context } = await openNft(twoListings().answers);
         try {
             await openModal(page, /^List$/);
             const modal = modalBody(page);
@@ -478,9 +469,273 @@ test(
     }
 );
 
-for (const inactive of ["amount", "price"]) {
+function twoListings() {
+    const answers = nftPageAnswers({
+        listings: ["1", "2"].map((price) => ({
+            seller: TEST_ACCOUNT,
+            paymentToken: "wvc",
+            price,
+            amount: 4,
+        })),
+        balances: { [TEST_ACCOUNT]: 5 },
+        approvals: { [TEST_ACCOUNT]: true },
+    });
+    const [second, unsupported] = Object.entries(
+        chainAnswers([
+            {
+                to: "marketplace",
+                fn: "listings",
+                args: [NFT, 1, 1],
+                returns: [STRANGER, unitPrice, TEST_ACCOUNT, 4],
+            },
+        ])
+    )[0];
+    return { answers, second, unsupported };
+}
+
+test(
+    "a listing with an unknown payment token still reserves the owner's units",
+    { skip: !hasBuild },
+    async () => {
+        const { answers, second, unsupported } = twoListings();
+        const { page, context, errors } = await openNft({
+            ...answers,
+            [second]: unsupported,
+        });
+        try {
+            await page
+                .getByRole("button", { name: "Edit", exact: true })
+                .first()
+                .waitFor();
+            await waitUntil(
+                async () => /Not listed: \d/.test(await bodyText(page)),
+                {
+                    label: "availability after reading both listings",
+                }
+            );
+            assert.match(await bodyText(page), /Not listed: 0/);
+            assert.equal(
+                await page
+                    .getByRole("button", { name: "Edit", exact: true })
+                    .count(),
+                1
+            );
+            await openModal(page, /^List$/);
+            assert.match(
+                await modalBody(page).innerText(),
+                /Available \(not listed\) balance: 0/
+            );
+            await page.locator(".modal-background").dispatchEvent("click");
+            await openModal(page, /^Edit$/);
+            assert.match(
+                await modalBody(page).innerText(),
+                /Available \(not listed\) balance: 1/
+            );
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "the first listings read uses the skeleton without a retry status line",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        const answers = ownerFixture();
+        const count = ethers.utils.id("listingCount(address,uint256)").slice(0, 10);
+        let release;
+        const held = new Promise((resolve) => {
+            release = resolve;
+        });
+        let reading = false;
+        try {
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_call: async (body) => {
+                        if (body.params[0].data.startsWith(count)) {
+                            reading = true;
+                            await held;
+                        }
+                        return answerCall(answers, body);
+                    },
+                },
+            });
+            await page.goto(origin + "/nft/?type=text&id=1", {
+                waitUntil: "domcontentloaded",
+            });
+            await waitUntil(() => reading, { label: "first listing count" });
+            const region = page.getByRole("region", { name: "Listings" });
+            await region.locator(".react-loading-skeleton").first().waitFor();
+            assert.doesNotMatch(await region.innerText(), /loading listings/i);
+            release();
+            await region.getByText("Connect wallet to buy").waitFor();
+        } finally {
+            release();
+            await context.close();
+        }
+    }
+);
+
+async function retryByKeyboard(page, scope, key, answer) {
+    // Hold the retry until we have checked the loading state.
+    await page.evaluate(
+        ({ key, answer }) => {
+            window.__chainState.answers[key] = answer;
+            const wallet = window.ethereum;
+            const request = wallet.request.bind(wallet);
+            const ready = new Promise(
+                (resolve) => (window.__finishListing = resolve)
+            );
+            wallet.request = async (args) => {
+                if (args.params?.[0]?.data === key.split(":")[1]) {
+                    window.__readingListing = true;
+                    await ready;
+                }
+                return request(args);
+            };
+        },
+        { key, answer }
+    );
+    const retry = scope.getByRole("button", { name: "Check again" });
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => window.__readingListing);
+    return retry.evaluateAll(([button]) => ({
+        focused: !!button && button === document.activeElement,
+        disabled: button?.getAttribute("aria-disabled") === "true",
+        outsideStatus: !!button && !button.closest('[role="status"]'),
+    }));
+}
+
+async function assertRetryFocus(page, held, destination) {
+    const restored = await page.evaluate(
+        (selector) => !!document.activeElement.closest(selector),
+        destination
+    );
+    assert.deepEqual(
+        { ...held, restored },
+        { focused: true, disabled: true, outsideStatus: true, restored: true },
+        "retry focus during and after the read"
+    );
+}
+
+test(
+    "the listings retry keeps keyboard focus on the item page",
+    { skip: !hasBuild },
+    async () => {
+        const { answers, second } = twoListings();
+        const { page, context } = await openNft({ ...answers, [second]: "0x" });
+        try {
+            await waitUntil(async () => /Owned: 5/.test(await bodyText(page)), {
+                label: "connected owner",
+            });
+            const held = await retryByKeyboard(page, page, second, answers[second]);
+            await page.evaluate(() => window.__finishListing());
+            await waitUntil(async () => /Not listed: 0/.test(await bodyText(page)), {
+                label: "updated availability",
+            });
+            await assertRetryFocus(page, held, '[role="region"][aria-label="Listings"]');
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+for (const action of [
+    "List",
+    "Gift",
+    "Burn",
+    "Edit",
+    "List after a failed count",
+]) {
     test(
-        `unticking an invalid ${inactive} leaves the other edit usable`,
+        action + " waits for complete listings and recovers in the open dialog",
+        { skip: !hasBuild },
+        async () => {
+            const { answers, second } = twoListings();
+            const count = Object.keys(
+                chainAnswers([
+                    {
+                        to: "marketplace",
+                        fn: "listingCount",
+                        args: [NFT, 1],
+                        returns: [2],
+                    },
+                ])
+            )[0];
+            const key = action.includes("count") ? count : second;
+            const { page, context, errors } = await openNft({
+                ...answers,
+                [key]: "0x",
+            });
+            try {
+                const name = action.split(" ")[0];
+                await openModal(page, new RegExp("^" + name + "$"));
+                const modal = modalBody(page);
+                const submit = footerButton(page);
+                if (name === "Gift")
+                    await modal.locator('[name="to"]').fill(RECIPIENT);
+                if (name === "List") {
+                    await modal.locator("select").selectOption("wvc");
+                    await modal.locator('[name="price"]').fill("1");
+                    await waitForTextMatch(submit, /^List$/);
+                }
+                if (name === "Edit") {
+                    await modal.getByLabel("Edit Price").check();
+                    await modal.locator('[name="price"]').fill("2");
+                } else {
+                    await modal.locator('[name="amount"]').fill("2");
+                }
+                await waitForTextMatch(modal, /listings could not be read/i, {
+                    timeout: 3000,
+                });
+                const blocked =
+                    name === "Edit" ? modal.getByLabel("Edit Amount") : submit;
+                assert.equal(await blocked.isDisabled(), true, "blocked during a failed read");
+                assert.doesNotMatch(
+                    await bodyText(page),
+                    /Not listed:\s*\d|Available \(not listed\) balance:/
+                );
+                if (name === "Edit") {
+                    await waitUntil(async () => !(await submit.isDisabled()), {
+                        label: "price edit",
+                    });
+                } else {
+                    await submit.dispatchEvent("click");
+                    assert.equal(await modal.isVisible(), true);
+                }
+                const heldFocus = await retryByKeyboard(page, modal, key, answers[key]);
+                assert.match(await modal.innerText(), /loading listings/i);
+                assert.equal(await blocked.isDisabled(), true);
+                await page.evaluate(() => window.__finishListing());
+                await waitForTextMatch(
+                    modal,
+                    name === "Edit"
+                        ? /Available \(not listed\) balance: 1/
+                        : /Available \(not listed\) balance: 0/
+                );
+                await assertRetryFocus(page, heldFocus, '[role="dialog"]');
+                assert.equal(await blocked.isDisabled(), false);
+                assert.match(await bodyText(page), /Not listed: 0/);
+                assert.deepEqual(await sends(page), []);
+                assert.deepEqual(errors, []);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+for (const [inactive, invalid] of [
+    ["amount", "6"],
+    ["amount", "1.5"],
+    ["price", "-1"],
+]) {
+    test(
+        `unticking an invalid ${inactive} (${invalid}) clears it and leaves the other edit usable`,
         { skip: !hasBuild },
         async () => {
             const { page, context } = await openNft(ownerFixture(), {
@@ -494,21 +749,35 @@ for (const inactive of ["amount", "price"]) {
                 await modal.getByLabel("Edit Price").check();
                 await modal
                     .locator('[name="amount"]')
-                    .fill(priceOnly ? "6" : "2");
+                    .fill(priceOnly ? invalid : "2");
                 await modal
                     .locator('[name="price"]')
-                    .fill(priceOnly ? "2" : "-1");
+                    .fill(priceOnly ? "2" : invalid);
                 await modal
                     .locator(
-                        priceOnly
+                        invalid === "6"
                             ? ".notification.is-danger"
                             : ".help.is-danger"
                     )
                     .waitFor();
                 assert.equal(await footerButton(page).isDisabled(), true);
-                await modal
-                    .getByLabel(priceOnly ? "Edit Amount" : "Edit Price")
-                    .uncheck();
+                const toggle = modal.getByLabel(
+                    priceOnly ? "Edit Amount" : "Edit Price"
+                );
+                await toggle.uncheck();
+                await toggle.check();
+                assert.equal(
+                    await modal.locator(`[name="${inactive}"]`).inputValue(),
+                    "",
+                    "re-ticked field is empty"
+                );
+                assert.equal(
+                    await modal
+                        .locator(".help.is-danger, .notification.is-danger")
+                        .count(),
+                    0
+                );
+                await toggle.uncheck();
                 await footerButton(page).click({ timeout: 3000 });
                 await waitForWalletCalls(page, "eth_estimateGas", 1);
                 const estimate = (await walletCalls(page)).find(

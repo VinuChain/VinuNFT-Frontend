@@ -2,6 +2,55 @@ import React from "react";
 import ReactTooltip from "react-tooltip";
 import { addAmounts } from "../common/amounts";
 
+export function ListingStatus({ retryListings }) {
+    const [retried, setRetried] = React.useState(false);
+    const button = React.useRef(null);
+    // React detaches the ref before removing the focused button. Leave
+    // focus alone if the visitor has already moved to another control.
+    const setButton = React.useCallback((node) => {
+        const previous = button.current;
+        if (!node && previous && previous === document.activeElement) {
+            previous.closest('[role="dialog"], [role="region"]')?.focus();
+        }
+        button.current = node;
+    }, []);
+
+    const checkAgain = () => {
+        setRetried(true);
+        retryListings();
+    };
+
+    return (
+        <p>
+            <span role="status">
+                {retryListings
+                    ? "Listings could not be read."
+                    : "Loading listings…"}
+            </span>{" "}
+            {(retryListings || retried) && (
+                <button
+                    ref={setButton}
+                    type="button"
+                    className="button is-small"
+                    aria-disabled={!retryListings}
+                    onClick={retryListings ? checkAgain : undefined}
+                >
+                    Check again
+                </button>
+            )}
+        </p>
+    );
+}
+
+export function AvailableBalance({ balance, availableAmount, retryListings }) {
+    if (balance == null) return null;
+    if (availableAmount == null) {
+        return <ListingStatus retryListings={retryListings} />;
+    }
+    if (balance == availableAmount) return null;
+    return <p>Available (not listed) balance: {availableAmount.toString()}</p>;
+}
+
 export default function FulfillabilityInfo({ group }) {
     const totalListedAmount = (group) =>
         group.listings.reduce(

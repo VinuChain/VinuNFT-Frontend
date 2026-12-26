@@ -4,6 +4,7 @@ import { joiResolver } from "@hookform/resolvers/joi";
 import { positiveQuantity, subtractAmounts } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
+import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
 
 const defaultValues = {
@@ -17,6 +18,7 @@ export default function TransferModal({
     onClose,
     balance,
     availableAmount,
+    retryListings,
 }) {
     const {
         register,
@@ -47,14 +49,11 @@ export default function TransferModal({
                     back.
                 </p>
                 <p>Balance: {balance?.toString()}</p>
-                {balance != availableAmount ? (
-                    <p>
-                        Available (not listed) balance:{" "}
-                        {availableAmount?.toString()}
-                    </p>
-                ) : (
-                    <></>
-                )}
+                <AvailableBalance
+                    balance={balance}
+                    availableAmount={availableAmount}
+                    retryListings={retryListings}
+                />
                 <ValidatedInput
                     label="Amount"
                     name="amount"
@@ -107,6 +106,7 @@ export default function TransferModal({
                     className="button is-black"
                     disabled={
                         (!isValid && isDirty) ||
+                        availableAmount == null ||
                         watchAmount == null ||
                         watchAmount > balance
                     }

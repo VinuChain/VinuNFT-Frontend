@@ -27,6 +27,7 @@ import { withTimeout } from "../common/wrap";
 import { ethers } from "ethers";
 import { v1 } from "../common/abi";
 import BridgeShortcut from "./BridgeShortcut";
+import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
 
 const defaultValues = {
@@ -41,6 +42,7 @@ export default function ListModal({
     onClose,
     balance,
     availableAmount,
+    retryListings,
     id,
     walletAddress,
     onUpdate,
@@ -274,6 +276,14 @@ export default function ListModal({
         setApprovalRetries((retries) => retries + 1);
     };
 
+    const limit = minAmount(balance, availableAmount);
+    const listDisabled =
+        limit == null ||
+        (!isValid && isDirty) ||
+        watchAmount == null ||
+        watchAmount > balance ||
+        priceTooPrecise;
+
     if (!isOpen) return <></>;
 
     return (
@@ -283,14 +293,11 @@ export default function ListModal({
         >
             <section className="modal-card-body nft-quantity">
                 <p>Balance: {balance?.toString()}</p>
-                {balance != availableAmount ? (
-                    <p>
-                        Available (not listed) balance:{" "}
-                        {availableAmount?.toString()}
-                    </p>
-                ) : (
-                    <></>
-                )}
+                <AvailableBalance
+                    balance={balance}
+                    availableAmount={availableAmount}
+                    retryListings={retryListings}
+                />
                 <ValidatedInput
                     label="Amount"
                     name="amount"
@@ -398,8 +405,7 @@ export default function ListModal({
                     <></>
                 )}
 
-                {watchAmount >
-                minAmount(balance, availableAmount ?? balance) ? (
+                {limit != null && watchAmount > limit ? (
                     watchAmount <= balance ? (
                         <p className="notification is-warning">
                             <b>Warning</b>: {warningMessage()}
@@ -450,13 +456,15 @@ export default function ListModal({
                 ) : (
                     <button
                         className="button is-black"
-                        disabled={
-                            (!isValid && isDirty) ||
-                            watchAmount == null ||
-                            watchAmount > balance ||
-                            priceTooPrecise
+                        aria-disabled={listDisabled}
+                        onClick={
+                            listDisabled ? undefined : handleSubmit(closeModal)
                         }
-                        onClick={handleSubmit(closeModal)}
+                        style={
+                            listDisabled
+                                ? { opacity: 0.5, cursor: "not-allowed" }
+                                : undefined
+                        }
                     >
                         List
                     </button>

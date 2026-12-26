@@ -1,4 +1,5 @@
 import Joi from "joi";
+import { quantitySchema } from "./amounts";
 import config from "../config";
 import { defaultSchema as rehypeDefaultSchema } from "rehype-sanitize";
 
@@ -102,15 +103,15 @@ const transfer = Joi.object().keys({
             "any.required": ADDRESS_MESSAGE,
         })
         .label("Address"),
-    amount: Joi.number().integer().min(1).empty("").required().label("Amount"),
+    amount: quantitySchema.required(),
 });
 
 const buy = Joi.object().keys({
-    amount: Joi.number().integer().min(1).empty("").required().label("Amount"),
+    amount: quantitySchema.required(),
 });
 
 const edit = Joi.object().keys({
-    amount: Joi.number().integer().min(1).empty("").label("Amount"),
+    amount: quantitySchema,
     price: Joi.string()
         .custom(etherValidator("Price"))
         .empty("")
@@ -118,7 +119,7 @@ const edit = Joi.object().keys({
 });
 
 const list = Joi.object().keys({
-    amount: Joi.number().integer().min(1).empty("").required().label("Amount"),
+    amount: quantitySchema.required(),
     price: Joi.string()
         .custom(etherValidator("Price"))
         .empty("")
@@ -128,7 +129,7 @@ const list = Joi.object().keys({
 });
 
 const burn = Joi.object().keys({
-    amount: Joi.number().integer().min(1).empty("").required().label("Amount"),
+    amount: quantitySchema.required(),
 });
 
 /**

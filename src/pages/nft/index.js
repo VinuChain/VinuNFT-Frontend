@@ -152,6 +152,12 @@ function NFTDetail({ location }) {
     const [totalSupply, setTotalSupply] = useState(null);
     const [exists, setExists] = useState(true);
     const [listings, setListings] = useState(null);
+    const [listingStatus, setListingStatus] = useState("loading");
+    const [listingRetries, setListingRetries] = useState(0);
+    const retryListings =
+        listingStatus === "failed"
+            ? () => setListingRetries((count) => count + 1)
+            : null;
 
     const [walletAddress, setWalletAddress] = useState(null);
 
@@ -469,6 +475,7 @@ function NFTDetail({ location }) {
         const groups = {};
 
         for (const listing of offeredListings().shown) {
+            if (listing.price == null) continue;
             const seller = listing.seller;
             if (!groups[seller]) {
                 groups[seller] = [];
@@ -503,6 +510,7 @@ function NFTDetail({ location }) {
 
     // Keep any shortfall until Edit has released the selected listing.
     const listingRemainder = (() => {
+        if (listingStatus !== "ready") return null;
         const active = activeListings();
         let remaining = userBalance();
         if (!id || !walletAddress || !active || remaining == null) return null;
@@ -522,6 +530,13 @@ function NFTDetail({ location }) {
 
     const queryListings = async (isStale) => {
         if (!id) return;
+        // Only a retry replaces an existing error line. Ordinary refreshes
+        // keep the listings in place while the new reads are in flight.
+        setListingStatus((status) =>
+            status === "failed" || status === "retrying"
+                ? "retrying"
+                : "loading"
+        );
 
         const contract = new ethers.Contract(
             marketplaceAddress,
@@ -534,39 +549,44 @@ function NFTDetail({ location }) {
                 await contract.listingCount(nftAddress, id)
             ).toNumber();
 
+            if (isStale()) return;
+            const results = await Promise.allSettled(
+                Array.from({ length: listingCount }, (_, index) =>
+                    contract.listings(nftAddress, id, index)
+                )
+            );
+            if (isStale()) return;
             const newListings = [];
-            const promises = [];
-
-            for (let i = 0; i < listingCount; i++) {
-                promises.push(
-                    contract
-                        .listings(nftAddress, id, i)
-                        .then((listing) =>
-                            newListings.push({
-                                amount: exactNumber(listing.amount),
-                                price: formatTokenAmount(
-                                    listing.price,
-                                    tokenAddressToId[listing.paymentToken]
-                                ),
-                                paymentToken: listing.paymentToken,
-                                seller: listing.seller,
-                                id: i,
-                            })
-                        )
-                        .catch((e) => console.log(e))
-                );
+            for (const [index, result] of results.entries()) {
+                if (result.status === "rejected") continue;
+                const listing = result.value;
+                // Unsupported currencies cannot be offered, but the listed
+                // units still count against the seller's free balance.
+                let price = null;
+                try {
+                    price = formatTokenAmount(
+                        listing.price,
+                        tokenAddressToId[listing.paymentToken]
+                    );
+                } catch {
+                    // Keep the reservation even if its price cannot be shown.
+                }
+                newListings.push({
+                    id: index,
+                    seller: listing.seller,
+                    amount: exactNumber(listing.amount),
+                    paymentToken: listing.paymentToken,
+                    price,
+                });
             }
-
-            await Promise.all(promises);
-
-            newListings.sort((a, b) => a.price - b.price);
-
-            if (isStale()) return;
-            // If a listing has seller 0x0000... it has been delisted
             setListings(newListings);
-        } catch (e) {
+            setListingStatus(
+                newListings.length === listingCount ? "ready" : "failed"
+            );
+        } catch {
             if (isStale()) return;
-            setStandardError(formatError(e));
+            setListings([]);
+            setListingStatus("failed");
         }
     };
 
@@ -633,7 +653,14 @@ function NFTDetail({ location }) {
         return () => {
             stale = true;
         };
-    }, [updateTracker, id, walletProvider, readProvider, reload]);
+    }, [
+        updateTracker,
+        id,
+        walletProvider,
+        readProvider,
+        reload,
+        listingRetries,
+    ]);
 
     useEffect(() => {
         queryTotalSupply();
@@ -1003,6 +1030,8 @@ function NFTDetail({ location }) {
                                 onUpdate={onUpdate}
                                 userBalance={userBalance()}
                                 userAvailableAmount={userAvailableAmount}
+                                retryListings={retryListings}
+                                retryingListings={listingStatus === "retrying"}
                                 listingGroups={listingGroups()}
                             />
 
@@ -1018,7 +1047,14 @@ function NFTDetail({ location }) {
                                                 </p>
                                                 {userAvailableAmount() ===
                                                 null ? (
-                                                    <Skeleton />
+                                                    retryListings ? (
+                                                        <p>
+                                                            Not listed:
+                                                            unavailable
+                                                        </p>
+                                                    ) : (
+                                                        <Skeleton />
+                                                    )
                                                 ) : (
                                                     <p className="nft-quantity">
                                                         Not listed:{" "}
@@ -1034,6 +1070,9 @@ function NFTDetail({ location }) {
                                                         }
                                                         balance={userBalance()}
                                                         availableAmount={userAvailableAmount()}
+                                                        retryListings={
+                                                            retryListings
+                                                        }
                                                         onUpdate={onUpdate}
                                                     />
                                                     <BurnButton
@@ -1044,6 +1083,9 @@ function NFTDetail({ location }) {
                                                         }
                                                         balance={userBalance()}
                                                         availableAmount={userAvailableAmount()}
+                                                        retryListings={
+                                                            retryListings
+                                                        }
                                                         onUpdate={onUpdate}
                                                     />
                                                 </div>

@@ -4,6 +4,7 @@ import { joiResolver } from "@hookform/resolvers/joi";
 import { positiveQuantity, subtractAmounts } from "../common/amounts";
 import schemas from "../common/schemas";
 import config from "../config";
+import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
 
 const defaultValues = {
@@ -17,13 +18,15 @@ export default function EditModal({
     onClose,
     balance,
     availableAmount,
+    retryListings,
     oldAmount,
     oldPrice,
     paymentToken,
 }) {
     // editListing compares both the old quantity and the balance as int256.
     const amountTooLarge = oldAmount >= 2n ** 255n || balance >= 2n ** 255n;
-    const canEditAmount = balance != null && !amountTooLarge;
+    const canEditAmount =
+        balance != null && availableAmount != null && !amountTooLarge;
     const [amountSelected, setAmountSelected] = useState(false);
     const editAmount = amountSelected && canEditAmount;
     const [editPrice, setEditPrice] = useState(false);
@@ -93,14 +96,11 @@ export default function EditModal({
                     {config.tokens[paymentToken].symbol}
                 </p>
                 {balance != null && <p>Balance: {balance.toString()}</p>}
-                {balance != availableAmount ? (
-                    <p>
-                        Available (not listed) balance:{" "}
-                        {availableAmount?.toString()}
-                    </p>
-                ) : (
-                    <></>
-                )}
+                <AvailableBalance
+                    balance={balance}
+                    availableAmount={availableAmount}
+                    retryListings={retryListings}
+                />
                 <div className="is-divider" />
                 <div className="field">
                     <label className="checkbox label">

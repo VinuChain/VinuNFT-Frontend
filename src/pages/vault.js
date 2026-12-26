@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from "react";
-import { exactNumber } from "../common/amounts";
 import { useReadProvider, useWalletProvider } from "../common/provider";
 import { NFTCard } from "../components";
 import InfiniteScroll from "react-infinite-scroll-component";
@@ -23,7 +22,7 @@ export default function Vault() {
     const [lastImageNFtId, setLastImageNFTId] = useState(null);
     const [textNfts, setTextNFTs] = useState([]);
     const [imageNfts, setImageNFTs] = useState([]);
-    const [nftToBalance, setNftToBalance] = useState({ text: {}, image: {} });
+    const [ownedById, setOwnedById] = useState({ text: {}, image: {} });
     const [walletAddress, setWalletAddress] = useState(null);
 
     const [, setStandardError] = useRecoilState(standardErrorState);
@@ -45,10 +44,10 @@ export default function Vault() {
                 setTextNFTs([]);
                 setImageNFTs([]);
 
-                setNftToBalance({ text: {}, image: {} });
+                setOwnedById({ text: {}, image: {} });
                 for (const type of ["text", "image"]) {
-                    for (const nftId of Object.keys(nftToBalance[type])) {
-                        updateNftToBalance(type, nftId, newWalletAddress);
+                    for (const nftId of Object.keys(ownedById[type])) {
+                        updateOwnedById(type, nftId, newWalletAddress);
                     }
                 }
             } catch (e) {
@@ -87,11 +86,11 @@ export default function Vault() {
         preparePage();
     }, []);
 
-    const updateNftToBalance = async (type, nftId, address) => {
-        await updateNftBalances(type, [nftId], address);
+    const updateOwnedById = async (type, nftId, address) => {
+        await updateOwnership(type, [nftId], address);
     };
 
-    const updateNftBalances = async (type, nftIds, address) => {
+    const updateOwnership = async (type, nftIds, address) => {
         if (!address || nftIds.length === 0) {
             return;
         }
@@ -105,18 +104,18 @@ export default function Vault() {
         );
 
         try {
-            const balances = await Promise.all(
+            const ownership = await Promise.all(
                 nftIds.map(async (nftId) => [
                     nftId,
-                    exactNumber(await contract.balanceOf(address, nftId)),
+                    (await contract.balanceOf(address, nftId)).gt(0),
                 ])
             );
 
-            setNftToBalance((currentNftToBalance) => ({
-                ...currentNftToBalance,
+            setOwnedById((currentOwnedById) => ({
+                ...currentOwnedById,
                 [type]: {
-                    ...currentNftToBalance[type],
-                    ...Object.fromEntries(balances),
+                    ...currentOwnedById[type],
+                    ...Object.fromEntries(ownership),
                 },
             }));
         } catch (e) {
@@ -151,8 +150,8 @@ export default function Vault() {
         setTextNFTs(newTextNFTs);
         setImageNFTs(newImageNFTs);
         await Promise.all([
-            updateNftBalances("text", textIdsToQuery, address),
-            updateNftBalances("image", imageIdsToQuery, address),
+            updateOwnership("text", textIdsToQuery, address),
+            updateOwnership("image", imageIdsToQuery, address),
         ]);
     };
 
@@ -172,9 +171,7 @@ export default function Vault() {
     }
 
     const filteredNfts = interleavedNfts.filter(
-        ([type, nftId]) =>
-            nftToBalance[type][nftId] !== undefined &&
-            nftToBalance[type][nftId] !== 0
+        ([type, nftId]) => ownedById[type][nftId]
     );
 
     useEffect(() => {

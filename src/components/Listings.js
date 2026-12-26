@@ -1,7 +1,7 @@
 import React from "react";
 
 import BuyButton from "./BuyButton";
-import FulfillabilityInfo from "./FulfillabilityInfo";
+import FulfillabilityInfo, { ListingStatus } from "./FulfillabilityInfo";
 import EditButton from "./EditButton";
 import Listing from "./Listing";
 
@@ -22,6 +22,8 @@ export default function Listings({
     walletAddress,
     userBalance,
     userAvailableAmount,
+    retryListings,
+    retryingListings,
     onUpdate,
 }) {
     const userListingGroup = () =>
@@ -34,13 +36,17 @@ export default function Listings({
             : null;
 
     return (
-        <div>
+        <div role="region" aria-label="Listings" tabIndex={-1}>
+            {(retryListings || retryingListings) && (
+                <ListingStatus retryListings={retryListings} />
+            )}
             {userBalance ? (
                 <ListButton
                     nftType={nftType}
                     id={id}
                     userBalance={userBalance}
                     userAvailableAmount={userAvailableAmount()}
+                    retryListings={retryListings}
                     onUpdate={onUpdate}
                     walletAddress={walletAddress}
                 />
@@ -84,6 +90,7 @@ export default function Listings({
                                                 availableAmount={userAvailableAmount(
                                                     listing.amount
                                                 )}
+                                                retryListings={retryListings}
                                             />
                                             <DelistButton
                                                 nftType={nftType}
@@ -171,7 +178,7 @@ export default function Listings({
                                 </div>
                             </div>
                         ))
-                    ) : (
+                    ) : retryListings || retryingListings ? null : (
                         <p>No listings.</p>
                     )
                 ) : (

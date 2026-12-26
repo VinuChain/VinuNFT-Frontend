@@ -15,6 +15,7 @@ export default function ListButton({
     id,
     userBalance,
     userAvailableAmount,
+    retryListings,
     onUpdate,
     walletAddress,
 }) {
@@ -90,6 +91,7 @@ export default function ListButton({
                 onClose={list}
                 balance={userBalance}
                 availableAmount={userAvailableAmount}
+                retryListings={retryListings}
                 id={id}
                 walletAddress={walletAddress}
                 onUpdate={onUpdate}
