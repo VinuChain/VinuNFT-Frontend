@@ -1,0 +1,6 @@
+# scripts/sync-deployment.mjs writes the ABIs with LF, and its --check and tests
+# compare them byte for byte. core.autocrlf=true would check them out as CRLF.
+src/abis/*.json text eol=lf
+# The script edits this file in place and keeps its line endings, so this rule
+# only makes the checkout the same on every OS.
+src/config.js text eol=lf

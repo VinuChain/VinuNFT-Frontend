@@ -72,8 +72,21 @@ function sendJson(res, statusCode, body) {
     res.send(JSON.stringify(body));
 }
 
+// Keyed with a server secret: there are only 2^32 IPv4 addresses, so an unkeyed
+// hash of one is reversed by trying them all. The Pinata JWT is that secret
+// because the handler refuses every request without it before hashing anything.
+// Rotating it changes every hash, which restarts the per-address and per-IP
+// rate-limit windows once.
 function hashAuditValue(value) {
-    return ethers.utils.id(`vinunft-upload-audit:${value}`).slice(2, 18);
+    return ethers.utils
+        .computeHmac(
+            "sha256",
+            ethers.utils.toUtf8Bytes(
+                `vinunft-upload-audit:${envValue("PINATA_API_JWT")}`
+            ),
+            ethers.utils.toUtf8Bytes(value)
+        )
+        .slice(2, 18);
 }
 
 function walletAuditHash(auth) {
