@@ -1,0 +1,25 @@
+# Temporary branch only, never merged.
+name: Hang 47
+on:
+  push:
+    branches: [tmp/47-proof]
+permissions:
+  contents: read
+jobs:
+  hang:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Undo the skip, and see that both files end and name the test
+        run: |
+          sed -i 's/entry.pass.failed : isAbandoned(entry.pass)/entry.pass.failed : false/' src/common/eventScan.js
+          git diff --stat | grep eventScan.js
+          set +e
+          for f in eventScan indexLoader; do
+            timeout 150 node --import tsx --test test/$f.test.mjs > out.txt 2>&1; code=$?
+            grep -E "^(not ok|✖)|timed out" out.txt | sort -u | head; echo "$f exit $code"
+            [ $code -eq 1 ] || bad=1
+          done
+          [ -z "$bad" ]
