@@ -108,6 +108,33 @@ test("upload audit logs unauthorized wallets with a hashed wallet id", async () 
     ]);
 });
 
+test("wallet hashes depend on the server secret, not on public inputs alone", async () => {
+    const wallet = ethers.Wallet.createRandom();
+    process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES =
+        ethers.Wallet.createRandom().address;
+
+    const walletHashWith = async (jwt) => {
+        process.env.PINATA_API_JWT = jwt;
+        const auth = await signedAuth(wallet);
+        const [event] = await captureAuditEvents(() =>
+            handler(request(jsonPayload(auth), "203.0.113.46"), response())
+        );
+        return event.walletHash;
+    };
+
+    const first = await walletHashWith("pinata.jwt.first");
+    assert.match(first, /^[a-f0-9]{16}$/);
+    assert.equal(await walletHashWith("pinata.jwt.first"), first);
+    assert.notEqual(await walletHashWith("pinata.jwt.second"), first);
+    assert.notEqual(
+        first,
+        ethers.utils
+            .id(`vinunft-upload-audit:${wallet.address}`)
+            .slice(2, 18),
+        "the hash can be recomputed from the public prefix and address"
+    );
+});
+
 test("upload audit logs rate-limit rejections separately from success", async (t) => {
     // The date stands still, so that both uploads fall in one rate-limit window.
     t.mock.timers.enable({ apis: ["Date"], now: 0 });
