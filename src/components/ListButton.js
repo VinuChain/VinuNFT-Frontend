@@ -63,7 +63,7 @@ export default function ListButton({
                 id,
                 config.tokens[paymentToken].address,
                 parseTokenAmount(price, paymentToken),
-                amount
+                String(amount)
             );
 
         const { success } = await handleTransaction(

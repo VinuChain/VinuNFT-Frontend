@@ -91,7 +91,7 @@ export default function EditModal({
             title="Edit Listing"
             onDismiss={() => closeModal(null, null)}
         >
-            <section className="modal-card-body">
+            <section className="modal-card-body nft-quantity">
                 <p>
                     Current listing: {oldAmount?.toString()} for {oldPrice}{" "}
                     {config.tokens[paymentToken].symbol}

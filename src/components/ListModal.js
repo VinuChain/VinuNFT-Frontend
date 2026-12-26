@@ -277,7 +277,7 @@ export default function ListModal({
             title="List NFT"
             onDismiss={() => closeModal(null, null, null)}
         >
-            <section className="modal-card-body">
+            <section className="modal-card-body nft-quantity">
                 <p>Balance: {balance?.toString()}</p>
                 {balance != availableAmount ? (
                     <p>

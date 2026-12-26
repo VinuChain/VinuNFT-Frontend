@@ -151,7 +151,7 @@ export default function NFTHistory({ history, hideId }) {
                         </p>
                         <p>
                             {event.price ? (
-                                <tt className="is-size-7">
+                                <tt className="is-size-7 nft-quantity">
                                     PRICE: &nbsp;{event.price}{" "}
                                     {config.tokens[event.paymentToken]
                                         ?.symbol || "N/A"}
@@ -175,7 +175,7 @@ export default function NFTHistory({ history, hideId }) {
                         </p>
                         <p>
                             {event.amount ? (
-                                <tt className="is-size-7">
+                                <tt className="is-size-7 nft-quantity">
                                     AMOUNT: {event.amount.toString()}
                                 </tt>
                             ) : (

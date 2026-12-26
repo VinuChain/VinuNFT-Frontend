@@ -56,7 +56,7 @@ export default function BurnButton({
             walletProvider.getSigner()
         );
         const transactionFunction = async () =>
-            await contractWithSigner.burn(walletAddress, id, amount);
+            await contractWithSigner.burn(walletAddress, id, String(amount));
         const { success } = await handleTransaction(
             transactionFunction,
             `Burn NFT #${id}`

@@ -843,7 +843,7 @@ function NFTDetail({ location }) {
                                         <Skeleton inline width={90} />
                                     )}
                                     {totalSupply !== null ? (
-                                        <span className="tag is-black ml-1">
+                                        <span className="tag is-black ml-1 nft-quantity">
                                             Edition size:{" "}
                                             {totalSupply.toString()}
                                         </span>
@@ -1026,7 +1026,7 @@ function NFTDetail({ location }) {
                                     {userBalance() !== null ? (
                                         userBalance() != 0 ? (
                                             <div>
-                                                <p>
+                                                <p className="nft-quantity">
                                                     Owned:{" "}
                                                     {userBalance()?.toString()}
                                                 </p>
@@ -1034,7 +1034,7 @@ function NFTDetail({ location }) {
                                                 null ? (
                                                     <Skeleton />
                                                 ) : (
-                                                    <p>
+                                                    <p className="nft-quantity">
                                                         Not listed:{" "}
                                                         {userAvailableAmount().toString()}
                                                     </p>

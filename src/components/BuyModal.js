@@ -132,7 +132,8 @@ export default function BuyModal({
 
     const watchAmount = watch("amount", defaultValues.amount);
 
-    const validAmount = () => watchAmount <= minAmount(maxAmount, sellerBalance);
+    const validAmount = () =>
+        watchAmount <= minAmount(maxAmount, sellerBalance);
 
     const closeModal = (data) => {
         if (data) {
@@ -580,7 +581,7 @@ export default function BuyModal({
         // this dialog already shows how each step went.
         <div style={{ position: "relative", zIndex: 10000 }}>
             <ModalCard title="Buy NFT" onDismiss={() => closeModal(null, null)}>
-                <section className="modal-card-body">
+                <section className="modal-card-body nft-quantity">
                     <p>Listed quantity: {maxAmount?.toString()}</p>
                     {sellerBalance < maxAmount ? (
                         <p>Seller's balance: {sellerBalance?.toString()}</p>

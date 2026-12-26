@@ -89,8 +89,8 @@ export default function EditButton({
                 nftId,
                 listingId,
                 parseTokenAmount(newPrice, paymentToken).toString(),
-                newAmount,
-                expectedAmount
+                String(newAmount),
+                String(expectedAmount)
             );
         }
 

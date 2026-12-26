@@ -40,7 +40,7 @@ export default function BurnModal({
 
     return (
         <ModalCard title="Burn NFT" onDismiss={() => closeModal(null, null)}>
-            <section className="modal-card-body">
+            <section className="modal-card-body nft-quantity">
                 <p>
                     Burning destroys these tokens permanently. They cannot be
                     recovered and the supply drops by the amount you burn.

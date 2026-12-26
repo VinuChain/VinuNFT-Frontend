@@ -106,7 +106,7 @@ export default function BuyButton({
             );
             return;
         }
-        if (listingInfo.amount.lt(amount)) {
+        if (listingInfo.amount.lt(String(amount))) {
             setStandardError(
                 `Only ${listingInfo.amount.toString()} of this listing is left. Refresh and try again.`
             );
@@ -124,7 +124,7 @@ export default function BuyButton({
                 nftAddress,
                 nftId,
                 listingId,
-                amount,
+                String(amount),
                 parsedPrice
             );
         const { success } = await handleTransaction(

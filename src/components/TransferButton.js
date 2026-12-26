@@ -82,7 +82,7 @@ export default function TransferButton({
                 walletAddress,
                 to,
                 id,
-                amount,
+                String(amount),
                 []
             );
         const { success } = await handleTransaction(

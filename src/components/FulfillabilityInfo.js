@@ -25,7 +25,7 @@ export default function FulfillabilityInfo({ group }) {
                     </span>
                 ) : (
                     <span
-                        className="tag is-warning"
+                        className="tag is-warning nft-quantity"
                         data-tip="The listing is active but the seller doesn't have enough tokens to sell."
                         data-effect="solid"
                         data-place="bottom"

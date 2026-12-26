@@ -41,7 +41,7 @@ export default function TransferModal({
 
     return (
         <ModalCard title="Gift NFT" onDismiss={() => closeModal(null, null)}>
-            <section className="modal-card-body">
+            <section className="modal-card-body nft-quantity">
                 <p>
                     A gift is final. Only the recipient can send these tokens
                     back.
