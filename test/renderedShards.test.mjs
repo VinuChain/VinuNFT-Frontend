@@ -59,7 +59,7 @@ test("a file with no measured weight still runs", () => {
     assert.deepEqual(ran.sort(), [...files].sort());
 });
 
-test("every matrix job computes the same partition", () => {
+test("every shard computes the same partition", () => {
     const { files } = parseRenderedScript(script);
     const reversed = [...files].reverse();
     assert.deepEqual(planShards(files, 4), planShards(reversed, 4));
