@@ -26,11 +26,15 @@ test("isChainType: empty string returns false", () => {
 });
 
 test("isChainType: single char returns false (min 2)", () => {
-    assert.equal(isChainType("x"), false);
+    assert.equal(isChainType("X"), false);
 });
 
 test("isChainType: bad chars returns false", () => {
-    assert.equal(isChainType("toolongchaintype!"), false);
+    assert.equal(isChainType("BNB;DROP"), false);
+});
+
+test("isChainType: more than 16 chars returns false", () => {
+    assert.equal(isChainType("TOOLONGCHAINTYPES"), false);
 });
 
 // isPositiveDecimal
