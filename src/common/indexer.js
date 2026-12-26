@@ -7,14 +7,17 @@ import { settlementBreakdown } from "./settlement";
  * A pure fold from contract logs to derived VinuNFT state.
  *
  * This is the indexer CORE only. It owns no network, no storage and no
- * schedule: callers supply logs (eventScan.js is the one fetch seam) and
- * own where `serialize` output is kept. There is no shared server-side store,
- * no always-on ingestion and no deployed query API, and nothing here should be
- * read as claiming them.
+ * schedule: callers supply logs (eventScan.js is the one fetch seam) and own
+ * where `serialize` output is kept (indexCache.js). There is no shared
+ * server-side store, no always-on ingestion and no deployed query API, and
+ * nothing here should be read as claiming them.
  *
  * Coverage is carried explicitly on the state rather than assumed: a fold over
  * a bounded scan must never be presented as authoritative global state.
  */
+// Browsers keep serialized states between visits. Raise this with any change to
+// what `normaliseEvent` records or `serialize` writes, or they go on using the
+// old records.
 export const INDEX_SCHEMA_VERSION = 1;
 
 const ZERO = ethers.constants.AddressZero;
@@ -204,6 +207,7 @@ function withDerived(state) {
     const listings = {};
     const balances = {};
     const tokens = {};
+    const supplies = {};
     const sales = [];
 
     const records = Object.values(state.events).sort(compareRecords);
@@ -216,11 +220,6 @@ function withDerived(state) {
             tokenId: record.tokenId,
             firstBlock: record.blockNumber,
             lastBlock: record.blockNumber,
-            creator: state.creators[key]?.creator ?? null,
-            // Null creator means two things — "read, and there is none" and
-            // "not read" — and the content policy has to tell them apart.
-            creatorKnown: Boolean(state.creators[key]),
-            creatorReadAtBlock: state.creators[key]?.blockNumber ?? null,
         };
         token.firstBlock = Math.min(token.firstBlock, record.blockNumber);
         token.lastBlock = Math.max(token.lastBlock, record.blockNumber);
@@ -289,11 +288,16 @@ function withDerived(state) {
             default: {
                 const owners = balances[key] ?? {};
                 const value = Number(record.value);
+                supplies[key] ??= ethers.constants.Zero;
                 if (record.from !== ZERO) {
                     owners[record.from] = (owners[record.from] ?? 0) - value;
+                } else {
+                    supplies[key] = supplies[key].add(record.value);
                 }
                 if (record.to !== ZERO) {
                     owners[record.to] = (owners[record.to] ?? 0) + value;
+                } else {
+                    supplies[key] = supplies[key].sub(record.value);
                 }
                 balances[key] = owners;
             }
@@ -306,7 +310,25 @@ function withDerived(state) {
         );
     }
 
-    return { ...state, listings, balances, tokens, sales };
+    const creators = {};
+    for (const [key, token] of Object.entries(tokens)) {
+        // Unknown for a collection whose transfers are not scanned.
+        token.exists = supplies[key] ? supplies[key].gt(0) : null;
+        // The contract gives an id once, and deletes the author when the last
+        // copy is burnt. So a creator that was read holds while the token
+        // exists, and no longer.
+        const entry = token.exists === false ? undefined : state.creators[key];
+        if (entry) {
+            creators[key] = entry;
+        }
+        token.creator = entry?.creator ?? null;
+        // Null creator means two things — "read, and there is none" and "not
+        // read" — and the content policy has to tell them apart.
+        token.creatorKnown = Boolean(entry);
+        token.creatorReadAtBlock = entry?.blockNumber ?? null;
+    }
+
+    return { ...state, creators, listings, balances, tokens, sales };
 }
 
 /**
@@ -386,21 +408,9 @@ export function rewind(state, fromBlock) {
         Object.entries(state.settlements).filter(([id]) => id in events)
     );
     // `creators` is an `authorOf` READ against whatever chain is canonical,
-    // cached per token and never re-read while the entry stands. A token the
-    // rewind leaves with no events at all had its mint orphaned, and the
-    // replacement chain can mint that id to someone else — so its entry has to
-    // go with it. A token whose older history survives keeps its creator and
-    // costs no further call: that read is what the cache exists for.
-    const survivingTokens = new Set(
-        Object.values(events).map((record) =>
-            tokenKey(record.nftAddress, record.tokenId)
-        )
-    );
-    const creators = Object.fromEntries(
-        Object.entries(state.creators).filter(([key]) =>
-            survivingTokens.has(key)
-        )
-    );
+    // cached per token and never re-read while the entry stands. The refold
+    // drops the entry of a token whose mint is gone, because the replacement
+    // chain can give that id to someone else.
     const coverage = Object.fromEntries(
         Object.entries(state.coverage).map(([address, range]) => [
             address,
@@ -412,7 +422,6 @@ export function rewind(state, fromBlock) {
         ...state,
         events,
         settlements,
-        creators,
         coverage,
         lastIndexedBlock:
             state.lastIndexedBlock === null
@@ -533,6 +542,31 @@ export async function resolveCreators(state, readers) {
     }
 
     return withDerived({ ...state, creators });
+}
+
+/**
+ * `state` without the reads a node may have answered before it had the block.
+ * Kept, a wrong answer would never be asked for again, and the content policy
+ * matches on the creator.
+ */
+export function withoutEarlyReads(state) {
+    const keep = (entries, isAnswer) =>
+        Object.fromEntries(
+            Object.entries(entries).filter(([, entry]) => isAnswer(entry))
+        );
+    return withDerived({
+        ...state,
+        creators: keep(
+            state.creators,
+            ({ creator }) => Boolean(creator) && creator !== ZERO
+        ),
+        // No payment found, though one was due: the receipt was not there yet.
+        settlements: keep(
+            state.settlements,
+            ({ legsAgree, observedLegs }) =>
+                legsAgree || observedLegs.length > 0
+        ),
+    });
 }
 
 /**

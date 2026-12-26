@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import { ethers } from "ethers";
+import { fakeIndexedDb } from "./helpers/fakeIndexedDb.mjs";
 
 const {
     INDEX_BUSY,
@@ -10,12 +12,18 @@ const {
     profileFromIndex,
     _resetIndex,
 } = await import("../src/common/indexLoader.js");
-const { _resetLogCache, queryFilterChunked, scanContracts } = await import(
+const {
+    _resetLogCache,
+    queryFilterChunked,
+    scanContracts,
+    SCAN_CONCURRENCY,
+} = await import(
     "../src/common/eventScan.js"
 );
-const { emptyState, ingest, serialize } = await import(
+const { deserialize, emptyState, ingest, serialize } = await import(
     "../src/common/indexer.js"
 );
+const { paceProvider } = await import("../src/common/rpcPacer.js");
 
 const fixture = JSON.parse(
     fs.readFileSync(new URL("./fixtures-chain207-logs.json", import.meta.url))
@@ -112,8 +120,12 @@ function fakeProvider({
                     log.blockNumber <= toBlock
             );
         },
-        async send(method, [{ address, fromBlock, toBlock }]) {
+        async send(method, params) {
+            if (method === "eth_getTransactionReceipt") {
+                return provider.receipt(params[0]);
+            }
             assert.equal(method, "eth_getLogs");
+            const [{ address, fromBlock, toBlock }] = params;
             assert.deepEqual(
                 address,
                 ["marketplace", "text", "image"].map((name) =>
@@ -159,7 +171,7 @@ function fakeProvider({
             }
             throw new Error(`unstubbed call ${fragment.name}`);
         },
-        async getTransactionReceipt(hash) {
+        async receipt(hash) {
             counts.receipt += 1;
             if (failReceipts) {
                 throw new Error("receipt unavailable");
@@ -929,4 +941,945 @@ test("a profile omits collections this app cannot render", async () => {
     }
     // The renderable relationships survive.
     assert.ok(alice.owned.some((ref) => ref.type === "text" && ref.id === 1));
+});
+
+// ---------------------------------------------------------------------------
+// The stored index: what a reload costs, and what it may show
+// ---------------------------------------------------------------------------
+
+const STORED = "vinunft-index";
+
+const ORIGINALS = Object.fromEntries(
+    ["indexedDB", "navigator", "BroadcastChannel", "document"].map(
+        (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]
+    )
+);
+
+/** Set a global for the rest of the test. */
+function setGlobal(t, name, value) {
+    const had = ORIGINALS[name];
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => {
+        delete globalThis[name];
+        if (had) Object.defineProperty(globalThis, name, had);
+    });
+}
+
+/** One tab with storage but no Web Locks, which is enough to survive a reload. */
+function withStorage(t) {
+    const data = new Map();
+    setGlobal(t, "indexedDB", fakeIndexedDb(data));
+    // Newer Node versions have Web Locks, but no `document` to go with them.
+    setGlobal(t, "navigator", {});
+    reset();
+    return data;
+}
+
+/** The app's own RPC, which paces itself. Any other provider is a wallet's. */
+const ownRpc = (options) =>
+    paceProvider(fakeProvider(options), (send) => send());
+
+const storedBlock = (data) =>
+    JSON.parse(JSON.parse(data.get(STORED)).index).lastIndexedBlock;
+
+/** Without the block each creator was read at: a later scan reads it later. */
+const comparable = (state) => {
+    const { creators, tokens, ...rest } = structuredClone(state);
+    Object.values(creators).forEach((entry) => delete entry.blockNumber);
+    Object.values(tokens).forEach((token) => delete token.creatorReadAtBlock);
+    return { ...rest, creators, tokens };
+};
+
+const listedAt = (block, listingId, logIndex = 7) =>
+    rawLog(
+        marketplaceIface,
+        MARKETPLACE,
+        "TokenListed",
+        [TEXT, 1, ALICE, listingId, 1, WVC, ethers.utils.parseUnits("1", 18)],
+        block,
+        logIndex
+    );
+
+test("a reload reads one range for up to 99,873 new blocks, and folds to what a cold scan does", async (t) => {
+    const logs = [
+        ...ALL_LOGS,
+        listedAt(HEAD - 5, 70),
+        listedAt(HEAD + 1, 71),
+        listedAt(HEAD + 99873, 72),
+    ];
+    for (const [newBlocks, ranges] of [
+        [0, 1],
+        [50, 1],
+        [99873, 1],
+        [99874, 2],
+        [250000, 3],
+    ]) {
+        const data = withStorage(t);
+        await loadIndex(ownRpc({ logs }));
+        assert.equal(storedBlock(data), HEAD);
+
+        reset();
+        const provider = ownRpc({ logs, head: HEAD + newBlocks });
+        const warm = await loadIndex(provider);
+        assert.equal(provider.counts.getLogs, ranges, `${newBlocks} blocks`);
+        // Creators and fee splits came from storage: one textURI is left.
+        assert.equal(provider.counts.call, 1);
+        assert.equal(provider.counts.receipt, 0);
+        assert.equal(storedBlock(data), HEAD + newBlocks);
+
+        withStorage(t);
+        const cold = await loadIndex(ownRpc({ logs, head: HEAD + newBlocks }));
+        assert.deepEqual(comparable(warm.state), comparable(cold.state));
+        assert.deepEqual(warm.formats, cold.formats);
+        assert.equal(warm.headBlock, cold.headBlock);
+        assert.equal(
+            Object.keys(warm.state.events).length,
+            newBlocks < 1 ? 16 : newBlocks < 99873 ? 17 : 18
+        );
+    }
+});
+
+test("later loads in a tab that started from the stored index still read one range", async (t) => {
+    const data = withStorage(t);
+    await loadIndex(ownRpc());
+    reset();
+    const logs = [...ALL_LOGS, listedAt(HEAD + 300, 73)];
+    const provider = ownRpc({ logs, head: HEAD + 200 });
+    await loadIndex(provider);
+    provider.head = HEAD + 400;
+    const { state } = await loadIndex(provider);
+    assert.equal(provider.counts.getLogs, 2);
+    assert.equal(state.listings["text:1:73"].amount, 1);
+    assert.equal(storedBlock(data), HEAD + 400);
+});
+
+test("a stored log that the chain dropped, or marks as removed, disappears after a reload", async (t) => {
+    for (const gone of ["missing", "removed"]) {
+        withStorage(t);
+        const orphan = listedAt(HEAD - 127, 74);
+        const kept = listedAt(HEAD - 128, 75);
+        const before = await loadIndex(
+            ownRpc({ logs: [...ALL_LOGS, kept, orphan] })
+        );
+        assert.ok(before.state.listings["text:1:74"]);
+
+        reset();
+        const logs = [...ALL_LOGS, kept];
+        if (gone === "removed") logs.push({ ...orphan, removed: true });
+        const { state } = await loadIndex(ownRpc({ logs, head: HEAD }));
+        assert.equal(state.listings["text:1:74"], undefined, gone);
+        assert.ok(state.listings["text:1:75"]);
+    }
+});
+
+test("a stored index a little past the head is shown as it is, and one far past it is scanned again", async (t) => {
+    const logs = [...ALL_LOGS, listedAt(HEAD, 76)];
+    const data = withStorage(t);
+    const before = await loadIndex(ownRpc({ logs }));
+
+    reset();
+    const lagging = ownRpc({ logs: ALL_LOGS, head: HEAD - 128 });
+    const { state, headBlock } = await loadIndex(lagging);
+    assert.equal(lagging.counts.getLogs, 0);
+    assert.equal(headBlock, HEAD - 128);
+    assert.deepEqual(state, before.state);
+    assert.equal(storedBlock(data), HEAD);
+
+    reset();
+    const behind = ownRpc({ logs: ALL_LOGS, head: HEAD - 129 });
+    const again = await loadIndex(behind);
+    assert.equal(behind.counts.getLogs, RANGES);
+    assert.equal(again.state.lastIndexedBlock, HEAD - 129);
+    assert.equal(again.state.listings["text:1:76"], undefined);
+    assert.equal(storedBlock(data), HEAD - 129);
+});
+
+test("an open tab treats a head behind its own index the same way", async (t) => {
+    // No storage, so this is the tab's memory alone.
+    reset();
+    const provider = ownRpc();
+    await loadIndex(provider);
+    provider.head = HEAD - 128;
+    assert.equal((await loadIndex(provider)).state.lastIndexedBlock, HEAD);
+    assert.equal(provider.counts.getLogs, RANGES);
+    provider.head = HEAD - 129;
+    const { state } = await loadIndex(provider);
+    assert.equal(state.lastIndexedBlock, HEAD - 129);
+    assert.equal(provider.counts.getLogs, 2 * RANGES);
+});
+
+/**
+ * Another tab: the loader and the log cache again, each with a memory of its
+ * own. The sources load as CommonJS, where a query string alone gives the same
+ * module back.
+ */
+const { cache } = createRequire(import.meta.url);
+let tabs = 0;
+const openTab = async () => {
+    for (const file of Object.keys(cache)) {
+        if (/[\\/]common[\\/](indexLoader|indexCache|eventScan)\.js/.test(file)) {
+            delete cache[file];
+        }
+    }
+    tabs += 1;
+    const tab = await import(`../src/common/indexLoader.js?tab=${tabs}`);
+    assert.notEqual(tab.loadIndex, loadIndex);
+    return tab.loadIndex;
+};
+
+test("a tab that is a block behind does not bring back what another tab corrected", async (t) => {
+    const data = withStorage(t);
+    const orphan = listedAt(HEAD, 99);
+    const has = ({ state }) => "text:1:99" in state.listings;
+
+    const behind = ownRpc({ logs: [...ALL_LOGS, orphan] });
+    assert.ok(has(await loadIndex(behind)));
+    const other = await openTab();
+    assert.ok(!has(await other(ownRpc())));
+    const corrected = data.get(STORED);
+
+    // The tab that still remembers the orphan refreshes through a node that is
+    // behind, so it cannot check it.
+    behind.head = HEAD - 1;
+    assert.ok(!has(await loadIndex(behind)));
+    assert.equal(data.get(STORED), corrected);
+});
+
+test("a tab that is behind stores nothing", async (t) => {
+    const data = withStorage(t);
+    const provider = ownRpc();
+    await loadIndex(provider);
+    data.clear();
+    provider.head = HEAD - 1;
+    assert.equal((await loadIndex(provider)).state.lastIndexedBlock, HEAD);
+    assert.equal(data.size, 0);
+
+    // So a stored index never gives way to one of fewer blocks.
+    provider.head = HEAD;
+    await loadIndex(provider);
+    const stored = data.get(STORED);
+    reset();
+    const { state } = await loadIndex(ownRpc({ head: HEAD - 100 }));
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.equal(data.get(STORED), stored);
+});
+
+/**
+ * Two tabs start from the index stored at `HEAD - 200`. Before this tab gets the
+ * answer to a log read, `during(other, read)` runs, where `other` is the loader of
+ * the second tab and `read` counts this tab's log reads.
+ */
+async function race(t, { logs, head, during }) {
+    const data = withStorage(t);
+    await loadIndex(ownRpc({ head: HEAD - 200 }));
+    reset();
+    const other = await openTab();
+    const provider = ownRpc({ logs, head });
+    const { getLogs } = provider;
+    let reads = 0;
+    provider.getLogs = async (filter) => {
+        const answer = await getLogs(filter);
+        reads += 1;
+        await during(other, reads);
+        return answer;
+    };
+    const { state } = await loadIndex(provider);
+    provider.getLogs = getLogs;
+    return { data, provider, state, reads };
+}
+
+test("an answer that arrives late does not bring back what another tab corrected", async (t) => {
+    const orphan = listedAt(HEAD, 99);
+    const logs = [...ALL_LOGS, orphan];
+    const { data, provider, state, reads } = await race(t, {
+        logs,
+        head: HEAD,
+        during: async (other, read) => {
+            if (read > 1) return;
+            // The chain drops the listing, and the other tab stores that.
+            logs.pop();
+            await other(ownRpc());
+        },
+    });
+    assert.equal(reads, 2);
+    assert.equal(state.listings["text:1:99"], undefined);
+    const { index } = JSON.parse(data.get(STORED));
+    assert.equal(deserialize(index).listings["text:1:99"], undefined);
+    // Nor does it show in a load that scans nothing.
+    provider.head = HEAD - 1;
+    const later = await loadIndex(provider);
+    assert.equal(later.state.listings["text:1:99"], undefined);
+    assert.equal(provider.counts.getLogs, 2);
+});
+
+test("a tab that was overtaken keeps the blocks it has shown", async (t) => {
+    const { data, provider, state } = await race(t, {
+        head: HEAD,
+        during: (other, read) =>
+            read === 1 && other(ownRpc({ head: HEAD - 10 })),
+    });
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.equal(storedBlock(data), HEAD);
+    provider.head = HEAD - 15;
+    const later = await loadIndex(provider);
+    assert.equal(later.state.lastIndexedBlock, HEAD);
+});
+
+test("a tab that was overtaken by an index past its head shows that one as it is", async (t) => {
+    const late = listedAt(HEAD + 5, 98);
+    let stored;
+    const { data, state, reads } = await race(t, {
+        head: HEAD,
+        during: async (other) => {
+            await other(ownRpc({ logs: [...ALL_LOGS, late], head: HEAD + 10 }));
+            stored = globalThis.indexedDB.data.get(STORED);
+        },
+    });
+    assert.equal(reads, 1);
+    assert.equal(state.lastIndexedBlock, HEAD + 10);
+    assert.ok(state.listings["text:1:98"]);
+    assert.equal(data.get(STORED), stored);
+});
+
+test("a tab that is overtaken again and again shows its third scan, and does not go on with it", async (t) => {
+    const orphan = listedAt(HEAD, 99);
+    const { data, provider, state, reads } = await race(t, {
+        logs: [...ALL_LOGS, orphan],
+        head: HEAD,
+        during: (other) => other(ownRpc()),
+    });
+    assert.equal(reads, 3);
+    assert.ok(state.listings["text:1:99"]);
+    const { index } = JSON.parse(data.get(STORED));
+    assert.equal(deserialize(index).listings["text:1:99"], undefined);
+    provider.head = HEAD - 1;
+    const later = await loadIndex(provider);
+    assert.equal(later.state.listings["text:1:99"], undefined);
+});
+
+test("an index that was deleted during a scan is not stored by it", async (t) => {
+    const { data, state, reads } = await race(t, {
+        head: HEAD,
+        during: () => globalThis.indexedDB.data.clear(),
+    });
+    assert.equal(reads, 1);
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.equal(data.size, 0);
+});
+
+test("an index that can be neither stored nor deleted leaves this tab its own", async (t) => {
+    withStorage(t);
+    const orphan = listedAt(HEAD, 99);
+    await loadIndex(ownRpc({ logs: [...ALL_LOGS, orphan] }));
+    globalThis.indexedDB.fail = "write";
+    const provider = ownRpc();
+    await loadIndex(provider);
+    provider.head = HEAD - 1;
+    const { state } = await loadIndex(provider);
+    assert.equal(state.listings["text:1:99"], undefined);
+});
+
+const moved = (from, to, id, amount, block) =>
+    rawLog(
+        textIface,
+        TEXT,
+        "TransferSingle",
+        [ALICE, from, to, id, amount],
+        block
+    );
+const ZERO = ethers.constants.AddressZero;
+
+/** Our RPC, where `authorOf` answers for every token as `author` does. */
+function rpcWithAuthors(options, author) {
+    const provider = ownRpc(options);
+    const { call } = provider;
+    provider.call = async (tx, ...rest) => {
+        const data = await tx.data;
+        if (!data.startsWith(textIface.getSighash("authorOf"))) {
+            return call(tx, ...rest);
+        }
+        const [id] = textIface.decodeFunctionData("authorOf", data);
+        return textIface.encodeFunctionResult("authorOf", [author(Number(id))]);
+    };
+    return provider;
+}
+
+for (const reload of [false, true]) {
+    const when = reload ? "after a reload" : "in the same tab";
+
+    test(`the creator of a token goes when its last copy is burnt, ${when}`, async (t) => {
+        withStorage(t);
+        const logs = [...ALL_LOGS, moved(ZERO, ALICE, 12, 2, HEAD - 500)];
+        const author = (id) => {
+            if (id === 12 && logs.length > ALL_LOGS.length + 2) {
+                throw new Error("author query for nonexistent token");
+            }
+            return ALICE;
+        };
+        const provider = rpcWithAuthors({ logs }, author);
+        const creator = async (change) => {
+            change();
+            if (reload) reset();
+            const { state } = await loadIndex(provider);
+            return state.tokens["text:12"].creator;
+        };
+        assert.equal(await creator(() => {}), ALICE);
+        const burn = (block) => moved(ALICE, ZERO, 12, 1, block);
+        assert.equal(await creator(() => logs.push(burn(HEAD - 1))), ALICE);
+        const warm = await creator(() => logs.push(burn(HEAD)));
+        assert.equal(warm, null);
+        withStorage(t);
+        const cold = await loadIndex(provider);
+        assert.equal(cold.state.tokens["text:12"].creator, null);
+        assert.equal(cold.state.tokens["text:12"].creatorKnown, false);
+    });
+
+    test(`the creator of a token goes with its mint, although an older event is left, ${when}`, async (t) => {
+        withStorage(t);
+        const empty = moved(ALICE, BOB, 12, 0, HEAD - 500);
+        const minted = (to) => moved(ZERO, to, 12, 1, HEAD);
+        const logs = [...ALL_LOGS, empty, minted(ALICE)];
+        let minter = ALICE;
+        const provider = rpcWithAuthors({ logs }, () => minter);
+        const first = await loadIndex(provider);
+        assert.equal(first.state.tokens["text:12"].creator, ALICE);
+
+        logs.splice(-1, 1, minted(BOB));
+        minter = BOB;
+        if (reload) reset();
+        const { state } = await loadIndex(provider);
+        assert.equal(state.tokens["text:12"].creator, BOB);
+    });
+}
+
+test("a format is read again when the mint is replaced, although an older event is left", async (t) => {
+    withStorage(t);
+    const logs = [
+        ...ALL_LOGS,
+        moved(ALICE, BOB, 12, 0, HEAD - 500),
+        moved(ZERO, ALICE, 12, 1, HEAD),
+        rawLog(
+            marketplaceIface,
+            MARKETPLACE,
+            "TokenListed",
+            [TEXT, 12, ALICE, 91, 1, WVC, ethers.utils.parseUnits("1", 18)],
+            HEAD,
+            4
+        ),
+    ];
+    const provider = ownRpc({ logs, textUri: "data:text/plain,orphan" });
+    const first = await loadIndex(provider);
+    assert.equal(first.formats["text:12"], "text/plain");
+    provider.textUri = "data:text/markdown,canonical";
+    const second = await loadIndex(provider);
+    assert.equal(second.formats["text:12"], "text/markdown");
+    assert.equal(second.formats["text:1"], "text/plain", "read once and kept");
+});
+
+test("the index is never kept in localStorage, which could hold a second copy", async (t) => {
+    withStorage(t);
+    globalThis.indexedDB.fail = "put";
+    const used = [];
+    const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: {
+            getItem: () => (used.push("get"), null),
+            setItem: () => used.push("set"),
+            removeItem: () => used.push("remove"),
+        },
+    });
+    t.after(() => {
+        delete globalThis.localStorage;
+        if (had) Object.defineProperty(globalThis, "localStorage", had);
+    });
+    const { state } = await loadIndex(ownRpc());
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.deepEqual(used, []);
+});
+
+test("a damaged stored index is scanned again without an error", async (t) => {
+    const data = withStorage(t);
+    data.set(STORED, '{"scope":"');
+    const provider = ownRpc();
+    const { state } = await loadIndex(provider);
+    assert.equal(provider.counts.getLogs, RANGES);
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.equal(storedBlock(data), HEAD);
+});
+
+test("what a wallet's RPC answered is never stored, not even after it is gone", async (t) => {
+    const fake = listedAt(HEAD - 1000, 666);
+    const wallet = (options) =>
+        fakeProvider({ logs: [...ALL_LOGS, fake], ...options });
+    const hasFake = ({ state }) => "text:1:666" in state.listings;
+
+    // Nothing stored yet: the wallet's cold scan must not become the index.
+    const data = withStorage(t);
+    assert.ok(hasFake(await loadIndex(wallet())));
+    assert.equal(data.size, 0);
+    const own = ownRpc();
+    assert.ok(!hasFake(await loadIndex(own)));
+    assert.equal(own.counts.getLogs, RANGES);
+    const { index } = JSON.parse(data.get(STORED));
+    assert.ok(!hasFake({ state: deserialize(index) }));
+
+    // Continued from the stored index through a wallet, then back.
+    reset();
+    const late = listedAt(HEAD + 100, 667);
+    const { state } = await loadIndex(
+        wallet({ logs: [...ALL_LOGS, late], head: HEAD + 1000 })
+    );
+    assert.ok(state.listings["text:1:667"]);
+    assert.equal(storedBlock(data), HEAD);
+    const back = ownRpc({ head: HEAD + 1000 });
+    const after = await loadIndex(back);
+    assert.equal(after.state.listings["text:1:667"], undefined);
+    assert.equal(back.counts.getLogs, 1);
+    assert.equal(storedBlock(data), HEAD + 1000);
+});
+
+test("logs that history read through a wallet are not folded into the stored index", async (t) => {
+    const data = withStorage(t);
+    const fake = listedAt(HEAD - 1000, 668);
+    const wallet = fakeProvider({ logs: [...ALL_LOGS, fake] });
+    for (const [name, iface] of [
+        ["marketplace", marketplaceIface],
+        ["text", textIface],
+        ["image", new ethers.utils.Interface(abi("ImageNFT"))],
+    ]) {
+        const { address, firstBlock } = fixture.contracts[name];
+        const contract = new ethers.Contract(address, iface, wallet);
+        await queryFilterChunked(contract, {}, firstBlock, HEAD);
+    }
+    const { state } = await loadIndex(ownRpc());
+    assert.equal(state.listings["text:1:668"], undefined);
+    assert.equal(storedBlock(data), HEAD);
+});
+
+test("a wallet's RPC with a head far too low leaves the stored index alone", async (t) => {
+    const data = withStorage(t);
+    await loadIndex(ownRpc());
+    const stored = data.get(STORED);
+    reset();
+    await loadIndex(fakeProvider({ head: FIRST_BLOCK + 10000 }));
+    assert.equal(data.get(STORED), stored);
+});
+
+test("an empty creator is asked for again after a reload", async (t) => {
+    withStorage(t);
+    const early = ownRpc();
+    const { call } = early;
+    early.call = (transaction, blockTag) =>
+        transaction.data.startsWith(textIface.getSighash("authorOf"))
+            ? textIface.encodeFunctionResult("authorOf", [
+                  ethers.constants.AddressZero,
+              ])
+            : call(transaction, blockTag);
+    await loadIndex(early);
+    reset();
+    const { state } = await loadIndex(ownRpc());
+    assert.equal(state.tokens["text:1"].creator, ALICE);
+});
+
+test("a creator or receipt that came too early is asked for again by Refresh", async (t) => {
+    withStorage(t);
+    const provider = ownRpc();
+    const { call, receipt } = provider;
+    provider.call = (transaction, blockTag) =>
+        transaction.data.startsWith(textIface.getSighash("authorOf"))
+            ? textIface.encodeFunctionResult("authorOf", [
+                  ethers.constants.AddressZero,
+              ])
+            : call(transaction, blockTag);
+    provider.receipt = async () => null;
+    const early = await loadIndex(provider);
+    assert.equal(early.state.sales[0].settlement.legsAgree, false);
+
+    Object.assign(provider, { call, receipt });
+    const { state } = await loadIndex(provider);
+    assert.equal(state.tokens["text:1"].creator, ALICE);
+    assert.deepEqual(
+        state.sales.map(({ settlement }) => settlement.legsAgree),
+        [true, true]
+    );
+});
+
+test("a fee split that was checked is kept when the RPC can no longer answer for its block", async (t) => {
+    withStorage(t);
+    const before = await loadIndex(ownRpc());
+    const pruned = () => {
+        const provider = ownRpc({ head: HEAD + 1000 });
+        const { call } = provider;
+        provider.call = (transaction, blockTag) => {
+            if (Number.isInteger(blockTag)) {
+                throw new Error("missing trie node");
+            }
+            return call(transaction, blockTag);
+        };
+        return provider;
+    };
+
+    reset();
+    const warm = await loadIndex(pruned());
+    assert.deepEqual(warm.state.settlements, before.state.settlements);
+    withStorage(t);
+    const cold = await loadIndex(pruned());
+    assert.deepEqual(cold.state.settlements, {});
+
+    // It is the one thing besides creator blocks that a cold scan may lack.
+    const rest = ({ state }) => {
+        const { sales, settlements, ...others } = comparable(state);
+        const facts = sales.map(({ settlement, ...sale }) => sale);
+        return { ...others, sales: facts };
+    };
+    assert.deepEqual(rest(warm), rest(cold));
+});
+
+test("our RPC does not share a load that runs through a wallet", async (t) => {
+    const data = withStorage(t);
+    const fake = listedAt(HEAD - 50, 669);
+    const wallet = fakeProvider({ logs: [...ALL_LOGS, fake] });
+    // The wallet is disconnected while its load waits for the head block.
+    let answer;
+    wallet.getBlockNumber = () => new Promise((resolve) => (answer = resolve));
+    const through = loadIndex(wallet);
+    const own = ownRpc();
+    const before = await loadIndex(own);
+    assert.equal(before.state.listings["text:1:669"], undefined);
+    assert.equal(own.counts.getLogs, RANGES);
+
+    // What the wallet still answers does not replace this tab's index.
+    answer(HEAD);
+    assert.ok((await through).state.listings["text:1:669"]);
+    const { state } = await loadIndex(own);
+    assert.equal(state.listings["text:1:669"], undefined);
+    assert.equal(own.counts.getLogs, RANGES + 1);
+    assert.equal(storedBlock(data), HEAD);
+});
+
+test("a wallet's load that ends after ours does not replace this tab's index", async (t) => {
+    const data = withStorage(t);
+    const wallet = fakeProvider();
+    const own = ownRpc();
+    let answerHead;
+    wallet.getBlockNumber = () =>
+        new Promise((resolve) => (answerHead = resolve));
+    // The wallet's scan starts while ours runs, so the logs kept are the
+    // wallet's, and our RPC does not use those.
+    own.failLogs = () => answerHead(HEAD);
+    let walletScans;
+    const walletScan = new Promise((resolve) => (walletScans = resolve));
+    const { call } = own;
+    own.call = async (...args) => {
+        await walletScan;
+        return call(...args);
+    };
+    let ours;
+    const { getLogs } = wallet;
+    wallet.getLogs = async (filter) => {
+        walletScans();
+        await ours;
+        return getLogs(filter);
+    };
+
+    const through = loadIndex(wallet);
+    ours = loadIndex(own);
+    await ours;
+    await through;
+
+    // With no stored copy, only this tab's index saves a full scan.
+    data.clear();
+    await loadIndex(own);
+    assert.equal(own.counts.getLogs, RANGES + 1);
+});
+
+test("a format that a replaced wallet's load reads does not get into our index", async (t) => {
+    withStorage(t);
+    const textUriCall = textIface.getSighash("textURI");
+    const onTextUri = (provider, before) => {
+        const { call } = provider;
+        provider.call = async (tx, ...rest) => {
+            if ((await tx.data).startsWith(textUriCall)) await before();
+            return call(tx, ...rest);
+        };
+    };
+    const own = ownRpc();
+    const wallet = fakeProvider({ textUri: "data:text/html,<p>hi</p>" });
+    let answerHead;
+    wallet.getBlockNumber = () =>
+        new Promise((resolve) => (answerHead = resolve));
+
+    // Our index is kept, but its formats are still being read. Only now does the
+    // wallet's node answer. It is behind, so its load starts from that index.
+    let walletReads;
+    const walletRead = new Promise((resolve) => (walletReads = resolve));
+    onTextUri(own, () => {
+        answerHead(HEAD - 1);
+        return walletRead;
+    });
+    let ours;
+    onTextUri(wallet, () => {
+        walletReads();
+        return ours;
+    });
+    const through = loadIndex(wallet);
+    ours = loadIndex(own);
+    await ours;
+    assert.equal((await through).formats["text:1"], "text/html");
+
+    const { formats } = await loadIndex(own);
+    assert.equal(formats["text:1"], "text/markdown");
+});
+
+test("a wallet's load that ends during ours does not let a second scan start", async (t) => {
+    withStorage(t);
+    const own = ownRpc();
+    let answerHead;
+    const head = new Promise((resolve) => (answerHead = resolve));
+    own.getBlockNumber = () => head;
+    const through = loadIndex(fakeProvider());
+    const ours = loadIndex(own);
+    await through;
+    const again = loadIndex(own);
+    answerHead(HEAD);
+    assert.equal(await again, await ours);
+    assert.equal(own.counts.getLogs, RANGES);
+});
+
+test("nothing this tab knew is added to an index that another tab stored", async (t) => {
+    const data = withStorage(t);
+    await loadIndex(ownRpc({ head: HEAD + 1000 }));
+    const later = data.get(STORED);
+    data.clear();
+    reset();
+
+    const own = ownRpc();
+    const before = await loadIndex(own);
+    assert.equal(before.formats["text:1"], "text/markdown");
+    data.set(STORED, later);
+    own.head = HEAD + 1000;
+    own.textUri = "data:text/html,<p>hi</p>";
+    const after = await loadIndex(own);
+    assert.equal(after.formats["text:1"], "text/html");
+});
+
+test("a wallet that switches chains before a receipt is read leaves the fee split unknown", async (t) => {
+    withStorage(t);
+    const wallet = fakeProvider();
+    const { call } = wallet;
+    wallet.call = async (...args) => {
+        const answer = await call(...args);
+        if (wallet.calls.at(-1).fn === "royaltyInfo") {
+            wallet.receipt = async () => null;
+            wallet.getNetwork = async () => {
+                throw new Error("underlying network changed");
+            };
+        }
+        return answer;
+    };
+    const { state } = await loadIndex(wallet);
+    assert.equal(state.sales.length, 2);
+    assert.deepEqual(state.settlements, {});
+});
+
+test("connecting a wallet during a load shares that load", async (t) => {
+    withStorage(t);
+    const own = loadIndex(ownRpc());
+    const wallet = fakeProvider();
+    assert.equal(await loadIndex(wallet), await own);
+    assert.equal(wallet.counts.getLogs, 0);
+});
+
+test("item history read through a wallet does not make the next load scan from the start", async (t) => {
+    withStorage(t);
+    const own = ownRpc();
+    await loadIndex(own);
+    const { address, firstBlock } = fixture.contracts.text;
+    const wallet = fakeProvider({ head: HEAD + 10 });
+    const text = new ethers.Contract(address, textIface, wallet);
+    await queryFilterChunked(text, {}, firstBlock, HEAD + 10);
+    own.head = HEAD + 20;
+    await loadIndex(own);
+    assert.equal(own.counts.getLogs, RANGES + 1);
+});
+
+/** Web Locks for one tab whose lock a test can take away. */
+function withTurns(t) {
+    const turns = { granted: 0, rob: null, heardAt: [] };
+    const define = (name, value) => setGlobal(t, name, value);
+    define("navigator", {
+        locks: {
+            request: (name, options, run) =>
+                new Promise((resolve, reject) => {
+                    if (options.ifAvailable) {
+                        // The tab that robbed this one has it.
+                        resolve(run(null));
+                        return;
+                    }
+                    turns.granted += 1;
+                    turns.rob = () =>
+                        reject(new DOMException("stolen", "AbortError"));
+                    run({ name }).then(resolve, reject);
+                }),
+        },
+    });
+    define(
+        "BroadcastChannel",
+        class {
+            postMessage() {
+                turns.heardAt.push(Date.now());
+            }
+            close() {}
+        }
+    );
+    define("document", {
+        visibilityState: "visible",
+        addEventListener() {},
+        removeEventListener() {},
+    });
+    return turns;
+}
+
+test("only a long scan through our own RPC waits for a turn", async (t) => {
+    withStorage(t);
+    const turns = withTurns(t);
+    await loadIndex(ownRpc());
+    assert.equal(turns.granted, 1);
+    reset();
+    await loadIndex(ownRpc({ head: HEAD + 300000 }));
+    assert.equal(turns.granted, 1, "four ranges");
+    reset();
+    await loadIndex(ownRpc({ head: HEAD + 700000 }));
+    assert.equal(turns.granted, 2, "five ranges");
+
+    withStorage(t);
+    const walletTurns = withTurns(t);
+    await loadIndex(fakeProvider());
+    assert.equal(walletTurns.granted, 0, "a wallet has a limit of its own");
+});
+
+for (const thiefStored of [true, false]) {
+    const next = thiefStored ? "uses the stored index" : "scans again";
+    // If the next turn did wait, nothing would release the calls that hang.
+    test(`a tab whose scan was taken over keeps nothing of it, and ${next} on its next turn`, { timeout: 20000 }, async (t) => {
+        const data = withStorage(t);
+        await loadIndex(ownRpc());
+        const stored = data.get(STORED);
+        data.clear();
+        reset();
+
+        const turns = withTurns(t);
+        const provider = ownRpc();
+        const { send } = provider;
+        let sent = 0;
+        let release;
+        const released = new Promise((resolve) => (release = resolve));
+        // Every call that runs when the tab is robbed hangs until the end of the
+        // test, so none of them can tell the scan.
+        const sentWhenRobbed = 10 + SCAN_CONCURRENCY;
+        provider.send = async (...args) => {
+            sent += 1;
+            if (sent === sentWhenRobbed) {
+                setImmediate(() => {
+                    if (thiefStored) data.set(STORED, stored);
+                    turns.rob();
+                });
+            }
+            if (sent > 10 && sent <= sentWhenRobbed) await released;
+            return send(...args);
+        };
+
+        // It ends although those calls are still out.
+        const { state } = await loadIndex(provider);
+        assert.equal(turns.granted, 2);
+        assert.equal(state.lastIndexedBlock, HEAD);
+        assert.equal(Object.keys(state.events).length, 15);
+        const again = sent - sentWhenRobbed;
+        const needed = thiefStored ? 1 : RANGES;
+        assert.ok(again >= needed && again < needed + 10, `${again} calls`);
+
+        const kept = data.get(STORED);
+        release();
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(data.get(STORED), kept);
+    });
+}
+
+for (const thiefStored of [true, false]) {
+    const what = thiefStored ? "stored the index" : "stored nothing";
+    test(`history keeps the logs it waits for when a tab that ${what} takes over`, async (t) => {
+        const data = withStorage(t);
+        await loadIndex(ownRpc());
+        const stored = data.get(STORED);
+        data.clear();
+        reset();
+
+        const turns = withTurns(t);
+        const provider = ownRpc();
+        let history;
+        const targets = [
+            ["marketplace", "Marketplace"],
+            ["text", "TextNFT"],
+            ["image", "ImageNFT"],
+        ].map(([name, file]) => ({
+            contract: new ethers.Contract(
+                fixture.contracts[name].address,
+                abi(file),
+                provider
+            ),
+            fromBlock: fixture.contracts[name].firstBlock,
+        }));
+        provider.failLogs = () => {
+            if (provider.counts.getLogs === 20) {
+                history = scanContracts(targets, HEAD);
+            }
+            if (provider.counts.getLogs === 60) {
+                if (thiefStored) data.set(STORED, stored);
+                turns.rob();
+            }
+            return null;
+        };
+        const { state } = await loadIndex(provider);
+        assert.equal(turns.granted, 2);
+        assert.equal(Object.keys(state.events).length, 15);
+        assert.equal((await history).flat().length, ALL_LOGS.length);
+        // Every range once, then the last blocks for history and for the index.
+        assert.equal(provider.counts.getLogs, RANGES + 2);
+        for (const { contract, fromBlock } of targets) {
+            await queryFilterChunked(contract, {}, fromBlock, HEAD);
+        }
+        assert.equal(provider.counts.getLogs, RANGES + 2);
+    });
+}
+
+test("a scanning tab is never silent for longer than one call takes to fail", async (t) => {
+    withStorage(t);
+    const turns = withTurns(t);
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    t.mock.method(performance, "now", Date.now);
+    // Every read takes 45 s, just under what it takes to fail, except the ranges
+    // after the first four. Silence for 60 s would let two visible tabs take over
+    // in turns.
+    const provider = ownRpc();
+    for (const read of ["getBlockNumber", "getLogs", "call", "receipt"]) {
+        const answer = provider[read];
+        provider[read] = async (...args) => {
+            if (read !== "getLogs" || provider.counts.getLogs < 4) {
+                await new Promise((resolve) => setTimeout(resolve, 45000));
+            }
+            return answer(...args);
+        };
+    }
+    let ended = null;
+    loadIndex(provider).then((value) => (ended = value));
+    for (let i = 0; i < 2000 && !ended; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+        t.mock.timers.tick(500);
+    }
+    assert.equal(ended.state.lastIndexedBlock, HEAD);
+    const gaps = turns.heardAt.slice(1).map((at, i) => at - turns.heardAt[i]);
+    // The head, the first ranges, 3 creators, then 3 reads for each of 2 sales.
+    assert.equal(gaps.filter((gap) => gap > 40000).length, 11);
+    assert.ok(Math.max(...gaps) < 50000, `silent for ${Math.max(...gaps)} ms`);
 });

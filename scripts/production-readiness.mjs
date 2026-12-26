@@ -197,8 +197,8 @@ const probes = {
             throw new Error("discovery is bounded by a token-id window again");
         }
         notes.push(
-            "discovery: the index is folded per browser tab from chain logs. There is no shared " +
-                "server-side index, so every cold load repeats this scan (VN-INDEX-001)."
+            "discovery: each browser folds the index from chain logs and keeps it. There is no shared " +
+                "server-side index, so every first visit repeats this scan (VN-INDEX-001)."
         );
         return `${marketplaceLogs.length} marketplace log(s) over ${head - Number(config.firstBlocks.v1.marketplace)} blocks, ${listed.length} listing event(s)`;
     },

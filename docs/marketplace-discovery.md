@@ -100,14 +100,18 @@ Measured in `test/indexLoader.test.mjs` against the complete chain-207 log
 fixture at head 14724734:
 
 - Cold load: **125** `eth_getLogs` (one per range of 100,001 blocks, each asking
-  for all three contracts), 1 `eth_blockNumber`, **8** `eth_call` and **2**
+  for all three contracts), 2 `eth_blockNumber` (a long scan through our own RPC
+  reads it again when its turn comes; a wallet's makes 1), **8** `eth_call` and **2**
   `eth_getTransactionReceipt`. The calls are 3 `authorOf` (one per token ever
   sighted), 2 `platformFeePercentage` and 2 `royaltyInfo` (one pair per sale, at
   that sale's block), and 1 `textURI` (one per listed text token).
-- Warm load in the same session: **1** `eth_getLogs` — the reorg-rescan range —
-  and **0** `eth_call` and **0** receipts, because `eventScan`
-  caches each contract's decoded pass while creators, settlements and formats
-  are resolved once and kept.
+- Refresh in the same tab: **1** `eth_getLogs` — the reorg-rescan range —
+  and **0** `eth_call` and **0** receipts, because the scan starts from the last
+  indexed block, while creators, settlements and formats are resolved once and
+  kept.
+- Reload, or a new tab: ceil((L + 128) / 100,001) `eth_getLogs` for L new blocks,
+  which is **1** for up to 99,873 of them (10.5 to 11.5 days at the measured
+  rates), plus 1 `textURI` per listed text token. See *The Stored Index*.
 
 The 100000-block range is bought by the `address` filter. Measured 2026-09-02
 on chain 207 and chain 206 alike, the node caps an `eth_getLogs` carrying
@@ -125,8 +129,73 @@ Concurrent consumers share one pass: the marketplace and profile routes both
 call `loadIndex`, and two simultaneous cold scans would double the cost for
 identical data.
 
-`eventScan`'s cache lives for the lifetime of the tab. There is no shared
-server-side store and no ingestion independent of a page load.
+## The Stored Index
+
+`src/common/indexCache.js` keeps the serialized state in this browser after each
+scan, in IndexedDB. If that fails, the index lives only in the tab's memory. A
+store that does not answer within 2 s is not asked again until the page is
+reloaded. An answer that comes later changes nothing, unless the browser was already
+writing by then. The next load folds the last 128 blocks and everything since on top
+of the index. There is still no shared server-side store and no ingestion
+independent of a page load.
+
+**It is deleted, and the chain scanned again, if anything about it is doubtful:**
+another schema version, chain, contract address or first block; text that is
+damaged or does not match its digest; a field that is missing or not a valid amount,
+address or number; a fee split of no sale; a contract that was not scanned from its
+first block to the last one; or a last block more than 128 past the chain's head.
+Up to 128 past the head, the node that answered is behind the one that was
+scanned: the index is shown as it is, with no scan.
+
+**What is never stored:**
+
+- Anything read through a wallet's own RPC, because those answers are unchecked.
+  Such a tab can start from the stored index. It cannot change or delete it, and
+  going back to our RPC drops what the wallet answered.
+- An empty or zero-address creator, or a fee split whose receipt was missing. A
+  node may have been asked before it had the block, so the next load asks again,
+  also in the same tab.
+- Anything from a tab whose node is behind the index it holds. It scans nothing, so
+  it cannot tell whether that index is still what the chain says.
+
+**Which copy counts.** Each stored copy has a random id, and a scan replaces only the
+copy it started from. If another tab has stored one meanwhile, the scan stores
+nothing and reads the last blocks again on top of that one, at most three times in
+one load. So every stored copy comes from a scan that began after the copy before it
+was stored, and an answer that arrives late cannot undo what another tab corrected.
+A tab uses its own copy while the stored one is the same, or the one it was made
+from, or there is none. Reading, comparing and writing are one transaction. If a
+copy cannot be stored, the one it would have replaced is deleted. A copy that was
+deleted during a scan is not stored by it.
+
+**A warm index can know more than a new scan.** A fee split that was read is kept,
+although the RPC may no longer answer for the block of that sale. A scan from the
+start then shows that split as unknown. Apart from this and the block at which a
+creator was read, both give the same state.
+
+**A creator or a format is kept only while its token exists.** The contract gives an
+id once, and deletes the author and the text when the last copy is burnt. A token
+minted within the last 128 blocks is asked about again by the next load.
+
+**Changing what is stored:** raise `INDEX_SCHEMA_VERSION` with any change to what
+`normaliseEvent` records or to the creator and settlement entries.
+`test/indexCache.test.mjs` pins the shape. Changes to the fold itself need
+nothing, because `deserialize` folds again.
+
+**Tabs take turns.** A scan of more than four ranges through our own RPC runs under
+a Web Lock. The other tabs wait, then read the stored index and the last blocks.
+The scanning tab reports progress on a BroadcastChannel. If a visible tab hears
+nothing for 10 s, it takes the lock, and the other tab stops scanning, unless item
+history or `/activity/` in that tab still needs the logs, and waits for its next
+turn. A tab that lost a turn waits 60 s, longer than an unanswered call takes to
+fail, and twice as long after each further turn it loses. Two tabs therefore cannot
+take over from each other forever. Without Web Locks, BroadcastChannel or storage
+that can be written, each tab scans on its own.
+
+**A reorg deeper than 128 blocks is not detected.** What it orphaned stays in the
+stored index over later visits, until the index is deleted for another reason. The
+same goes for logs left out by a node that is more than 128 blocks behind and
+answers a range as if it were complete.
 
 ## Search, Filters, Sort And Paging
 
@@ -247,8 +316,8 @@ chain-207 fixture and the two real purchase receipts:
 
 ## Remaining Gaps
 
-- No shared server-side store and no ingestion off a page load, so the index is
-  session-scoped. `serialize`/`deserialize` exist on the indexer but are unwired.
+- No shared server-side store and no ingestion off a page load, so each browser
+  scans the chain once for itself.
 - `/activity/` and `/nft/` still read `history.js` directly rather than the index.
 - Settlement resolution is three round trips per sale, resolved on demand. Past
   a few hundred sales the legs want indexing from receipts in the scan itself.

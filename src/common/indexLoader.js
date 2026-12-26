@@ -2,7 +2,15 @@ import { ethers } from "ethers";
 import config from "../config";
 import { v1 } from "./abi";
 import { formatError, isTransportFailure } from "./error";
-import { readWithRetry, REORG_RESCAN_DEPTH, scanContracts } from "./eventScan";
+import {
+    checkRunningScans,
+    MAX_LOG_BLOCK_RANGE,
+    readWithRetry,
+    REORG_RESCAN_DEPTH,
+    scanContracts,
+    _resetLogCache,
+} from "./eventScan";
+import { readStoredIndex, scanInTurn, storeIndex } from "./indexCache";
 import {
     annotateSale,
     emptyState,
@@ -11,8 +19,10 @@ import {
     resolveCreators,
     rewind,
     tokenKey,
+    withoutEarlyReads,
 } from "./indexer";
 import { deriveTokenType } from "./nftInfo";
+import { retriesItself } from "./rpcPacer";
 import { tokenAddressToId } from "./user";
 import { formatTokenAmount } from "./utils";
 
@@ -25,9 +35,10 @@ import { formatTokenAmount } from "./utils";
  * plus the block it is current to — so a page can say how fresh its view is
  * instead of implying it is live.
  *
- * The index lives for the lifetime of the tab. There is no shared server-side
- * store and no ingestion independent of a page load, and nothing here should be
- * read as claiming them.
+ * The index is kept in this browser (indexCache.js), so a later visit reads only
+ * the blocks since, and the last 128 before them again. There is no shared
+ * server-side store and no ingestion independent of a page load, and nothing here
+ * should be read as claiming them.
  */
 const SCANNED = ["marketplace", "text", "image"];
 
@@ -43,17 +54,34 @@ const ERC20_TRANSFER = new ethers.utils.Interface([
     "event Transfer(address indexed from, address indexed to, uint256 value)",
 ]);
 
-let indexState = null;
-let inflight = null;
-// Content type per token. Not folded state: it comes from `textURI`, a read,
-// and lives here rather than in the indexer because only the listing card
-// consumes it.
-let formatCache = {};
+/** The first block of the contract that was deployed first. */
+const FIRST_BLOCK = Math.min(
+    ...SCANNED.map((name) => config.firstBlocks.v1[name])
+);
+
+/** A scan of more ranges than this waits for its turn among the open tabs. */
+const RANGES_WITHOUT_A_TURN = 4;
+
+/** How often one load scans because other tabs keep storing an index. */
+const MAX_SCANS = 3;
+
+// The index this tab holds: { state, storedId, fromWallet, formats }.
+//
+// `storedId` is the id under which it is stored. If it is not, it is the id of the
+// copy that was stored when its scan started, or null.
+//
+// `fromWallet` says whether any part of it was read through a wallet's RPC. Those
+// answers are unchecked, so they are never stored and our RPC never adds to them.
+//
+// `formats` is the content type per token. Not folded state: it comes from
+// `textURI`, a read, and only the listing card consumes it.
+let index = null;
+// The load under way: { provider, result }.
+let load = null;
 
 export function _resetIndex() {
-    indexState = null;
-    inflight = null;
-    formatCache = {};
+    index = null;
+    load = null;
 }
 
 /**
@@ -61,24 +89,39 @@ export function _resetIndex() {
  *
  * Concurrent callers share one pass — the marketplace and profile routes both
  * want the same index, and two simultaneous cold scans would double the ~135
- * range requests for identical data. A later call re-reads only the delta:
- * eventScan caches each contract's decoded pass, and `ingest` is set-assignment
- * on the canonical event id, so re-folding what is already indexed is free and
- * cannot double-count.
+ * range requests for identical data. A later call re-reads only the delta: it
+ * scans from the last indexed block, less the depth of a reorg. `ingest` is
+ * set-assignment on the canonical event id, so folding what is already indexed
+ * again cannot double-count.
+ *
+ * A load through a wallet's RPC is not shared with a caller that uses our own:
+ * the wallet may have been disconnected because of what it answers.
  *
  * Rejects with a message fit to show: the pages render it as it is.
  */
 export async function loadIndex(readProvider) {
-    if (!inflight) {
-        inflight = refresh(readProvider)
+    if (
+        !load ||
+        (retriesItself(readProvider) && !retriesItself(load.provider))
+    ) {
+        const started = { provider: readProvider };
+        load = started;
+        started.result = refresh(readProvider, (next) => {
+            // A load that another one replaced leaves this tab's index alone.
+            if (load === started) {
+                index = next;
+            }
+        })
             .catch((error) => {
                 throw new Error(loadFailure(error));
             })
             .finally(() => {
-                inflight = null;
+                if (load === started) {
+                    load = null;
+                }
             });
     }
-    return inflight;
+    return load.result;
 }
 
 function loadFailure(error) {
@@ -89,11 +132,176 @@ function loadFailure(error) {
     return INDEX_BUSY;
 }
 
-async function refresh(readProvider) {
-    const headBlock = await readWithRetry(readProvider, () =>
-        readProvider.getBlockNumber()
+async function refresh(readProvider, keep) {
+    const { state, formats, headBlock } = await currentIndex(
+        readProvider,
+        keep
     );
+    return {
+        state,
+        headBlock,
+        formats: await resolveFormats(state, formats, readProvider),
+    };
+}
 
+async function currentIndex(readProvider, keep) {
+    const readHead = () =>
+        readWithRetry(readProvider, () => readProvider.getBlockNumber());
+
+    const ownRpc = retriesItself(readProvider);
+    const headBlock = await readHead();
+    const start = await startingPoint(headBlock, ownRpc);
+    // Turns keep tabs off one RPC limit and end in a stored index. A wallet's
+    // RPC has neither: its limit is its own, and its answers are not stored.
+    const ranges = Math.ceil(
+        (headBlock + 1 - Math.max(FIRST_BLOCK, resumeFrom(start.state))) /
+            (MAX_LOG_BLOCK_RANGE + 1)
+    );
+    if (!ownRpc || ranges <= RANGES_WITHOUT_A_TURN) {
+        return bringUpToDate(start, headBlock, readProvider, keep, () => {});
+    }
+
+    let turns = 0;
+    return scanInTurn(async (progress) => {
+        turns += 1;
+        if (turns > 1) {
+            // Another tab took over this tab's last scan. Without this, a new
+            // one would wait until every call of the old one has given up. It
+            // still builds on the old one if item history or `/activity/` in
+            // this tab needs that.
+            checkRunningScans();
+        }
+        // Both can have moved on while this tab waited.
+        const head = await readHead();
+        progress();
+        const latest = await startingPoint(head, ownRpc);
+        return bringUpToDate(latest, head, readProvider, keep, progress);
+    });
+}
+
+/** The block a scan that continues `state` starts from. */
+const resumeFrom = (state) =>
+    state.lastIndexedBlock === null
+        ? 0
+        : state.lastIndexedBlock + 1 - REORG_RESCAN_DEPTH;
+
+/**
+ * What a scan starts from: this tab's own index while the stored one is the same
+ * copy, or the one it was made from, or there is none. Any other stored copy was
+ * made by another tab later, maybe after a reorg this tab did not see, so nothing
+ * this tab knew is carried over.
+ */
+async function startingPoint(headBlock, ownRpc) {
+    const stored = await readStoredIndex(headBlock, ownRpc);
+
+    let own = index;
+    if (own && own.state.lastIndexedBlock > headBlock + REORG_RESCAN_DEPTH) {
+        // Further past the head than a reorg reaches: another chain, or bad
+        // data. What eventScan read then is no better.
+        own = null;
+        _resetLogCache();
+    }
+    if (ownRpc && own?.fromWallet) {
+        own = null;
+    }
+    const storedId = stored?.id ?? null;
+    if (own && (!stored || own.storedId === storedId)) {
+        return { ...own, storedId };
+    }
+    return { state: stored?.state ?? emptyState(), storedId, formats: {} };
+}
+
+/**
+ * Scan from `start`, and again from the stored index if another tab has stored
+ * one meanwhile. Each stored copy is then made by a scan that began after the
+ * copy before it was stored, so an answer that arrives late cannot undo what
+ * another tab corrected.
+ */
+async function bringUpToDate(start, headBlock, readProvider, keep, progress) {
+    for (let scans = 1; ; scans += 1) {
+        const { overtaken, ...result } = await extend(
+            start,
+            headBlock,
+            readProvider,
+            keep,
+            progress
+        );
+        // The last result is shown even so. The next load starts from what the
+        // other tab stored.
+        if (!overtaken || scans === MAX_SCANS) {
+            return result;
+        }
+        start = await startingPoint(headBlock, retriesItself(readProvider));
+    }
+}
+
+/**
+ * Bring `start` up to `headBlock` and keep it. Only what was scanned here is
+ * stored: a tab whose node is behind cannot tell whether what it holds is still
+ * on the chain. `progress` is called as answers arrive, and throws once another
+ * tab has taken over the scan. `overtaken` says whether another tab has stored an
+ * index since `start` was read.
+ */
+async function extend(start, headBlock, readProvider, keep, progress) {
+    let { state: next } = start;
+    // A copy, because `resolveFormats` adds to it: `start` can be the index of a
+    // load through our own RPC, and this one may use a wallet's.
+    let formats = { ...start.formats };
+    // A node behind the one that was scanned has nothing to add, and folding to
+    // its head would take away what is already known.
+    const behind = next.lastIndexedBlock > headBlock;
+    if (!behind) {
+        next = await foldTo(headBlock, next, readProvider, progress);
+        // A format is a `textURI` READ, cached per token for the tab's lifetime.
+        // Like a creator, it holds while the token exists: before the blocks
+        // that were scanned again, where the canonical chain can put different
+        // content behind the id, and after them.
+        const before = rewind(start.state, resumeFrom(start.state)).tokens;
+        formats = Object.fromEntries(
+            Object.entries(formats).filter(
+                ([key]) => before[key]?.exists && next.tokens[key]?.exists
+            )
+        );
+    }
+
+    // Creator is `authorOf`, a contract read: neither NFT ABI declares an event
+    // that carries one, so no fold can produce it.
+    //
+    // ponytail: one call per token ever sighted, resolved once and kept on the
+    // state so a revisit costs nothing. Three tokens exist on chain 207; past a
+    // few thousand this wants a multicall rather than a call each.
+    next = await resolveCreators(next, {
+        authorOf: (nftAddress, tokenId) => {
+            progress();
+            return nftContract(nftAddress, readProvider).authorOf(tokenId);
+        },
+    });
+
+    // The fee split of each sale, and (in `refresh`) the content type of each
+    // listed token. Both are reads, both are resolved once and kept, and both
+    // degrade to unknown rather than failing the load: a marketplace with no fee
+    // figures is still a marketplace, and a listing with no stated format is
+    // still for sale. Only the event scans are allowed to fail the whole index.
+    next = await resolveSettlements(next, readProvider, progress);
+
+    progress();
+    // Our RPC never continues a wallet's index: see `startingPoint`.
+    const fromWallet = !retriesItself(readProvider);
+    // Shown now, but asked for again by the next load, here or after a reload.
+    const state = withoutEarlyReads(next);
+    const own = { state, storedId: start.storedId, fromWallet, formats };
+    keep(own);
+    let overtaken = false;
+    if (!fromWallet && !behind) {
+        const result = await storeIndex(state, start.storedId);
+        own.storedId = result.storedId;
+        overtaken = result.overtaken;
+    }
+    return { state: next, formats, headBlock, overtaken };
+}
+
+/** `state` with every contract's events up to `headBlock`. */
+async function foldTo(headBlock, state, readProvider, progress) {
     // All three contracts are read by one scan, which resolves whole or not at
     // all. Ingesting whichever ranges happened to succeed would be a subset the
     // UI cannot tell from the whole marketplace.
@@ -105,9 +313,16 @@ async function refresh(readProvider) {
         ),
         fromBlock: config.firstBlocks.v1[name],
     }));
-    const scans = await scanContracts(targets, headBlock);
+    const scans = await scanContracts(
+        targets.map(({ contract, fromBlock }) => ({
+            contract,
+            fromBlock: Math.max(fromBlock, resumeFrom(state)),
+        })),
+        headBlock,
+        progress
+    );
 
-    let next = indexState ?? emptyState();
+    let next = state;
     // The tail eventScan just re-read is the only part of the chain that can
     // have changed shape. `ingest` adds and overwrites but never removes, so a
     // log the chain has since orphaned would outlive its block; dropping the
@@ -115,18 +330,7 @@ async function refresh(readProvider) {
     // that came back. Rewind AFTER the scans resolve: a rejected scan must
     // leave the previous index whole rather than truncated.
     if (next.lastIndexedBlock !== null) {
-        next = rewind(next, next.lastIndexedBlock + 1 - REORG_RESCAN_DEPTH);
-        // `formatCache` is module state the fold cannot reach, and it caches a
-        // `textURI` READ per token for the tab's lifetime. `rewind` drops the
-        // creator of a token whose whole history it orphaned, for the reason
-        // that applies here too: the canonical chain can put different content
-        // behind that id. Every surviving token keeps its entry, so the cache
-        // still costs one read per token.
-        formatCache = Object.fromEntries(
-            Object.entries(formatCache).filter(
-                (entry) => entry[0] in next.tokens
-            )
-        );
+        next = rewind(next, resumeFrom(next));
     }
     targets.forEach(({ contract, fromBlock }, i) => {
         next = ingest(next, scans[i], {
@@ -135,31 +339,7 @@ async function refresh(readProvider) {
             toBlock: headBlock,
         });
     });
-
-    // Creator is `authorOf`, a contract read: neither NFT ABI declares an event
-    // that carries one, so no fold can produce it.
-    //
-    // ponytail: one call per token ever sighted, resolved once and kept on the
-    // state so a revisit costs nothing. Three tokens exist on chain 207; past a
-    // few thousand this wants a multicall rather than a call each.
-    next = await resolveCreators(next, {
-        authorOf: (nftAddress, tokenId) =>
-            nftContract(nftAddress, readProvider).authorOf(tokenId),
-    });
-
-    // The fee split of each sale, and the content type of each listed token.
-    // Both are reads, both are resolved once and kept, and both degrade to
-    // unknown rather than failing the load: a marketplace with no fee figures
-    // is still a marketplace, and a listing with no stated format is still for
-    // sale. Only the event scans above are allowed to fail the whole index.
-    next = await resolveSettlements(next, readProvider);
-
-    indexState = next;
-    return {
-        state: next,
-        headBlock,
-        formats: await resolveFormats(next, readProvider),
-    };
+    return next;
 }
 
 /**
@@ -184,11 +364,11 @@ async function refresh(readProvider) {
  * and the ERC-20 legs the buyer actually paid must agree, and `legsAgree`
  * records whether they did.
  *
- * ponytail: three round trips per sale, resolved once per session. Two sales
+ * ponytail: three round trips per sale, resolved once and stored. Two sales
  * exist on chain 207. Past a few hundred this wants the settlement legs indexed
  * from receipts in the scan itself rather than resolved on demand.
  */
-async function resolveSettlements(state, readProvider) {
+async function resolveSettlements(state, readProvider, progress) {
     const marketplace = new ethers.Contract(
         config.contractAddresses.v1.marketplace,
         v1.marketplace,
@@ -200,17 +380,22 @@ async function resolveSettlements(state, readProvider) {
         if (next.settlements[sale.id]) {
             continue;
         }
+        progress();
         try {
             const blockTag = sale.blockNumber;
+            // One read can take 46 s to fail, so each is reported. If another
+            // tab has taken over, this throws and so does the next sale's call.
             const platformFeeBps = await marketplace.platformFeePercentage({
                 blockTag,
             });
+            progress();
             const total = ethers.BigNumber.from(sale.price).mul(sale.amount);
             const remainder = total.sub(total.mul(platformFeeBps).div(10000));
             const [royaltyReceiver, royaltyAmount] = await nftContract(
                 sale.nftAddress,
                 readProvider
             ).royaltyInfo(sale.tokenId, remainder, { blockTag });
+            progress();
 
             next = annotateSale(next, sale.id, {
                 platformFeeBps,
@@ -229,9 +414,13 @@ async function resolveSettlements(state, readProvider) {
 
 /** The ERC-20 legs the buyer paid for one sale, from that sale's own receipt. */
 async function receiptLegs(readProvider, sale) {
-    const receipt = await readProvider.getTransactionReceipt(
-        sale.transactionHash
-    );
+    // ethers' getTransactionReceipt would also read the head block, for a count
+    // of confirmations: a second call that `progress` could not report. The
+    // network check is the one it makes, in case a wallet has switched chains.
+    await readProvider.getNetwork();
+    const receipt = await readProvider.send("eth_getTransactionReceipt", [
+        sale.transactionHash,
+    ]);
     const paymentToken = String(sale.paymentToken).toLowerCase();
     const buyer = String(sale.buyer).toLowerCase();
 
@@ -265,31 +454,31 @@ async function receiptLegs(readProvider, sale) {
  * ponytail: one read per distinct listed token, cached for the session. Fine
  * at three tokens; a multicall if a real catalogue ever lists thousands.
  */
-async function resolveFormats(state, readProvider) {
+async function resolveFormats(state, formats, readProvider) {
     for (const listing of Object.values(state.listings)) {
         if (listing.amount <= 0 || !RENDERABLE.includes(listing.nftType)) {
             continue;
         }
         const key = tokenKey(listing.nftAddress, listing.tokenId);
-        if (key in formatCache) {
+        if (key in formats) {
             continue;
         }
         if (listing.nftType === "image") {
-            formatCache[key] = "image";
+            formats[key] = "image";
             continue;
         }
         try {
-            formatCache[key] = deriveTokenType(
+            formats[key] = deriveTokenType(
                 await nftContract(listing.nftAddress, readProvider).textURI(
                     listing.tokenId
                 )
             );
         } catch (e) {
             // An unreadable URI is an unknown format, never a guessed one.
-            formatCache[key] = null;
+            formats[key] = null;
         }
     }
-    return { ...formatCache };
+    return { ...formats };
 }
 
 function nftContract(nftAddress, readProvider) {
