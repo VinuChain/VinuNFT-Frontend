@@ -80,7 +80,12 @@ export function followFocus(leaveHeader) {
         } else {
             seen = null;
         }
-        if (pressed.size || (inside && node.matches(":active"))) return;
+        if (
+            pressed.size ||
+            (inside &&
+                (node.matches(":active") || inside.body?.matches(":active")))
+        )
+            return;
 
         if (tab) {
             tab = false;
@@ -96,18 +101,28 @@ export function followFocus(leaveHeader) {
             target = null;
             return;
         }
-        // The browser can restore its own scroll after the first frame.
+        // Inside the sandbox a wheel or Page Down may scroll the page
+        // without sending it an event. Place each new link just once.
+        // On the page the browser can restore its scroll after one frame.
         if (!until) until = performance.now() + 200;
         if (performance.now() < until) {
             scrollClear(node, control);
-            schedule();
+            if (inside) target = null;
+            else schedule();
         } else {
             target = null;
         }
     }
 
     function onKey({ type, key, target: from }) {
-        if (key !== "Tab") return;
+        if (key !== "Tab") {
+            if (
+                type === "keydown" &&
+                !["Alt", "Control", "Meta", "Shift"].includes(key)
+            )
+                holdStill();
+            return;
+        }
         // Only keyup reaches the page from the browser bar or a frame.
         if (type === "keydown") last = from;
         else if (pressed.size) return;

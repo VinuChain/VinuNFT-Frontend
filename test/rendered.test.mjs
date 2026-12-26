@@ -2928,7 +2928,9 @@ for (const action of ["a mouse press", "a wheel scroll", "Page Down"])
                                     buttons: 1,
                                 });
                             else if (action === "Page Down")
-                                send(KeyboardEvent, "keydown", { key: "PageDown" });
+                                send(KeyboardEvent, "keydown", {
+                                    key: "PageDown",
+                                });
                             else send(WheelEvent, "wheel", { deltaY: 48 });
                             hide();
                             const before = scrollY;
@@ -2948,7 +2950,52 @@ for (const action of ["a mouse press", "a wheel scroll", "Page Down"])
     );
 
 test(
-    "a wheel scroll under an open error keeps the next Tab in a text NFT working",
+    "Tab in a text NFT respects a wheel scroll over the focused frame",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, links, fail } = await openTextNft({
+            width: 1280,
+            height: 650,
+        });
+        try {
+            await tabIntoFrame(page, links.first());
+            await page.mouse.move(400, 350);
+            const link = await lookIntoFrame(page, "a", 1);
+            await page.evaluate((y) => scrollBy(0, y - 40), link.y);
+            await page.keyboard.press("Tab");
+            // Scroll as soon as the second link clears the sticky header.
+            await page.waitForFunction(
+                () => {
+                    const frame = document.activeElement;
+                    const doc = frame.contentDocument;
+                    const second = doc.querySelectorAll("a")[1];
+                    return (
+                        doc.activeElement === second &&
+                        frame.getBoundingClientRect().top +
+                            frame.clientTop +
+                            second.getBoundingClientRect().top >=
+                            80
+                    );
+                },
+                null,
+                { timeout: CONDITION_TIMEOUT }
+            );
+            const before = await page.evaluate(() => scrollY);
+            await page.mouse.wheel(0, 60);
+            const after = await scrolledTo(page);
+            assert.ok(
+                after > before + 15,
+                `wheel reversed: ${before} to ${after}`
+            );
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a wheel scroll on the page under an open error keeps the next Tab in a text NFT working",
     { skip: !hasBuild },
     async () => {
         const { page, context, links, fail } = await openTextNft({

@@ -1,33 +1,50 @@
-name: Manual scroll on frame links
+name: Error strip review round 9
+
 on:
   push:
     branches: [tmp/123-proof]
+
 permissions:
   contents: read
-  actions: read
+
 jobs:
-  signals:
+  changed:
+    name: Build without release adjustment or frame observation after wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: |
+          sed -i '/if (!pressed.delete(pointerId) || pressed.size) return;/a\        window.pendingFrameLink = target?.contentDocument?.activeElement?.textContent;' src/common/keepInView.js
+          sed -i '/if (!pressed.delete(pointerId) || pressed.size) return;/a\        tab = false; target = null;' src/common/keepInView.js
+          sed -i 's/listen("wheel", holdStill);/listen("wheel", () => { holdStill(); cancelAnimationFrame(frame); frame = null; });/' src/common/keepInView.js
+          git diff -- src/common/keepInView.js
+          timeout 600 yarn build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: removed
+          path: public
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  mutations:
+    name: Removed release adjustment and wheel observer (${{ matrix.browser }})
+    needs: changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         browser: [chromium, firefox, webkit]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 2
-      - name: Check the source against the existing build
-        run: |
-          test "$(git rev-parse HEAD^)" = ec52d4b7ed21f3a85b0aee47bcccd0a049d23c9c
-          git diff --exit-code HEAD^ -- src static
       - uses: ./.github/actions/setup
       - uses: actions/download-artifact@v8
         with:
-          name: public
+          name: removed
           path: public
-          run-id: 51924741869
-          github-token: ${{ github.token }}
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - name: Launch the selected browser
         run: |
@@ -48,7 +65,60 @@ jobs:
           }
           JS
           grep -c "await noTouch(page);" test/rendered.test.mjs
-      - name: Scroll during adjustment
+      - name: Confirm regressions
+        run: |
+          sed -i '/const top = await tabIntoFrame(page, links.first());/a\            console.log("RELEASE", await page.evaluate(() => window.pendingFrameLink || "no link pending"));' test/rendered.test.mjs
+          sed -i '/await pen(page, "pointerup", 0);/a\            console.log("RELEASE target", await page.evaluate(() => window.pendingFrameLink || "no link pending"));' test/rendered.test.mjs
+          node --import tsx --test --test-reporter=tap --test-timeout=90000 --test-name-pattern='^Tab during a pen .*after pointerup|^a wheel scroll on|^Tab into a text NFT during' test/rendered.test.mjs >cases.tap && exit 1
+          grep -E 'RELEASE|^not ok|error: |expected:|actual:|# (pass|fail)' cases.tap
+          grep -F 'field still under header after release' cases.tap
+          grep -E '^not ok [0-9]+ - a wheel scroll on' cases.tap
+          grep -E '^not ok [0-9]+ - Tab into a text NFT during' cases.tap
+          grep -q '^# fail 3$' cases.tap
+
+  browsers:
+    name: All 70 checks (${{ matrix.browser }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: public
+          path: public
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Launch the selected browser
+        run: |
+          sed -i 's/const { chromium } = await import("playwright");/const { ${{ matrix.browser }}: chromium } = await import("playwright");/' test/helpers/browserHarness.mjs
+          grep -F '${{ matrix.browser }}: chromium' test/helpers/browserHarness.mjs
+      - if: matrix.browser == 'webkit'
+        run: |
+          sed -i 's/^\( *\)await routeOffline(page, origin/\1await noTouch(page);\n&/' test/rendered.test.mjs
+          cat >> test/rendered.test.mjs <<'JS'
+          function noTouch(page) {
+              return page.addInitScript(() => {
+                  const make = Document.prototype.createEvent;
+                  Document.prototype.createEvent = function (type) {
+                      if (type === "TouchEvent") throw new DOMException("no", "NotSupportedError");
+                      return make.call(this, type);
+                  };
+              });
+          }
+          JS
+          grep -c "await noTouch(page);" test/rendered.test.mjs
+      - name: Run every error case
+        run: |
+          set -o pipefail
+          node --import tsx --test --test-reporter=tap --test-timeout=600000 --test-name-pattern='an error on|open error|header stays|reached by keyboard|^Tab ' test/rendered.test.mjs | tee cases.tap
+          grep -q '^# pass 70$' cases.tap
+      - name: Input reaching the sandbox
+        if: always()
         run: |
           cat >> test/rendered.test.mjs <<'JS'
           for (const input of ['wheel', 'PageDown']) test('physical '+input,{timeout:35000}, async () => {
@@ -79,5 +149,151 @@ jobs:
           JS
           node --import tsx --test --test-reporter=tap --test-timeout=130000 --test-name-pattern='^Page Down|^physical ' test/rendered.test.mjs > cases.tap || true
           grep -E 'SIGNAL|^not ok|^ok .* (Page Down|physical )|error: |actual: |expected: |^# (pass|fail)' cases.tap | tail -24
-          grep -q 'after 1 frames' cases.tap
           test "$(grep -c '^# SIGNAL' cases.tap)" = 2
+          grep -E '^ok [0-9]+ - physical wheel' cases.tap
+          if [ "${{ matrix.browser }}" != webkit ]; then grep -E '^ok [0-9]+ - physical PageDown' cases.tap; fi
+      - name: Check deadlines with frames stopped and with the timer removed
+        if: always()
+        run: |
+          cat >> test/rendered.test.mjs <<'JS'
+          test("frame deadline", {timeout:12000}, async () => {
+            const page = await browser.newPage();
+            try {
+              await installFrameWait(page);
+              await page.evaluate(() => {window.requestAnimationFrame = () => 1;});
+              const start = Date.now();
+              const timed = count => assert.rejects(page.evaluate(n=>window.waitForFrames(n),count), /animation frames timed out/);
+              await Promise.all([timed(1),timed(3),timed(5),assert.rejects(scrolledTo(page),/scroll did not settle/)]);
+              const elapsed = Date.now()-start;
+              console.log("Timeout ms",elapsed);
+              assert.ok(elapsed>=4900 && elapsed<8000);
+            } finally {await page.close();}
+          });
+          JS
+          run_check() { node --import tsx --test --test-reporter=tap --test-name-pattern='^frame deadline' test/rendered.test.mjs > timing.tap; }
+          run_check || { tail -50 timing.tap; exit 1; }
+          tail -20 timing.tap
+          grep -q '^# pass 1$' timing.tap
+          sed -i 's/reject(new Error("animation frames timed out"));/return;/' test/rendered.test.mjs
+          if run_check; then exit 1; fi
+          tail -38 timing.tap
+          grep -E 'test timed out|testTimeoutFailure' timing.tap
+  checks:
+    name: Lint, unit tests, audit and deployed truth
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ci-checks-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: yarn lint
+      # Runs without a build, exactly as it did before the build step in the
+      # old serial job, so the CSP and rendered tests skip themselves here and
+      # run for real in the build and rendered jobs.
+      - run: yarn test
+      - run: yarn audit:triage
+      - name: Verify deployed contract truth (addresses, first blocks, ABI/deployment agreement)
+        run: yarn verify:deployed
+
+  build:
+    name: Build and verify the CSP
+    runs-on: ubuntu-latest
+    # Above the build step's own 10 minute ceiling, so that one reports first.
+    timeout-minutes: 15
+    concurrency:
+      group: ci-build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          save-cache: "true"
+      # Timed, and capped well above the ~90s a clean build takes here: this
+      # catches a build that has structurally blown up, not a slow runner.
+      - name: Build (fails past a 10 minute ceiling)
+        run: time timeout 600 yarn build
+      # Must run after the build: the policy is injected into public/ by
+      # add_csp.js, so before it there is nothing to check and the CSP tests
+      # skip themselves.
+      - name: Verify the injected Content-Security-Policy
+        run: yarn verify:csp
+      # The rendered shards test this exact build, CSP included, rather than
+      # rebuilding it.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: public
+          path: public
+          include-hidden-files: true
+          if-no-files-found: error
+          # A full re-run uploads again under the same name.
+          overwrite: true
+          # As long as GitHub allows re-runs: "Re-run failed jobs" does not
+          # rebuild, so the shards need this artifact to still exist.
+          retention-days: 30
+
+  rendered:
+    name: Rendered pages, mobile layout and accessibility (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ci-rendered-${{ matrix.shard }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The shard count is strategy.job-total, so changing this list is the
+        # only edit needed; scripts/rendered-shards.mjs splits the files.
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: public
+          path: public
+      # The rendered tests skip themselves when there is no build, so a missing
+      # artifact must fail here instead of passing as all-skipped.
+      - name: Require the production build
+        run: |
+          if [ ! -f public/index.html ]; then
+            echo "::error::public/index.html is missing: the build artifact did not arrive"
+            exit 1
+          fi
+      - name: Read the Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
+      # System libraries always come from apt; the browser download is skipped
+      # when the cache already holds this Playwright version's Chromium.
+      - name: Install Chromium for rendered checks
+        run: npx playwright install --with-deps chromium
+      - if: matrix.shard == 1 && steps.browsers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browsers.outputs.cache-primary-key }}
+      - name: Verify rendered pages, mobile layout and accessibility basics
+        run: node scripts/rendered-shards.mjs ${{ strategy.job-index }} ${{ strategy.job-total }}
+
+  frontend:
+    name: frontend
+    if: always()
+    needs: [checks, build, rendered]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every CI job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "checks, build, rendered: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::a CI job did not succeed ($r)"; exit 1; }
+          done
