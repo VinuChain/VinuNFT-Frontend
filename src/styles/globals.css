@@ -1217,9 +1217,10 @@ input[type="radio"] {
 
 /* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
  * error (25), the header with its menu (30), dialogs (40), tooltips (999),
- * toasts (9999), the wallet picker while an error is open (10000), the Markdown
- * editor when it fills the screen (99999). `body` makes these outrank Bulma's
- * own rules in any order. White is 5.6:1 on this red. */
+ * toasts (9999), the buy dialog (10000, BuyModal.js) and, while an error is
+ * open, the wallet picker (10000), the Markdown editor when it fills the screen
+ * (99999). `body` makes these outrank Bulma's own rules in any order. White is
+ * 5.6:1 on this red. */
 body .message.is-danger {
     align-items: flex-end;
     background: #c8203f;
