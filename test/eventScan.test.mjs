@@ -496,12 +496,49 @@ test("scanContracts: reports the answers of a scan it waits for, which goes on i
         );
         const ends = Promise.allSettled(scans);
         assert.equal((await history).length, 1);
-        assert.ok(Math.min(...heard) >= 147, `heard ${heard}`);
+        // One that has thrown is not told again.
+        assert.ok(
+            heard.every((n) => (refuses ? n === 1 : n >= 147)),
+            `heard ${heard}`
+        );
         assert.deepEqual(
             (await ends).map(({ status }) => status),
             Array(2).fill(refuses ? "rejected" : "fulfilled")
         );
     }
+});
+
+test("scanContracts: a scan stopped by its caller goes on for the reads that wait for it", async () => {
+    const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
+    const targets = [{ contract: c, fromBlock: 0 }];
+    // One read takes the scan's logs as they are, the other adds the next block.
+    for (const more of [0, 1]) {
+        _resetLogCache();
+        c.asked.length = 0;
+        let answered = 0;
+        const scan = scanContracts(targets, HEAD_AT_AUDIT, () => {
+            answered += 1;
+            throw new Error("taken over");
+        });
+        const read = queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT + more);
+        await assert.rejects(scan, { message: "taken over" });
+        assert.equal(answered, 1, "its caller is not told again");
+        assert.equal((await read).length, 1);
+        assert.equal(c.asked.length, 148 + more);
+    }
+
+    // A read that waits, but has been stopped itself, needs nothing.
+    _resetLogCache();
+    c.asked.length = 0;
+    const stop = () => {
+        throw new Error("taken over");
+    };
+    const ends = await Promise.allSettled([
+        scanContracts(targets, HEAD_AT_AUDIT, stop),
+        scanContracts(targets, HEAD_AT_AUDIT + 1, stop),
+    ]);
+    assert.ok(ends.every(({ status }) => status === "rejected"));
+    assert.ok(c.asked.length <= 2 * (1 + SCAN_CONCURRENCY));
 });
 
 test("scanContracts: reports each answered range, and stops when the report throws", async () => {

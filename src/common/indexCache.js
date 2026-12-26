@@ -242,7 +242,7 @@ export const SILENCE_LIMIT_MS = 10000;
  * The same, for a tab that has lost its turn once. A call the RPC never answers
  * takes 46 s to fail with its retries. Two visible tabs that took over from each
  * other sooner than that would never get to show the error. The limit doubles
- * with each further turn lost, so that no longer silence can repeat that either.
+ * with each further turn lost, so a longer silence cannot repeat it either.
  */
 export const SECOND_SILENCE_LIMIT_MS = 60000;
 

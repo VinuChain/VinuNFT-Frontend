@@ -100,8 +100,8 @@ Measured in `test/indexLoader.test.mjs` against the complete chain-207 log
 fixture at head 14724734:
 
 - Cold load: **125** `eth_getLogs` (one per range of 100,001 blocks, each asking
-  for all three contracts), 1 `eth_blockNumber` (2 in a browser with Web Locks,
-  which reads it again when its turn comes), **8** `eth_call` and **2**
+  for all three contracts), 2 `eth_blockNumber` (a long scan through our own RPC
+  reads it again when its turn comes; a wallet's makes 1), **8** `eth_call` and **2**
   `eth_getTransactionReceipt`. The calls are 3 `authorOf` (one per token ever
   sighted), 2 `platformFeePercentage` and 2 `royaltyInfo` (one pair per sale, at
   that sale's block), and 1 `textURI` (one per listed text token).
@@ -160,14 +160,15 @@ A lower block never replaces a higher one, so two tabs can both write.
 `test/indexCache.test.mjs` pins the shape. Changes to the fold itself need
 nothing, because `deserialize` folds again.
 
-**Tabs take turns.** A scan of more than four ranges runs under a Web Lock. The
-other tabs wait, then read the stored index and the last blocks. The scanning tab
-reports progress on a BroadcastChannel. If a visible tab hears nothing for 10 s,
-it takes the lock, and the other tab stops scanning and waits for its next turn. A
-tab that lost a turn waits 60 s, longer than an unanswered call takes to fail, and
-twice as long after each further turn it loses. Two tabs therefore cannot take over
-from each other forever. Without Web Locks, BroadcastChannel or storage that can be
-written, each tab scans on its own.
+**Tabs take turns.** A scan of more than four ranges through our own RPC runs under
+a Web Lock. The other tabs wait, then read the stored index and the last blocks.
+The scanning tab reports progress on a BroadcastChannel. If a visible tab hears
+nothing for 10 s, it takes the lock, and the other tab stops scanning, unless item
+history or `/activity/` in that tab still needs the logs, and waits for its next
+turn. A tab that lost a turn waits 60 s, longer than an unanswered call takes to
+fail, and twice as long after each further turn it loses. Two tabs therefore cannot
+take over from each other forever. Without Web Locks, BroadcastChannel or storage
+that can be written, each tab scans on its own.
 
 **A reorg deeper than 128 blocks is not detected.** What it orphaned stays in the
 stored index over later visits, until the index is deleted for another reason. The

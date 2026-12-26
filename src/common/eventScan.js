@@ -169,6 +169,9 @@ export function _resetLogCache() {
     logCache.clear();
 }
 
+/** Waits for a pass on behalf of a read that no one can stop. */
+const needsAll = () => {};
+
 /** `targets` is [{ contract, fromBlock }]; resolves to one list per target. */
 function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     const keys = targets.map(
@@ -194,22 +197,35 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     // from "nothing happened". It still reuses everything below the rescan
     // window, so the cost is the same one tail pass a head advance would buy.
     if (!rescanTail && pending.every((entry) => entry?.toBlock >= toBlock)) {
+        pending.forEach((entry) => entry.waiting.add(needsAll));
         return Promise.all(pending.map((entry) => entry.promise));
     }
 
-    // A pass waits for the ones it continues. Their answers count as its own
-    // progress, but if its caller throws at one, only this pass ends, and at its
-    // own next answer.
+    // Whoever waits for this pass hears of each of its answers, as its own
+    // progress. If `onRange` throws, this pass goes on for as long as one of them
+    // still needs its logs, and only the caller of this one gets the error.
     const waiting = new Set();
+    let stopped = null;
     const answered = () => {
+        let needed = false;
         waiting.forEach((tell) => {
             try {
                 tell();
+                needed = true;
             } catch (e) {
-                // See above.
+                // Its own caller has stopped it, and nothing waits for it.
             }
         });
-        onRange?.();
+        try {
+            if (!stopped) {
+                onRange?.();
+            }
+        } catch (error) {
+            stopped = { error };
+        }
+        if (stopped && !needed) {
+            throw stopped.error;
+        }
     };
     pending.forEach((entry) => entry?.waiting.add(answered));
 
@@ -256,7 +272,12 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
             logCache.set(key, entry);
             return entry.promise;
         })
-    );
+    ).then((events) => {
+        if (stopped) {
+            throw stopped.error;
+        }
+        return events;
+    });
 }
 
 async function fetchContractEvents(

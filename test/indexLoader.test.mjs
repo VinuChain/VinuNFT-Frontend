@@ -1278,6 +1278,25 @@ test("nothing this tab knew is added to an index that another tab stored", async
     assert.equal(after.formats["text:1"], "text/html");
 });
 
+test("a wallet that switches chains before a receipt is read leaves the fee split unknown", async (t) => {
+    withStorage(t);
+    const wallet = fakeProvider();
+    const { call } = wallet;
+    wallet.call = async (...args) => {
+        const answer = await call(...args);
+        if (wallet.calls.at(-1).fn === "royaltyInfo") {
+            wallet.receipt = async () => null;
+            wallet.getNetwork = async () => {
+                throw new Error("underlying network changed");
+            };
+        }
+        return answer;
+    };
+    const { state } = await loadIndex(wallet);
+    assert.equal(state.sales.length, 2);
+    assert.deepEqual(state.settlements, {});
+});
+
 test("connecting a wallet during a load shares that load", async (t) => {
     withStorage(t);
     const own = loadIndex(ownRpc());

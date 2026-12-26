@@ -853,20 +853,68 @@ test("each turn lost doubles the silence a tab allows", async (t) => {
     );
 });
 
+const NFT_ABI = CONTRACTS.find(({ name }) => name === "text").iface;
+const MARKETPLACE_ABI = CONTRACTS.find(({ name }) => name === "marketplace").iface;
+const TRANSFER = new ethers.utils.Interface([
+    "event Transfer(address indexed from, address indexed to, uint256 value)",
+]);
+
+/** What the recorded chain answers to a creator, fee, royalty or receipt read. */
+function answerRead(method, [request]) {
+    if (method === "eth_getTransactionReceipt") {
+        const place = {
+            blockNumber: "0xe0ad00",
+            blockHash: `0x${"1".repeat(64)}`,
+            transactionHash: request,
+            transactionIndex: "0x0",
+        };
+        const legs = fixture.purchaseReceiptLegs[request];
+        return {
+            ...place,
+            from: CREATOR,
+            to: CREATOR,
+            contractAddress: null,
+            gasUsed: "0x1",
+            cumulativeGasUsed: "0x1",
+            logsBloom: `0x${"0".repeat(512)}`,
+            status: "0x1",
+            type: "0x0",
+            logs: legs.map(({ token, from, to, value }, i) => ({
+                ...place,
+                ...TRANSFER.encodeEventLog("Transfer", [from, to, value]),
+                address: token,
+                logIndex: ethers.utils.hexValue(i),
+            })),
+        };
+    }
+    const selector = request.data.slice(0, 10);
+    if (selector === MARKETPLACE_ABI.getSighash("platformFeePercentage")) {
+        return MARKETPLACE_ABI.encodeFunctionResult("platformFeePercentage", [500]);
+    }
+    const { name, args } = NFT_ABI.parseTransaction(request);
+    if (name === "royaltyInfo") {
+        const amount = args[1].div(10);
+        return NFT_ABI.encodeFunctionResult(name, [CREATOR, amount]);
+    }
+    assert.ok(["authorOf", "textURI"].includes(name), name);
+    return NFT_ABI.encodeFunctionResult(name, [name === "authorOf" ? CREATOR : "x"]);
+}
+
 /**
  * Our own RPC over the recorded chain. Log ranges come at once, and every other
- * call takes `ms`; creator and sale reads then end as `read` does. It is ethers'
- * own class, so a read that makes two calls takes twice as long, as it would.
+ * call takes `ms`; those other than the head then end as `read` does. It is
+ * ethers' own class, so a read that makes two calls takes twice as long here too.
  */
 function slowRpc(ms, read, count) {
     const provider = new ethers.providers.StaticJsonRpcProvider(
         "http://127.0.0.1:1",
         { chainId: 207, name: "vinu" }
     );
-    provider.send = async (method, [filter]) => {
+    provider.send = async (method, params) => {
+        const [filter] = params;
         if (method !== "eth_getLogs") {
             await new Promise((resolve) => setTimeout(resolve, ms));
-            return method === "eth_blockNumber" ? HEAD : read();
+            return method === "eth_blockNumber" ? HEAD : read(method, params);
         }
         const from = Number(filter.fromBlock);
         if (from === config.firstBlocks.v1.image) {
@@ -883,8 +931,7 @@ function slowRpc(ms, read, count) {
 }
 
 for (const [what, ms, read] of [
-    // One word: a creator, or a fee of 0, or too little for a royalty.
-    ["are slow", 31000, () => `0x${"0".repeat(63)}1`],
+    ["are slow", 31000, answerRead],
     [
         "never get an answer",
         45900,
@@ -913,7 +960,10 @@ for (const [what, ms, read] of [
         for (const state of results) {
             assert.equal(state.lastIndexedBlock, HEAD);
             assert.equal(state.sales.length, 2);
-            assert.ok(state.sales.every(({ settlement }) => !settlement));
+            assert.deepEqual(
+                Object.values(state.settlements).map((s) => s.legsAgree),
+                read === answerRead ? [true, true] : []
+            );
         }
         assert.ok(count.scans <= 2, `${count.scans} scans from the start`);
         // Nothing is held any more.
