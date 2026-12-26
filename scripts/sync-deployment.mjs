@@ -25,10 +25,12 @@
  * --check writes nothing and exits non-zero if a write would change anything.
  */
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from "node:fs";
-import { dirname, resolve, join } from "node:path";
+import { dirname, resolve, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// Repo-relative path with "/" on every OS, for messages.
+const repoPath = (path) => relative(root, path).split(sep).join("/");
 const argv = process.argv.slice(2);
 const flag = (name) => {
     const i = argv.indexOf(`--${name}`);
@@ -133,7 +135,7 @@ for (const [key, entry] of Object.entries(record.contracts ?? {})) {
             if (bare.test(text)) {
                 problems.push(
                     `${contractName}.${name} is overloaded ${count} ways in the incoming ABI, but ` +
-                        `${file.slice(root.length + 1)} still calls .${name}(...) by name — ` +
+                        `${repoPath(file)} still calls .${name}(...) by name — ` +
                         `ethers resolves that by name and will throw. Use ["${name}(<types>)"](...) first.`
                 );
             }
@@ -180,7 +182,7 @@ const changed = writes.filter(([path, content]) => readFileSync(path, "utf8") !=
 if (checkOnly) {
     if (changed.length) {
         console.error(`--check: ${changed.length} file(s) would change:`);
-        for (const [path] of changed) console.error(`  ${path.slice(root.length + 1)}`);
+        for (const [path] of changed) console.error(`  ${repoPath(path)}`);
         process.exit(1);
     }
     console.log(`--check: src/abis and src/config.js already match ${recordPath}`);
@@ -190,7 +192,7 @@ if (checkOnly) {
 for (const [path, content] of changed) writeFileSync(path, content);
 console.log(
     changed.length
-        ? `wrote ${changed.map(([p]) => p.slice(root.length + 1)).join(", ")}`
+        ? `wrote ${changed.map(([p]) => repoPath(p)).join(", ")}`
         : `already in sync with ${recordPath}`
 );
 console.log(
