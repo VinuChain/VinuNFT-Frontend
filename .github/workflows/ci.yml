@@ -30,9 +30,10 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
-    # Above the build's and the rendered step's own 10 minute limits together,
-    # so those report first.
-    timeout-minutes: 30
+    # Every check has its own limit, so one that hangs fails by itself and the
+    # rest still run. This limit is above all of those together (41 minutes) and
+    # only matters if the checkout, the setup or a cache step hangs.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -41,14 +42,18 @@ jobs:
           save-cache: "true"
       - run: yarn lint
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 2
       # Before the build, so the CSP and rendered tests skip themselves here and
       # run for real below.
       - run: yarn test
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 3
       - run: yarn audit:triage
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 2
       - name: Verify deployed contract truth (addresses, first blocks, ABI/deployment agreement)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 3
         run: yarn verify:deployed
       # Timed, and capped well above the ~90s a clean build takes here: this
       # catches a build that has structurally blown up, not a slow runner.
@@ -61,6 +66,7 @@ jobs:
       # skip themselves.
       - name: Verify the injected Content-Security-Policy
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 1
         run: yarn verify:csp
       # The rendered tests skip themselves when there is no build, so a missing
       # one must fail here instead of passing as all-skipped.
@@ -75,39 +81,66 @@ jobs:
       - name: Read the Playwright version
         id: playwright
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: echo "version=$(node -p "require('playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(node -p "require('playwright-core/package.json').version")
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+ ]]; then
+            echo "::error::no Playwright version found, got '$version'"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Only with a version in the key, so a browser is never cached without one.
       - uses: actions/cache/restore@v6
         id: browsers
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.playwright.outcome == 'success' }}
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
       # System libraries always come from apt; the browser download is skipped
       # when the cache already holds this Playwright version's Chromium.
+      # It normally takes under 30 seconds, but a slow apt mirror has taken 6.5
+      # minutes and still finished (#150).
       - name: Install Chromium for rendered checks
         id: chromium
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
         run: npx playwright install --with-deps chromium
-      - if: ${{ !cancelled() && steps.chromium.outcome == 'success' && steps.browsers.outputs.cache-hit != 'true' }}
+      - if: ${{ !cancelled() && steps.chromium.outcome == 'success' && steps.browsers.outputs.cache-primary-key != '' && steps.browsers.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.browsers.outputs.cache-primary-key }}
       # Four shards side by side, one per CPU of the runner. Every shard runs to
-      # its end even if another fails, and any failure fails the step.
+      # its end even if another fails, and any failure fails the step. On a cancel
+      # or a timeout the runner signals only this script and kills it 10 seconds
+      # later, so the script stops the shards and their browsers itself.
       - name: Verify rendered pages, mobile layout and accessibility basics
         id: rendered
         if: ${{ !cancelled() && steps.public.outcome == 'success' && steps.chromium.outcome == 'success' }}
         timeout-minutes: 10
         run: |
+          set -m # every shard gets a process group of its own
+          shards=4
           pids=()
-          for i in 0 1 2 3; do
-            node scripts/rendered-shards.mjs "$i" 4 > "$RUNNER_TEMP/rendered-$i.log" 2>&1 &
+          stop() {
+            trap '' INT TERM
+            for signal in INT KILL; do
+              kill -s "$signal" -- "${pids[@]/#/-}" 2>/dev/null || true
+              for ((t = 0; t < 8; t++)); do
+                kill -0 -- "${pids[@]/#/-}" 2>/dev/null || break
+                sleep 0.5
+              done
+            done
+            wait
+            exit 130
+          }
+          trap stop INT TERM
+          for ((i = 0; i < shards; i++)); do
+            node scripts/rendered-shards.mjs "$i" "$shards" > "$RUNNER_TEMP/rendered-$i.log" 2>&1 &
             pids+=($!)
           done
           bad=0
-          for i in 0 1 2 3; do
-            wait "${pids[$i]}" || { echo "::error::rendered shard $((i + 1))/4 failed"; bad=1; }
+          for i in "${!pids[@]}"; do
+            wait "${pids[$i]}" || { echo "::error::rendered shard $((i + 1))/$shards failed"; bad=1; }
           done
           exit "$bad"
       # Its own step, so the output is there after a timeout or a cancel too.
