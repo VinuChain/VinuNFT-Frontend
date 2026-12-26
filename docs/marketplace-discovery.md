@@ -134,15 +134,16 @@ identical data.
 `src/common/indexCache.js` keeps the serialized state in this browser after each
 scan, in IndexedDB. If that fails, the index lives only in the tab's memory. A
 store that does not answer within 2 s is not asked again until the page is
-reloaded, and an answer that comes later changes nothing. The next load folds the
-last 128 blocks and everything since on top of it. There is still no shared
-server-side store and no ingestion independent of a page load.
+reloaded. An answer that comes later changes nothing, unless the browser was already
+writing by then. The next load folds the last 128 blocks and everything since on top
+of the index. There is still no shared server-side store and no ingestion
+independent of a page load.
 
 **It is deleted, and the chain scanned again, if anything about it is doubtful:**
 another schema version, chain, contract address or first block; text that is
-damaged or does not match its digest; a part or a field that is missing; a contract
-that was not scanned from its first block to the last one; or a last block more than
-128 past the chain's head.
+damaged or does not match its digest; a field that is missing or not a valid amount,
+address or number; a fee split of no sale; a contract that was not scanned from its
+first block to the last one; or a last block more than 128 past the chain's head.
 Up to 128 past the head, the node that answered is behind the one that was
 scanned: the index is shown as it is, with no scan.
 
@@ -157,21 +158,24 @@ scanned: the index is shown as it is, with no scan.
 - Anything from a tab whose node is behind the index it holds. It scans nothing, so
   it cannot tell whether that index is still what the chain says.
 
-**Which copy counts.** A tab holds one copy and the browser stores one. `isNewer` in
-`indexCache.js` is the only rule between them, for reading and for writing: more
-blocks win, and at the same block the later scan wins, because a reorg can change
-what a block holds. Each copy carries the time of its scan, which is always later
-than that of the copy it started from, even if the clock is put back. Reading,
-comparing and writing are one transaction, so tabs cannot undo each other's work. If
-a newer copy cannot be stored, the older one is deleted. One case is left: if two
-tabs scan at once from the same copy to the same block, a reorg falls between their
-reads and the clock is put back before the later one ends, the earlier scan wins
-until the next load reads the last 128 blocks again.
+**Which copy counts.** Each stored copy has a random id, and a scan replaces only the
+copy it started from. If another tab has stored one meanwhile, the scan stores
+nothing and reads the last blocks again on top of that one, at most three times in
+one load. So every stored copy comes from a scan that began after the copy before it
+was stored, and an answer that arrives late cannot undo what another tab corrected.
+A tab uses its own copy while the stored one is the same, or the one it was made
+from, or there is none. Reading, comparing and writing are one transaction. If a
+copy cannot be stored, the one it would have replaced is deleted. A copy that was
+deleted during a scan is not stored by it.
 
 **A warm index can know more than a new scan.** A fee split that was read is kept,
 although the RPC may no longer answer for the block of that sale. A scan from the
 start then shows that split as unknown. Apart from this and the block at which a
 creator was read, both give the same state.
+
+**A creator or a format is kept only while its token exists.** The contract gives an
+id once, and deletes the author and the text when the last copy is burnt. A token
+minted within the last 128 blocks is asked about again by the next load.
 
 **Changing what is stored:** raise `INDEX_SCHEMA_VERSION` with any change to what
 `normaliseEvent` records or to the creator and settlement entries.

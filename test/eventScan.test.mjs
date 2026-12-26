@@ -635,7 +635,7 @@ test("scanContracts: many scans that wait for each other all stop at once", { ti
     assert.ok(ends.every(({ reason }) => reason?.message === "taken over"));
 });
 
-test("scanContracts: a stopped scan does not go on for one that has failed", async () => {
+test("scanContracts: a stopped scan does not go on for one that has failed", { timeout: 10000 }, async (t) => {
     _resetLogCache();
     const [a, b] = ["0xaa", "0xbb"].map((address) =>
         fakeContract(HEAD_AT_AUDIT + 1, [], address)
@@ -643,11 +643,13 @@ test("scanContracts: a stopped scan does not go on for one that has failed", asy
     b.provider.getLogs = async () => {
         throw new Error("refused");
     };
-    let failed = false;
+    // Nothing is answered before the scan that waits for both has failed.
+    let answer;
+    const failed = new Promise((resolve) => (answer = resolve));
+    t.after(() => answer());
     const { getLogs } = a.provider;
     a.provider.getLogs = async (params) => {
-        // Nothing is answered before the scan that waits for both has failed.
-        while (!failed) await new Promise((resolve) => setImmediate(resolve));
+        await failed;
         return getLogs(params);
     };
     const stopped = scanContracts([{ contract: a, fromBlock: 0 }], HEAD_AT_AUDIT, () => {
@@ -663,7 +665,7 @@ test("scanContracts: a stopped scan does not go on for one that has failed", asy
     );
     await assert.rejects(other, { message: "refused" });
     await assert.rejects(both, { message: "refused" });
-    failed = true;
+    answer();
     await assert.rejects(stopped, { message: "taken over" });
     assert.ok(a.asked.length <= 2 * SCAN_CONCURRENCY, `${a.asked.length} ranges`);
 });

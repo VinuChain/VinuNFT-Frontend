@@ -176,7 +176,15 @@ async function startTab(context, { scan = null } = {}) {
     const page = await context.newPage();
     const tab = { page, ranges: 0 };
     // Listened for before the page can ask, or its first request is missed.
-    tab.scanning = new Promise((resolve) => (tab.startedScan = resolve));
+    tab.scanning = new Promise((resolve, reject) => {
+        tab.startedScan = resolve;
+        setTimeout(
+            () => reject(new Error("a tab asked for no logs within 30 s")),
+            30000
+        ).unref();
+    });
+    // Only some tests wait for it.
+    tab.scanning.catch(() => {});
     await routeOffline(page, origin, {
         rpc: {
             eth_blockNumber: ethers.utils.hexValue(SHORT_HEAD),

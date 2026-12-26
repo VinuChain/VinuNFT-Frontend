@@ -10,7 +10,7 @@ import {
     scanContracts,
     _resetLogCache,
 } from "./eventScan";
-import { isNewer, readStoredIndex, scanInTurn, storeIndex } from "./indexCache";
+import { readStoredIndex, scanInTurn, storeIndex } from "./indexCache";
 import {
     annotateSale,
     emptyState,
@@ -62,10 +62,13 @@ const FIRST_BLOCK = Math.min(
 /** A scan of more ranges than this waits for its turn among the open tabs. */
 const RANGES_WITHOUT_A_TURN = 4;
 
-// The index this tab holds: { state, scannedAt, fromWallet, formats }.
+/** How often one load scans because other tabs keep storing an index. */
+const MAX_SCANS = 3;
+
+// The index this tab holds: { state, storedId, fromWallet, formats }.
 //
-// `scannedAt` is when its last scan ended, in ms. It is always later than that of
-// the index the scan started from, whatever the clock says.
+// `storedId` is the id under which it is stored. If it is not, it is the id of the
+// copy that was stored when its scan started, or null.
 //
 // `fromWallet` says whether any part of it was read through a wallet's RPC. Those
 // answers are unchecked, so they are never stored and our RPC never adds to them.
@@ -155,7 +158,7 @@ async function currentIndex(readProvider, keep) {
             (MAX_LOG_BLOCK_RANGE + 1)
     );
     if (!ownRpc || ranges <= RANGES_WITHOUT_A_TURN) {
-        return extend(start, headBlock, readProvider, keep, () => {});
+        return bringUpToDate(start, headBlock, readProvider, keep, () => {});
     }
 
     let turns = 0;
@@ -172,7 +175,7 @@ async function currentIndex(readProvider, keep) {
         const head = await readHead();
         progress();
         const latest = await startingPoint(head, ownRpc);
-        return extend(latest, head, readProvider, keep, progress);
+        return bringUpToDate(latest, head, readProvider, keep, progress);
     });
 }
 
@@ -182,7 +185,12 @@ const resumeFrom = (state) =>
         ? 0
         : state.lastIndexedBlock + 1 - REORG_RESCAN_DEPTH;
 
-/** This tab's index or the stored one, whichever is newer. */
+/**
+ * What a scan starts from: this tab's own index while the stored one is the same
+ * copy, or the one it was made from, or there is none. Any other stored copy was
+ * made by another tab later, maybe after a reorg this tab did not see, so nothing
+ * this tab knew is carried over.
+ */
 async function startingPoint(headBlock, ownRpc) {
     const stored = await readStoredIndex(headBlock, ownRpc);
 
@@ -196,22 +204,46 @@ async function startingPoint(headBlock, ownRpc) {
     if (ownRpc && own?.fromWallet) {
         own = null;
     }
-    if (stored && isNewer(stored, own)) {
-        // Another tab may have written it after a reorg this tab did not see,
-        // so nothing this tab knew is carried over.
-        return { ...stored, formats: {} };
+    const storedId = stored?.id ?? null;
+    if (own && (!stored || own.storedId === storedId)) {
+        return { ...own, storedId };
     }
-    return own ?? { state: emptyState(), scannedAt: 0, formats: {} };
+    return { state: stored?.state ?? emptyState(), storedId, formats: {} };
+}
+
+/**
+ * Scan from `start`, and again from the stored index if another tab has stored
+ * one meanwhile. Each stored copy is then made by a scan that began after the
+ * copy before it was stored, so an answer that arrives late cannot undo what
+ * another tab corrected.
+ */
+async function bringUpToDate(start, headBlock, readProvider, keep, progress) {
+    for (let scans = 1; ; scans += 1) {
+        const { overtaken, ...result } = await extend(
+            start,
+            headBlock,
+            readProvider,
+            keep,
+            progress
+        );
+        // The last result is shown even so. The next load starts from what the
+        // other tab stored.
+        if (!overtaken || scans === MAX_SCANS) {
+            return result;
+        }
+        start = await startingPoint(headBlock, retriesItself(readProvider));
+    }
 }
 
 /**
  * Bring `start` up to `headBlock` and keep it. Only what was scanned here is
  * stored: a tab whose node is behind cannot tell whether what it holds is still
  * on the chain. `progress` is called as answers arrive, and throws once another
- * tab has taken over the scan.
+ * tab has taken over the scan. `overtaken` says whether another tab has stored an
+ * index since `start` was read.
  */
 async function extend(start, headBlock, readProvider, keep, progress) {
-    let { state: next, scannedAt } = start;
+    let { state: next } = start;
     // A copy, because `resolveFormats` adds to it: `start` can be the index of a
     // load through our own RPC, and this one may use a wallet's.
     let formats = { ...start.formats };
@@ -220,15 +252,15 @@ async function extend(start, headBlock, readProvider, keep, progress) {
     const behind = next.lastIndexedBlock > headBlock;
     if (!behind) {
         next = await foldTo(headBlock, next, readProvider, progress);
-        scannedAt = Math.max(Date.now(), scannedAt + 1);
         // A format is a `textURI` READ, cached per token for the tab's lifetime.
-        // `rewind` drops the creator of a token whose whole history it orphaned,
-        // for the reason that applies here too: the canonical chain can put
-        // different content behind that id. Every surviving token keeps its
-        // entry, so the cache still costs one read per token.
-        const survivors = rewind(start.state, resumeFrom(start.state)).tokens;
+        // Like a creator, it holds while the token exists: before the blocks
+        // that were scanned again, where the canonical chain can put different
+        // content behind the id, and after them.
+        const before = rewind(start.state, resumeFrom(start.state)).tokens;
         formats = Object.fromEntries(
-            Object.entries(formats).filter(([key]) => key in survivors)
+            Object.entries(formats).filter(
+                ([key]) => before[key]?.exists && next.tokens[key]?.exists
+            )
         );
     }
 
@@ -257,11 +289,15 @@ async function extend(start, headBlock, readProvider, keep, progress) {
     const fromWallet = !retriesItself(readProvider);
     // Shown now, but asked for again by the next load, here or after a reload.
     const state = withoutEarlyReads(next);
-    keep({ state, scannedAt, fromWallet, formats });
+    const own = { state, storedId: start.storedId, fromWallet, formats };
+    keep(own);
+    let overtaken = false;
     if (!fromWallet && !behind) {
-        await storeIndex({ state, scannedAt });
+        const result = await storeIndex(state, start.storedId);
+        own.storedId = result.storedId;
+        overtaken = result.overtaken;
     }
-    return { state: next, formats, headBlock };
+    return { state: next, formats, headBlock, overtaken };
 }
 
 /** `state` with every contract's events up to `headBlock`. */

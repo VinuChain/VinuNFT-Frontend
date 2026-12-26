@@ -1153,21 +1153,227 @@ test("a tab that is behind stores nothing", async (t) => {
     provider.head = HEAD - 1;
     assert.equal((await loadIndex(provider)).state.lastIndexedBlock, HEAD);
     assert.equal(data.size, 0);
+
+    // So a stored index never gives way to one of fewer blocks.
+    provider.head = HEAD;
+    await loadIndex(provider);
+    const stored = data.get(STORED);
+    reset();
+    const { state } = await loadIndex(ownRpc({ head: HEAD - 100 }));
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.equal(data.get(STORED), stored);
 });
 
-test("a later scan counts as later even if the clock was put back", async (t) => {
+/**
+ * Two tabs start from the index stored at `HEAD - 200`. Before this tab gets the
+ * answer to a log read, `during(other, read)` runs, where `other` is the loader of
+ * the second tab and `read` counts this tab's log reads.
+ */
+async function race(t, { logs, head, during }) {
     const data = withStorage(t);
-    t.mock.timers.enable({ apis: ["Date"], now: 1000000 });
-    const orphan = listedAt(HEAD, 99);
-    const first = ownRpc({ logs: [...ALL_LOGS, orphan] });
-    await loadIndex(first);
-    t.mock.timers.setTime(5000);
+    await loadIndex(ownRpc({ head: HEAD - 200 }));
+    reset();
     const other = await openTab();
-    await other(ownRpc());
-    first.head = HEAD - 1;
-    const { state } = await loadIndex(first);
+    const provider = ownRpc({ logs, head });
+    const { getLogs } = provider;
+    let reads = 0;
+    provider.getLogs = async (filter) => {
+        const answer = await getLogs(filter);
+        reads += 1;
+        await during(other, reads);
+        return answer;
+    };
+    const { state } = await loadIndex(provider);
+    provider.getLogs = getLogs;
+    return { data, provider, state, reads };
+}
+
+test("an answer that arrives late does not bring back what another tab corrected", async (t) => {
+    const orphan = listedAt(HEAD, 99);
+    const logs = [...ALL_LOGS, orphan];
+    const { data, provider, state, reads } = await race(t, {
+        logs,
+        head: HEAD,
+        during: async (other, read) => {
+            if (read > 1) return;
+            // The chain drops the listing, and the other tab stores that.
+            logs.pop();
+            await other(ownRpc());
+        },
+    });
+    assert.equal(reads, 2);
     assert.equal(state.listings["text:1:99"], undefined);
-    assert.equal(JSON.parse(data.get(STORED)).scannedAt, 1000001);
+    const { index } = JSON.parse(data.get(STORED));
+    assert.equal(deserialize(index).listings["text:1:99"], undefined);
+    // Nor does it show in a load that scans nothing.
+    provider.head = HEAD - 1;
+    const later = await loadIndex(provider);
+    assert.equal(later.state.listings["text:1:99"], undefined);
+    assert.equal(provider.counts.getLogs, 2);
+});
+
+test("a tab that was overtaken keeps the blocks it has shown", async (t) => {
+    const { data, provider, state } = await race(t, {
+        head: HEAD,
+        during: (other, read) =>
+            read === 1 && other(ownRpc({ head: HEAD - 10 })),
+    });
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.equal(storedBlock(data), HEAD);
+    provider.head = HEAD - 15;
+    const later = await loadIndex(provider);
+    assert.equal(later.state.lastIndexedBlock, HEAD);
+});
+
+test("a tab that was overtaken by an index past its head shows that one as it is", async (t) => {
+    const late = listedAt(HEAD + 5, 98);
+    let stored;
+    const { data, state, reads } = await race(t, {
+        head: HEAD,
+        during: async (other) => {
+            await other(ownRpc({ logs: [...ALL_LOGS, late], head: HEAD + 10 }));
+            stored = globalThis.indexedDB.data.get(STORED);
+        },
+    });
+    assert.equal(reads, 1);
+    assert.equal(state.lastIndexedBlock, HEAD + 10);
+    assert.ok(state.listings["text:1:98"]);
+    assert.equal(data.get(STORED), stored);
+});
+
+test("a tab that is overtaken again and again shows its third scan, and does not go on with it", async (t) => {
+    const orphan = listedAt(HEAD, 99);
+    const { data, provider, state, reads } = await race(t, {
+        logs: [...ALL_LOGS, orphan],
+        head: HEAD,
+        during: (other) => other(ownRpc()),
+    });
+    assert.equal(reads, 3);
+    assert.ok(state.listings["text:1:99"]);
+    const { index } = JSON.parse(data.get(STORED));
+    assert.equal(deserialize(index).listings["text:1:99"], undefined);
+    provider.head = HEAD - 1;
+    const later = await loadIndex(provider);
+    assert.equal(later.state.listings["text:1:99"], undefined);
+});
+
+test("an index that was deleted during a scan is not stored by it", async (t) => {
+    const { data, state, reads } = await race(t, {
+        head: HEAD,
+        during: () => globalThis.indexedDB.data.clear(),
+    });
+    assert.equal(reads, 1);
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.equal(data.size, 0);
+});
+
+test("an index that can be neither stored nor deleted leaves this tab its own", async (t) => {
+    withStorage(t);
+    const orphan = listedAt(HEAD, 99);
+    await loadIndex(ownRpc({ logs: [...ALL_LOGS, orphan] }));
+    globalThis.indexedDB.fail = "write";
+    const provider = ownRpc();
+    await loadIndex(provider);
+    provider.head = HEAD - 1;
+    const { state } = await loadIndex(provider);
+    assert.equal(state.listings["text:1:99"], undefined);
+});
+
+const moved = (from, to, id, amount, block) =>
+    rawLog(
+        textIface,
+        TEXT,
+        "TransferSingle",
+        [ALICE, from, to, id, amount],
+        block
+    );
+const ZERO = ethers.constants.AddressZero;
+
+/** Our RPC, where `authorOf` answers for every token as `author` does. */
+function rpcWithAuthors(options, author) {
+    const provider = ownRpc(options);
+    const { call } = provider;
+    provider.call = async (tx, ...rest) => {
+        const data = await tx.data;
+        if (!data.startsWith(textIface.getSighash("authorOf"))) {
+            return call(tx, ...rest);
+        }
+        const [id] = textIface.decodeFunctionData("authorOf", data);
+        return textIface.encodeFunctionResult("authorOf", [author(Number(id))]);
+    };
+    return provider;
+}
+
+for (const reload of [false, true]) {
+    const when = reload ? "after a reload" : "in the same tab";
+
+    test(`the creator of a token goes when its last copy is burnt, ${when}`, async (t) => {
+        withStorage(t);
+        const logs = [...ALL_LOGS, moved(ZERO, ALICE, 12, 2, HEAD - 500)];
+        const author = (id) => {
+            if (id === 12 && logs.length > ALL_LOGS.length + 2) {
+                throw new Error("author query for nonexistent token");
+            }
+            return ALICE;
+        };
+        const provider = rpcWithAuthors({ logs }, author);
+        const creator = async (change) => {
+            change();
+            if (reload) reset();
+            const { state } = await loadIndex(provider);
+            return state.tokens["text:12"].creator;
+        };
+        assert.equal(await creator(() => {}), ALICE);
+        const burn = (block) => moved(ALICE, ZERO, 12, 1, block);
+        assert.equal(await creator(() => logs.push(burn(HEAD - 1))), ALICE);
+        const warm = await creator(() => logs.push(burn(HEAD)));
+        assert.equal(warm, null);
+        withStorage(t);
+        const cold = await loadIndex(provider);
+        assert.equal(cold.state.tokens["text:12"].creator, null);
+        assert.equal(cold.state.tokens["text:12"].creatorKnown, false);
+    });
+
+    test(`the creator of a token goes with its mint, although an older event is left, ${when}`, async (t) => {
+        withStorage(t);
+        const empty = moved(ALICE, BOB, 12, 0, HEAD - 500);
+        const minted = (to) => moved(ZERO, to, 12, 1, HEAD);
+        const logs = [...ALL_LOGS, empty, minted(ALICE)];
+        let minter = ALICE;
+        const provider = rpcWithAuthors({ logs }, () => minter);
+        const first = await loadIndex(provider);
+        assert.equal(first.state.tokens["text:12"].creator, ALICE);
+
+        logs.splice(-1, 1, minted(BOB));
+        minter = BOB;
+        if (reload) reset();
+        const { state } = await loadIndex(provider);
+        assert.equal(state.tokens["text:12"].creator, BOB);
+    });
+}
+
+test("a format is read again when the mint is replaced, although an older event is left", async (t) => {
+    withStorage(t);
+    const logs = [
+        ...ALL_LOGS,
+        moved(ALICE, BOB, 12, 0, HEAD - 500),
+        moved(ZERO, ALICE, 12, 1, HEAD),
+        rawLog(
+            marketplaceIface,
+            MARKETPLACE,
+            "TokenListed",
+            [TEXT, 12, ALICE, 91, 1, WVC, ethers.utils.parseUnits("1", 18)],
+            HEAD,
+            4
+        ),
+    ];
+    const provider = ownRpc({ logs, textUri: "data:text/plain,orphan" });
+    const first = await loadIndex(provider);
+    assert.equal(first.formats["text:12"], "text/plain");
+    provider.textUri = "data:text/markdown,canonical";
+    const second = await loadIndex(provider);
+    assert.equal(second.formats["text:12"], "text/markdown");
+    assert.equal(second.formats["text:1"], "text/plain", "read once and kept");
 });
 
 test("the index is never kept in localStorage, which could hold a second copy", async (t) => {
@@ -1651,6 +1857,7 @@ test("a scanning tab is never silent for longer than one call takes to fail", as
     withStorage(t);
     const turns = withTurns(t);
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    t.mock.method(performance, "now", Date.now);
     // Every read takes 45 s, just under what it takes to fail, except the ranges
     // after the first four. Silence for 60 s would let two visible tabs take over
     // in turns.

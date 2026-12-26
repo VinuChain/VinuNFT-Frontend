@@ -31,20 +31,6 @@ const PROBE = "probe";
  */
 const STORAGE_TIMEOUT_MS = 2000;
 
-/**
- * Whether copy `a` of the index is to be used instead of copy `b`, which may be
- * missing. Every choice between two copies is made here: this tab's or the
- * stored one, and whether to replace the stored one.
- *
- * More blocks win. A reorg can change what the same blocks hold, so between two
- * copies of the same height the later scan wins. A copy is { state, scannedAt }.
- */
-export const isNewer = (a, b) =>
-    !b ||
-    a.state.lastIndexedBlock > b.state.lastIndexedBlock ||
-    (a.state.lastIndexedBlock === b.state.lastIndexedBlock &&
-        a.scannedAt > b.scannedAt);
-
 /** What a stored index must have been built from to be used by this build. */
 const scope = () =>
     JSON.stringify({
@@ -54,62 +40,99 @@ const scope = () =>
         firstBlocks: config.firstBlocks.v1,
     });
 
-const digestOf = (builtFrom, scannedAt, index) =>
-    ethers.utils.id(JSON.stringify([builtFrom, scannedAt, index]));
+const digestOf = (builtFrom, id, index) =>
+    ethers.utils.id(JSON.stringify([builtFrom, id, index]));
 
-function encode({ state, scannedAt }) {
+function encode({ state, id }) {
     const builtFrom = scope();
     const index = serialize(state);
     return JSON.stringify({
         scope: builtFrom,
-        scannedAt,
+        id,
         index,
-        digest: digestOf(builtFrom, scannedAt, index),
+        digest: digestOf(builtFrom, id, index),
     });
 }
 
 const isRecord = (value) =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 
-const TRANSFER_FIELDS = ["operator", "from", "to", "value"];
+const isCount = (value) => Number.isInteger(value) && value >= 0;
+const isAmount = (value) =>
+    typeof value === "string" && /^(0|[1-9]\d{0,77})$/.test(value);
+// As `getAddress` writes it: the fold tells owners apart by this text. It throws
+// for anything else, and `decode` then refuses the index.
+const isAddress = (value) => ethers.utils.getAddress(value) === value;
 
-/** The text fields of each event, besides those that all of them have. */
-const EVENT_FIELDS = new Map([
-    ["TransferSingle", TRANSFER_FIELDS],
-    ["TransferBatch", TRANSFER_FIELDS],
-    ["TokenListed", ["listingId", "seller", "amount", "paymentToken", "price"]],
-    ["TokenDelisted", ["listingId", "seller"]],
-    [
-        "TokenPurchased",
-        ["listingId", "seller", "buyer", "amount", "paymentToken", "price"],
-    ],
+const TRANSFER = {
+    operator: isAddress,
+    from: isAddress,
+    to: isAddress,
+    value: isAmount,
+};
+const LISTING = { listingId: isAmount, seller: isAddress };
+const PRICE = { amount: isAmount, paymentToken: isAddress, price: isAmount };
+
+/** What each event holds, besides what all of them do. */
+const EVENTS = new Map([
+    ["TransferSingle", TRANSFER],
+    ["TransferBatch", TRANSFER],
+    ["TokenListed", { ...LISTING, ...PRICE }],
+    ["TokenDelisted", LISTING],
+    ["TokenPurchased", { ...LISTING, ...PRICE, buyer: isAddress }],
 ]);
 
-/** Whether `index` has every part `serialize` writes, each in its own shape. */
+const EVERY_EVENT = {
+    blockNumber: isCount,
+    transactionIndex: isCount,
+    logIndex: isCount,
+    subIndex: isCount,
+    transactionHash: (value) => ethers.utils.isHexString(value, 32),
+    nftAddress: isAddress,
+    tokenId: isAmount,
+};
+
+const SETTLEMENT = {
+    total: isAmount,
+    platformFee: isAmount,
+    creatorFee: isAmount,
+    sellerProceeds: isAmount,
+    platformFeeBps: isCount,
+    paymentToken: isAddress,
+    observedLegs: (value) => Array.isArray(value) && value.every(isAmount),
+    legsAgree: (value) => typeof value === "boolean",
+};
+
+const CREATOR = {
+    creator: (value) =>
+        isAddress(value) && value !== ethers.constants.AddressZero,
+    blockNumber: isCount,
+};
+
+const fits = (value, shape) =>
+    isRecord(value) &&
+    Object.entries(shape).every(([field, isValid]) => isValid(value[field]));
+
+/** Whether `index` has every part `serialize` writes, each with valid values. */
 function hasEveryPart(index) {
     const { events, settlements, creators, coverage, lastIndexedBlock } = index;
     return (
         [events, settlements, creators, coverage].every(isRecord) &&
         Object.entries(events).every(
             ([id, record]) =>
+                fits(record, EVERY_EVENT) &&
+                EVENTS.has(record.event) &&
+                fits(record, EVENTS.get(record.event)) &&
                 record.id === id &&
                 eventId(record) === id &&
-                record.blockNumber <= lastIndexedBlock &&
-                EVENT_FIELDS.has(record.event) &&
-                ["transactionHash", "nftAddress", "tokenId"]
-                    .concat(EVENT_FIELDS.get(record.event))
-                    .every((field) => typeof record[field] === "string")
+                record.blockNumber <= lastIndexedBlock
         ) &&
         Object.entries(settlements).every(
-            ([id, { legsAgree, observedLegs }]) =>
-                id in events &&
-                typeof legsAgree === "boolean" &&
-                Array.isArray(observedLegs)
+            ([id, settlement]) =>
+                events[id]?.event === "TokenPurchased" &&
+                fits(settlement, SETTLEMENT)
         ) &&
-        Object.values(creators).every(
-            ({ creator, blockNumber }) =>
-                typeof creator === "string" && Number.isInteger(blockNumber)
-        )
+        Object.values(creators).every((entry) => fits(entry, CREATOR))
     );
 }
 
@@ -132,17 +155,17 @@ function isWhole({ coverage, lastIndexedBlock }) {
 /** The stored copy, or null if any part of it is not exactly as expected. */
 function decode(text) {
     try {
-        const { scope: builtFrom, scannedAt, index, digest } = JSON.parse(text);
+        const { scope: builtFrom, id, index, digest } = JSON.parse(text);
         if (
             builtFrom !== scope() ||
-            digest !== digestOf(builtFrom, scannedAt, index) ||
-            !Number.isSafeInteger(scannedAt) ||
+            digest !== digestOf(builtFrom, id, index) ||
+            !ethers.utils.isHexString(id, 16) ||
             !hasEveryPart(JSON.parse(index))
         ) {
             return null;
         }
         const state = deserialize(index);
-        return isWhole(state) ? { state, scannedAt } : null;
+        return isWhole(state) ? { state, id } : null;
     } catch (e) {
         return null;
     }
@@ -166,7 +189,8 @@ export function _resetStore() {
 /**
  * Run `use(store)` in one transaction, so no other tab can store something
  * between what it reads and what it writes. Returns whether it was carried out.
- * After a timeout nothing of it is: a late answer would act on an old head.
+ * After a timeout a late answer does nothing, because it would act on an old
+ * head. Only a write that the browser is already committing can still land.
  */
 async function inStore(use) {
     if (silent) {
@@ -214,7 +238,7 @@ async function inStore(use) {
 }
 
 /**
- * The stored index as { state, scannedAt }, or null.
+ * The stored index as { state, id }, or null.
  *
  * One a little past `headBlock` is good: the node that answered is behind the
  * one that was scanned. Further past it than a reorg reaches, it does not fit.
@@ -224,7 +248,7 @@ async function inStore(use) {
  */
 export async function readStoredIndex(headBlock, ownRpc) {
     let found = null;
-    await inStore((store) => {
+    const done = await inStore((store) => {
         const read = store.get(NAME);
         read.onsuccess = () => {
             const stored = decode(read.result);
@@ -238,30 +262,49 @@ export async function readStoredIndex(headBlock, ownRpc) {
             }
         };
     });
-    return found;
+    return done ? found : null;
 }
 
 /**
- * Store `copy`, { state, scannedAt }, if it is newer than the stored one. If it
- * does not fit, the older one is deleted, which may also make the room: a reorg
- * may have dropped something that is still in it.
+ * Store `state` under a new id, in place of the stored copy its scan started
+ * from: the one with the id `basedOn`, or none if that is null. If there is
+ * another one or none by now, nothing is stored: `state` may hold what another
+ * tab found to be gone.
+ *
+ * If `state` does not fit, the older copy is deleted, which may also make the
+ * room: a reorg may have dropped something that is still in it.
+ *
+ * Returns { storedId, overtaken }: the id under which `state` is stored, or else
+ * `basedOn`, and whether another tab has stored a copy since.
  */
-export async function storeIndex(copy) {
-    const text = encode(copy);
-    const replaceWith = (write) =>
-        inStore((store) => {
+export async function storeIndex(state, basedOn) {
+    const id = ethers.utils.hexlify(ethers.utils.randomBytes(16));
+    const text = encode({ state, id });
+    let written = false;
+    let overtaken = false;
+    /** Whether the transaction was carried out, and `write` was part of it. */
+    const replace = async (expected, write) => {
+        written = false;
+        const done = await inStore((store) => {
             const read = store.get(NAME);
             read.onsuccess = () => {
-                if (isNewer(copy, decode(read.result))) {
+                const found = decode(read.result)?.id ?? null;
+                overtaken = found !== null && found !== expected;
+                if (found === expected) {
                     write(store);
+                    written = true;
                 }
             };
         });
+        return done && written;
+    };
     const put = (store) => store.put(text, NAME);
-    if (!(await replaceWith(put))) {
-        await replaceWith((store) => store.delete(NAME));
-        await replaceWith(put);
-    }
+    const stored =
+        (await replace(basedOn, put)) ||
+        (!overtaken &&
+            (await replace(basedOn, (store) => store.delete(NAME))) &&
+            (await replace(null, put)));
+    return { storedId: stored ? id : basedOn, overtaken };
 }
 
 /**
@@ -294,6 +337,9 @@ export const SILENCE_LIMIT_MS = 10000;
 export const SECOND_SILENCE_LIMIT_MS = 60000;
 
 const PROGRESS_EVERY_MS = 1000;
+
+// Times are measured with `performance.now()`: the computer's clock can be put
+// back, and a tab would then wait that much longer.
 
 /**
  * Call `onSilence` once, when this tab is visible and `isSilent()`. A hidden tab
@@ -340,9 +386,9 @@ export async function scanInTurn(scan) {
     }
 
     const channel = new BroadcastChannel(NAME);
-    let heardAt = Date.now();
+    let heardAt = performance.now();
     channel.onmessage = () => {
-        heardAt = Date.now();
+        heardAt = performance.now();
     };
 
     /** Start `scan` as this tab's `turn`. */
@@ -354,8 +400,8 @@ export async function scanInTurn(scan) {
                     "Another VinuNFT tab took over loading the index. Try again in a moment."
                 );
             }
-            if (Date.now() - toldAt >= PROGRESS_EVERY_MS) {
-                toldAt = Date.now();
+            if (performance.now() - toldAt >= PROGRESS_EVERY_MS) {
+                toldAt = performance.now();
                 channel.postMessage(null);
             }
         };
@@ -380,7 +426,7 @@ export async function scanInTurn(scan) {
                 steal || turn.scan
                     ? () => {}
                     : watchForSilence(
-                          () => Date.now() - heardAt >= silenceLimit,
+                          () => performance.now() - heardAt >= silenceLimit,
                           () => waiting.abort()
                       );
             let options = { signal: waiting.signal };
@@ -412,7 +458,7 @@ export async function scanInTurn(scan) {
                     SECOND_SILENCE_LIMIT_MS,
                     2 * silenceLimit
                 );
-                heardAt = Date.now();
+                heardAt = performance.now();
                 steal = false;
             } catch (error) {
                 if (turn.ended) {

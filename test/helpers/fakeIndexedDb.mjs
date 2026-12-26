@@ -2,14 +2,16 @@
  * IndexedDB with one object store, only as much as indexCache.js uses.
  *
  * `fail` is "open" (blocked), "hang" (no answer to `open`), "put" (nothing new
- * can be written) or null. `room` is how many characters fit. `hold()` makes the
- * next transaction wait, or the next `open` with `hold("open")`, until the
- * returned function is called.
+ * can be written), "write" (nothing can be deleted either) or null. `room` is how
+ * many characters fit; a text that is replaced still counts until the new one is
+ * written. `hold()` makes the next transaction wait before it reads, the next
+ * `open` with `hold("open")`, or the next end of a transaction with
+ * `hold("commit")`, until the returned function is called. `opened` counts.
  */
 export function fakeIndexedDb(data = new Map()) {
     let last = Promise.resolve();
-    const held = { open: null, transaction: null };
-    const idb = { data, fail: null, room: Infinity };
+    const held = { open: null, transaction: null, commit: null };
+    const idb = { data, fail: null, room: Infinity, opened: 0 };
     idb.hold = (step = "transaction") => {
         let release;
         held[step] = new Promise((resolve) => (release = resolve));
@@ -53,17 +55,21 @@ export function fakeIndexedDb(data = new Map()) {
                 read.result = data.get(read.key);
                 read.onsuccess();
             }
+            await waitFor("commit");
+            if (ended) return;
             const next = new Map(data);
             for (const { key, value } of writes) {
                 if (value === undefined) next.delete(key);
                 else next.set(key, value);
             }
-            const size = [...next.values()].reduce(
-                (sum, { length }) => sum + length,
-                0
-            );
-            const puts = writes.some(({ value }) => value !== undefined);
-            if (puts && (idb.fail === "put" || size > idb.room)) {
+            const puts = writes.filter(({ value }) => value !== undefined);
+            const size = [...data.values(), ...puts.map(({ value }) => value)]
+                .map(({ length }) => length)
+                .reduce((sum, length) => sum + length, 0);
+            if (
+                (writes.length > 0 && idb.fail === "write") ||
+                (puts.length > 0 && (idb.fail === "put" || size > idb.room))
+            ) {
                 abort(new Error("QuotaExceededError"));
                 return;
             }
@@ -76,6 +82,7 @@ export function fakeIndexedDb(data = new Map()) {
     };
 
     idb.open = () => {
+        idb.opened += 1;
         const request = {
             result: { createObjectStore() {}, transaction, close() {} },
         };
