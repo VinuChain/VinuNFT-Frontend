@@ -2193,6 +2193,7 @@ async function walkTo(page, key, last) {
                 const inside = (s) => Boolean(node.closest(s));
                 return {
                     what: control.name || control.id || control.textContent,
+                    isTextBox: control.matches("textarea.textarea"),
                     top: start + box(control).top,
                     bottom: start + box(control).bottom,
                     inHeader: inside(".vinunft-header-shell"),
@@ -2237,7 +2238,7 @@ const isUnder = ({ top, bottom, from, to }) =>
 
 // The header lies over the top of the window from 540px high. It is 80px, 181px
 // with the alert for a wallet on another network, and more with the menu open.
-for (const { how, menu, ...options } of [
+for (const { how, menu, expand, ...options } of [
     { how: "with no open error", width: 375, height: 540, fails: false },
     { how: "in a short window", width: 568, height: 320 },
     {
@@ -2245,6 +2246,7 @@ for (const { how, menu, ...options } of [
         width: 320,
         height: 256,
         network: "0x1",
+        reason: LONG_REASON,
     },
     { how: "with the alert", width: 1280, height: 650, network: "0x1" },
     { how: "under a sticky header", width: 375, height: 540 },
@@ -2254,6 +2256,7 @@ for (const { how, menu, ...options } of [
         height: 540,
         network: "0x1",
         reason: LONG_REASON,
+        expand: true,
     },
     { how: "with the menu open", width: 414, height: 896, menu: true },
 ]) {
@@ -2265,7 +2268,7 @@ for (const { how, menu, ...options } of [
             const toggle = error.locator("[aria-expanded]");
             const burger = page.locator(".vinunft-header__burger");
             try {
-                if (options.reason) {
+                if (expand) {
                     await toggle.click();
                     // The toast has the same long message.
                     const toasts = await page
@@ -2293,6 +2296,17 @@ for (const { how, menu, ...options } of [
                         [],
                         `${key}: under the header or the error`
                     );
+                    if (options.reason) {
+                        // With a full strip, even the text box's focus outline
+                        // must fit between the two edges.
+                        const box = inPage.find((at) => at.isTextBox);
+                        assert.ok(
+                            box &&
+                                box.top >= box.from + 6 &&
+                                box.bottom <= box.to - 6,
+                            `${key}: text box outline ${JSON.stringify(box)}`
+                        );
+                    }
                     const sticky = options.height >= 540;
                     // A header that scrolls can end up under the error too.
                     assert.deepEqual(
@@ -2345,7 +2359,7 @@ for (const { how, menu, ...options } of [
                     await button.click({ trial: true });
                     assert.equal(await page.evaluate(() => scrollY), far);
                 }
-                if (options.reason) {
+                if (expand) {
                     // Another error takes the place of this one, closed.
                     await page.locator("select#content").selectOption("image");
                     await page.locator(".file-input").setInputFiles({

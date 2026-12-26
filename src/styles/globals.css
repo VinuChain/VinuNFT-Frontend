@@ -1216,16 +1216,17 @@ input[type="radio"] {
 }
 
 /* Firefox can restore its own scroll after Shift+Tab to the mint text box.
- * Give it the clear part of the window up front. Allow for the caret about
- * 1rem inside the box and the error 0.75rem above the bottom, plus 0.5rem
- * at each end for the focus outline (GAP in keepInView). Limit this to the
- * box so the header's own buttons never scroll the page behind them. */
+ * Allow 1rem for the caret inside the box and 0.5rem for the focus outline.
+ * Leave the same space above the error (itself 0.75rem from the bottom).
+ * When the box is taller than the padded area, Firefox then centres it
+ * between the two edges. Limit this to the box so the header's own buttons
+ * never scroll the page behind them. */
 :root:has(textarea.textarea:focus) {
     scroll-padding-top: calc(var(--sticky-header-height) + 1.5rem);
 }
 
 :root:has(textarea.textarea:focus):has(.message.is-danger) {
-    scroll-padding-bottom: calc(var(--page-error-height) + 1.25rem);
+    scroll-padding-bottom: calc(var(--page-error-height) + 0.75rem + 1.5rem);
 }
 
 /* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
