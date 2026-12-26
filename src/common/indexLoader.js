@@ -10,7 +10,7 @@ import {
     scanContracts,
     _resetLogCache,
 } from "./eventScan";
-import { readStoredIndex, scanInTurn, storeIndex } from "./indexCache";
+import { isNewer, readStoredIndex, scanInTurn, storeIndex } from "./indexCache";
 import {
     annotateSale,
     emptyState,
@@ -19,6 +19,7 @@ import {
     resolveCreators,
     rewind,
     tokenKey,
+    withoutEarlyReads,
 } from "./indexer";
 import { deriveTokenType } from "./nftInfo";
 import { retriesItself } from "./rpcPacer";
@@ -35,8 +36,9 @@ import { formatTokenAmount } from "./utils";
  * instead of implying it is live.
  *
  * The index is kept in this browser (indexCache.js), so a later visit reads only
- * the blocks since. There is no shared server-side store and no ingestion
- * independent of a page load, and nothing here should be read as claiming them.
+ * the blocks since, and the last 128 before them again. There is no shared
+ * server-side store and no ingestion independent of a page load, and nothing here
+ * should be read as claiming them.
  */
 const SCANNED = ["marketplace", "text", "image"];
 
@@ -60,7 +62,10 @@ const FIRST_BLOCK = Math.min(
 /** A scan of more ranges than this waits for its turn among the open tabs. */
 const RANGES_WITHOUT_A_TURN = 4;
 
-// The index this tab holds: { state, fromWallet, formats }.
+// The index this tab holds: { state, scannedAt, fromWallet, formats }.
+//
+// `scannedAt` is when its last scan ended, in ms. It is always later than that of
+// the index the scan started from, whatever the clock says.
 //
 // `fromWallet` says whether any part of it was read through a wallet's RPC. Those
 // answers are unchecked, so they are never stored and our RPC never adds to them.
@@ -177,7 +182,7 @@ const resumeFrom = (state) =>
         ? 0
         : state.lastIndexedBlock + 1 - REORG_RESCAN_DEPTH;
 
-/** This tab's index or the stored one, whichever has more blocks. */
+/** This tab's index or the stored one, whichever is newer. */
 async function startingPoint(headBlock, ownRpc) {
     const stored = await readStoredIndex(headBlock, ownRpc);
 
@@ -191,27 +196,28 @@ async function startingPoint(headBlock, ownRpc) {
     if (ownRpc && own?.fromWallet) {
         own = null;
     }
-    if (
-        stored &&
-        stored.lastIndexedBlock > (own?.state.lastIndexedBlock ?? -1)
-    ) {
+    if (stored && isNewer(stored, own)) {
         // Another tab may have written it after a reorg this tab did not see,
         // so nothing this tab knew is carried over.
-        return { state: stored, fromWallet: false, formats: {} };
+        return { ...stored, formats: {} };
     }
-    return own ?? { state: emptyState(), fromWallet: false, formats: {} };
+    return own ?? { state: emptyState(), scannedAt: 0, formats: {} };
 }
 
 /**
- * Bring `start` up to `headBlock`, keep it and store it. `progress` is called as
- * answers arrive, and throws once another tab has taken over the scan.
+ * Bring `start` up to `headBlock` and keep it. Only what was scanned here is
+ * stored: a tab whose node is behind cannot tell whether what it holds is still
+ * on the chain. `progress` is called as answers arrive, and throws once another
+ * tab has taken over the scan.
  */
 async function extend(start, headBlock, readProvider, keep, progress) {
-    let { state: next, formats } = start;
+    let { state: next, scannedAt, formats } = start;
     // A node behind the one that was scanned has nothing to add, and folding to
     // its head would take away what is already known.
-    if (!(next.lastIndexedBlock > headBlock)) {
+    const behind = next.lastIndexedBlock > headBlock;
+    if (!behind) {
         next = await foldTo(headBlock, next, readProvider, progress);
+        scannedAt = Math.max(Date.now(), scannedAt + 1);
         // A format is a `textURI` READ, cached per token for the tab's lifetime.
         // `rewind` drops the creator of a token whose whole history it orphaned,
         // for the reason that applies here too: the canonical chain can put
@@ -246,9 +252,11 @@ async function extend(start, headBlock, readProvider, keep, progress) {
     progress();
     // Our RPC never continues a wallet's index: see `startingPoint`.
     const fromWallet = !retriesItself(readProvider);
-    keep({ state: next, fromWallet, formats });
-    if (!fromWallet) {
-        await storeIndex(next);
+    // Shown now, but asked for again by the next load, here or after a reload.
+    const state = withoutEarlyReads(next);
+    keep({ state, scannedAt, fromWallet, formats });
+    if (!fromWallet && !behind) {
+        await storeIndex({ state, scannedAt });
     }
     return { state: next, formats, headBlock };
 }

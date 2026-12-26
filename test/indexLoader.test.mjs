@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { ethers } from "ethers";
+import { fakeIndexedDb } from "./helpers/fakeIndexedDb.mjs";
 
 const {
     INDEX_BUSY,
@@ -18,7 +19,7 @@ const {
 } = await import(
     "../src/common/eventScan.js"
 );
-const { emptyState, ingest, serialize } = await import(
+const { deserialize, emptyState, ingest, serialize } = await import(
     "../src/common/indexer.js"
 );
 const { paceProvider } = await import("../src/common/rpcPacer.js");
@@ -948,7 +949,7 @@ test("a profile omits collections this app cannot render", async () => {
 const STORED = "vinunft-index";
 
 const ORIGINALS = Object.fromEntries(
-    ["localStorage", "navigator", "BroadcastChannel", "document"].map(
+    ["indexedDB", "navigator", "BroadcastChannel", "document"].map(
         (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]
     )
 );
@@ -963,14 +964,10 @@ function setGlobal(t, name, value) {
     });
 }
 
-/** One tab with localStorage only, which is enough to survive a reload. */
+/** One tab with storage but no Web Locks, which is enough to survive a reload. */
 function withStorage(t) {
     const data = new Map();
-    setGlobal(t, "localStorage", {
-        getItem: (key) => data.get(key) ?? null,
-        setItem: (key, value) => data.set(key, value),
-        removeItem: (key) => data.delete(key),
-    });
+    setGlobal(t, "indexedDB", fakeIndexedDb(data));
     // Newer Node versions have Web Locks, but no `document` to go with them.
     setGlobal(t, "navigator", {});
     reset();
@@ -1110,6 +1107,78 @@ test("an open tab treats a head behind its own index the same way", async (t) =>
     assert.equal(provider.counts.getLogs, 2 * RANGES);
 });
 
+/** Another tab: the loader again, with a memory of its own. */
+let tabs = 0;
+const openTab = async () => {
+    tabs += 1;
+    return (await import(`../src/common/indexLoader.js?tab=${tabs}`)).loadIndex;
+};
+
+test("a tab that is a block behind does not bring back what another tab corrected", async (t) => {
+    const data = withStorage(t);
+    const orphan = listedAt(HEAD, 99);
+    const has = ({ state }) => "text:1:99" in state.listings;
+
+    const behind = ownRpc({ logs: [...ALL_LOGS, orphan] });
+    assert.ok(has(await loadIndex(behind)));
+    const other = await openTab();
+    assert.ok(!has(await other(ownRpc())));
+    const corrected = data.get(STORED);
+
+    // The tab that still remembers the orphan refreshes through a node that is
+    // behind, so it cannot check it.
+    behind.head = HEAD - 1;
+    assert.ok(!has(await loadIndex(behind)));
+    assert.equal(data.get(STORED), corrected);
+});
+
+test("a tab that is behind stores nothing", async (t) => {
+    const data = withStorage(t);
+    const provider = ownRpc();
+    await loadIndex(provider);
+    data.clear();
+    provider.head = HEAD - 1;
+    assert.equal((await loadIndex(provider)).state.lastIndexedBlock, HEAD);
+    assert.equal(data.size, 0);
+});
+
+test("a later scan counts as later even if the clock was put back", async (t) => {
+    const data = withStorage(t);
+    t.mock.timers.enable({ apis: ["Date"], now: 1000000 });
+    const orphan = listedAt(HEAD, 99);
+    const first = ownRpc({ logs: [...ALL_LOGS, orphan] });
+    await loadIndex(first);
+    t.mock.timers.setTime(5000);
+    const other = await openTab();
+    await other(ownRpc());
+    first.head = HEAD - 1;
+    const { state } = await loadIndex(first);
+    assert.equal(state.listings["text:1:99"], undefined);
+    assert.equal(JSON.parse(data.get(STORED)).scannedAt, 1000001);
+});
+
+test("the index is never kept in localStorage, which could hold a second copy", async (t) => {
+    withStorage(t);
+    globalThis.indexedDB.fail = "put";
+    const used = [];
+    const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: {
+            getItem: () => (used.push("get"), null),
+            setItem: () => used.push("set"),
+            removeItem: () => used.push("remove"),
+        },
+    });
+    t.after(() => {
+        delete globalThis.localStorage;
+        if (had) Object.defineProperty(globalThis, "localStorage", had);
+    });
+    const { state } = await loadIndex(ownRpc());
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.deepEqual(used, []);
+});
+
 test("a damaged stored index is scanned again without an error", async (t) => {
     const data = withStorage(t);
     data.set(STORED, '{"scope":"');
@@ -1133,7 +1202,8 @@ test("what a wallet's RPC answered is never stored, not even after it is gone", 
     const own = ownRpc();
     assert.ok(!hasFake(await loadIndex(own)));
     assert.equal(own.counts.getLogs, RANGES);
-    assert.ok(!data.get(STORED).includes("666"));
+    const { index } = JSON.parse(data.get(STORED));
+    assert.ok(!hasFake({ state: deserialize(index) }));
 
     // Continued from the stored index through a wallet, then back.
     reset();
@@ -1191,6 +1261,60 @@ test("an empty creator is asked for again after a reload", async (t) => {
     reset();
     const { state } = await loadIndex(ownRpc());
     assert.equal(state.tokens["text:1"].creator, ALICE);
+});
+
+test("a creator or receipt that came too early is asked for again by Refresh", async (t) => {
+    withStorage(t);
+    const provider = ownRpc();
+    const { call, receipt } = provider;
+    provider.call = (transaction, blockTag) =>
+        transaction.data.startsWith(textIface.getSighash("authorOf"))
+            ? textIface.encodeFunctionResult("authorOf", [
+                  ethers.constants.AddressZero,
+              ])
+            : call(transaction, blockTag);
+    provider.receipt = async () => null;
+    const early = await loadIndex(provider);
+    assert.equal(early.state.sales[0].settlement.legsAgree, false);
+
+    Object.assign(provider, { call, receipt });
+    const { state } = await loadIndex(provider);
+    assert.equal(state.tokens["text:1"].creator, ALICE);
+    assert.deepEqual(
+        state.sales.map(({ settlement }) => settlement.legsAgree),
+        [true, true]
+    );
+});
+
+test("a fee split that was checked is kept when the RPC can no longer answer for its block", async (t) => {
+    withStorage(t);
+    const before = await loadIndex(ownRpc());
+    const pruned = () => {
+        const provider = ownRpc({ head: HEAD + 1000 });
+        const { call } = provider;
+        provider.call = (transaction, blockTag) => {
+            if (Number.isInteger(blockTag)) {
+                throw new Error("missing trie node");
+            }
+            return call(transaction, blockTag);
+        };
+        return provider;
+    };
+
+    reset();
+    const warm = await loadIndex(pruned());
+    assert.deepEqual(warm.state.settlements, before.state.settlements);
+    withStorage(t);
+    const cold = await loadIndex(pruned());
+    assert.deepEqual(cold.state.settlements, {});
+
+    // It is the one thing besides creator blocks that a cold scan may lack.
+    const rest = ({ state }) => {
+        const { sales, settlements, ...others } = comparable(state);
+        const facts = sales.map(({ settlement, ...sale }) => sale);
+        return { ...others, sales: facts };
+    };
+    assert.deepEqual(rest(warm), rest(cold));
 });
 
 test("our RPC does not share a load that runs through a wallet", async (t) => {

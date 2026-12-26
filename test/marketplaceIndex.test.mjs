@@ -175,12 +175,15 @@ const SHORT_HEAD =
 async function startTab(context, { scan = null } = {}) {
     const page = await context.newPage();
     const tab = { page, ranges: 0 };
+    // Listened for before the page can ask, or its first request is missed.
+    tab.scanning = new Promise((resolve) => (tab.startedScan = resolve));
     await routeOffline(page, origin, {
         rpc: {
             eth_blockNumber: ethers.utils.hexValue(SHORT_HEAD),
             eth_call: (body) => answerCall(CALL_TABLE, body),
             eth_getLogs: (body) => {
                 tab.ranges += 1;
+                tab.startedScan();
                 return scan ? scan(body, tab) : answerLogs(LOGS, body);
             },
         },
@@ -245,9 +248,7 @@ test("closing the tab that scans lets the next one scan", { skip: !hasBuild }, a
     try {
         const never = () => new Promise(() => {});
         const first = await startTab(context, { scan: never });
-        await first.page.waitForRequest((request) =>
-            (request.postData() ?? "").includes("eth_getLogs")
-        );
+        await first.scanning;
         const second = await startTab(context);
         await second.page.waitForTimeout(2000);
         assert.equal(second.ranges, 0, "it waits its turn");
@@ -273,9 +274,7 @@ test("a visible tab takes over a scan that stands still, and both show the data"
                     ? answerLogs(LOGS, body)
                     : new Promise(() => {}),
         });
-        await first.page.waitForRequest((request) =>
-            (request.postData() ?? "").includes("eth_getLogs")
-        );
+        await first.scanning;
         const second = await startTab(context);
         const waited = await showsListing(second);
         assert.ok(waited > 8000 && waited < 20000, `took over after ${waited} ms`);

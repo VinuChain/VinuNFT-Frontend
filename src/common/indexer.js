@@ -539,6 +539,31 @@ export async function resolveCreators(state, readers) {
 }
 
 /**
+ * `state` without the reads a node may have answered before it had the block.
+ * Kept, a wrong answer would never be asked for again, and the content policy
+ * matches on the creator.
+ */
+export function withoutEarlyReads(state) {
+    const keep = (entries, isAnswer) =>
+        Object.fromEntries(
+            Object.entries(entries).filter(([, entry]) => isAnswer(entry))
+        );
+    return withDerived({
+        ...state,
+        creators: keep(
+            state.creators,
+            ({ creator }) => Boolean(creator) && creator !== ZERO
+        ),
+        // No payment found, though one was due: the receipt was not there yet.
+        settlements: keep(
+            state.settlements,
+            ({ legsAgree, observedLegs }) =>
+                legsAgree || observedLegs.length > 0
+        ),
+    });
+}
+
+/**
  * Attach the fee split of one sale.
  *
  * `TokenPurchased` carries no fee legs, so both halves come from outside the

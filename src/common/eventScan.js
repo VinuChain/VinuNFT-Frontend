@@ -175,16 +175,32 @@ export function _resetLogCache() {
 /** Waits for a pass on behalf of a read that takes its logs as they are. */
 const PLAIN_READ = { waiting: new Set() };
 
-/** Whether its caller has stopped a pass, and nothing that waits needs it. */
-const isAbandoned = ({ stopped, waiting }) =>
-    Boolean(stopped) && [...waiting].every(isAbandoned);
+/**
+ * Whether its caller has stopped a pass, and nothing that waits needs it. Passes
+ * wait for several others each, so `seen` keeps every one to a single visit.
+ */
+function isAbandoned(pass, seen = new Set()) {
+    if (pass.ended || seen.has(pass)) {
+        return true;
+    }
+    seen.add(pass);
+    return (
+        Boolean(pass.stopped) &&
+        [...pass.waiting].every((waiting) => isAbandoned(waiting, seen))
+    );
+}
 
 /**
- * Tell the caller of a pass that an answer came, and everyone who waits for it.
- * If `onRange` throws, the pass goes on for as long as one of them needs it.
+ * Tell the caller of a pass that an answer came, and everyone who waits for it,
+ * once each. If `onRange` throws, the pass goes on for as long as one of them
+ * needs it.
  */
-function tell(pass) {
-    pass.waiting.forEach(tell);
+function tell(pass, told) {
+    if (told.has(pass)) {
+        return;
+    }
+    told.add(pass);
+    pass.waiting.forEach((waiting) => tell(waiting, told));
     if (!pass.stopped) {
         try {
             pass.onRange?.();
@@ -199,7 +215,25 @@ function tell(pass) {
  * whose calls all hang would otherwise not find out until one is answered.
  */
 export function checkRunningScans() {
-    logCache.forEach(({ pass }) => tell(pass));
+    const told = new Set();
+    logCache.forEach(({ pass }) => tell(pass, told));
+}
+
+/**
+ * Forget finished scans of `address` that nothing will build on. Each refresh
+ * scans from a later block than the one before, so its key is never used again.
+ * The entry that starts first is kept: item history builds on a whole scan.
+ */
+function dropOldTails(address) {
+    const ended = [...logCache].filter(
+        ([, entry]) => entry.address === address && entry.pass.ended
+    );
+    const first = Math.min(...ended.map(([, entry]) => entry.fromBlock));
+    for (const [key, { isScan, fromBlock }] of ended) {
+        if (isScan && fromBlock > first) {
+            logCache.delete(key);
+        }
+    }
 }
 
 /**
@@ -222,9 +256,11 @@ function lastGoodEntry(key) {
 
 /** `targets` is [{ contract, fromBlock }]; resolves to one list per target. */
 function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
+    const addresses = targets.map(({ contract }) =>
+        contract.address.toLowerCase()
+    );
     const keys = targets.map(
-        ({ contract, fromBlock }) =>
-            `${contract.address.toLowerCase()}:${fromBlock}`
+        ({ fromBlock }, i) => `${addresses[i]}:${fromBlock}`
     );
     // Only this app's own provider paces itself. What a wallet's RPC answered is
     // unchecked, and `rescanTail`'s caller stores what it folds, so its scans
@@ -234,6 +270,12 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
         const entry = lastGoodEntry(key);
         return rescanTail && ownRpc && entry?.fromWallet ? undefined : entry;
     });
+    const waitAs = (waiting) =>
+        pending.forEach((entry) => {
+            if (entry && !entry.pass.ended) {
+                entry.pass.waiting.add(waiting);
+            }
+        });
 
     // The cache holds the in-flight promise, not just the settled result.
     // History fires many filters concurrently; without this every one of them
@@ -245,12 +287,15 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     // from "nothing happened". It still reuses everything below the rescan
     // window, so the cost is the same one tail pass a head advance would buy.
     if (!rescanTail && pending.every((entry) => entry?.toBlock >= toBlock)) {
-        pending.forEach((entry) => entry.pass.waiting.add(PLAIN_READ));
+        waitAs(PLAIN_READ);
         return Promise.all(pending.map((entry) => entry.promise));
     }
 
     const pass = { onRange, waiting: new Set() };
-    pending.forEach((entry) => entry?.pass.waiting.add(pass));
+    waitAs(pass);
+    if (rescanTail) {
+        addresses.forEach(dropOldTails);
+    }
 
     const events = fetchContractEvents(targets, toBlock, maxSpan, pending, pass)
         .catch((error) => {
@@ -259,10 +304,16 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
         })
         .finally(() => {
             pass.ended = true;
+            // The cache keeps the pass, so let go of its caller.
+            pass.onRange = null;
+            pass.waiting.clear();
         });
     return Promise.all(
         keys.map((key, i) => {
             const entry = {
+                address: addresses[i],
+                fromBlock: targets[i].fromBlock,
+                isScan: rescanTail,
                 toBlock,
                 previous: pending[i],
                 pass,
@@ -312,7 +363,7 @@ async function fetchContractEvents(targets, toBlock, maxSpan, pending, pass) {
         blockRanges(scanFrom, toBlock, maxSpan),
         (range) => readRange(provider, addresses, range),
         () => {
-            tell(pass);
+            tell(pass, new Set());
             endIfAbandoned();
         }
     );

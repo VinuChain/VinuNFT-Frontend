@@ -3,16 +3,21 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ethers } from "ethers";
+import { fakeIndexedDb } from "./helpers/fakeIndexedDb.mjs";
 
 const { default: config } = await import("../src/config.js");
-const { annotateSale, emptyState, ingest, resolveCreators } = await import(
-    "../src/common/indexer.js"
-);
+const {
+    annotateSale,
+    emptyState,
+    ingest,
+    resolveCreators,
+    withoutEarlyReads,
+} = await import("../src/common/indexer.js");
 const {
     readStoredIndex,
     scanInTurn,
     storeIndex,
-    _resetStores,
+    _resetStore,
     SECOND_SILENCE_LIMIT_MS,
     SILENCE_LIMIT_MS,
 } = await import("../src/common/indexCache.js");
@@ -59,71 +64,6 @@ function indexAt(head, keep = () => true) {
 // ---------------------------------------------------------------------------
 // Browser stand-ins, only as much as indexCache.js uses
 // ---------------------------------------------------------------------------
-
-/** One object store. `fail` is "open", "put", "hang" or null. */
-function fakeIndexedDb() {
-    const data = new Map();
-    let last = Promise.resolve();
-    const idb = { data, fail: null };
-    const transaction = () => {
-        const tx = { error: null };
-        let read;
-        const writes = [];
-        tx.objectStore = () => ({
-            get: (key) => (read = { key }),
-            put: (value, key) => writes.push(() => data.set(key, value)),
-            delete: (key) => writes.push(() => data.delete(key)),
-        });
-        // One transaction at a time, as the browser runs those that write.
-        last = last.then(async () => {
-            await null;
-            read.result = data.get(read.key);
-            read.onsuccess();
-            if (writes.length > 0 && idb.fail === "put") {
-                tx.error = new Error("QuotaExceededError");
-                tx.onabort();
-                return;
-            }
-            writes.forEach((write) => write());
-            tx.oncomplete();
-        });
-        return tx;
-    };
-    idb.open = () => {
-        const request = {
-            result: { createObjectStore() {}, transaction, close() {} },
-        };
-        queueMicrotask(() => {
-            if (idb.fail === "hang") return;
-            if (idb.fail === "open") {
-                request.error = new Error("blocked");
-                request.onerror();
-                return;
-            }
-            request.onupgradeneeded();
-            request.onsuccess();
-        });
-        return request;
-    };
-    return idb;
-}
-
-function fakeLocalStorage() {
-    const data = new Map();
-    const storage = {
-        data,
-        room: Infinity,
-        getItem: (key) => data.get(key) ?? null,
-        setItem(key, value) {
-            if (value.length > storage.room) {
-                throw new Error("QuotaExceededError");
-            }
-            data.set(key, value);
-        },
-        removeItem: (key) => data.delete(key),
-    };
-    return storage;
-}
 
 const abortError = () => new DOMException("aborted", "AbortError");
 
@@ -234,7 +174,6 @@ function openTab({ hidden = false } = {}) {
 
 const NAMES = [
     "indexedDB",
-    "localStorage",
     "navigator",
     "BroadcastChannel",
     "document",
@@ -245,14 +184,11 @@ const before = NAMES.map((name) => [
 ]);
 
 let idb;
-let local;
 
 beforeEach(() => {
-    _resetStores();
+    _resetStore();
     idb = fakeIndexedDb();
-    local = fakeLocalStorage();
     define("indexedDB", { value: idb });
-    define("localStorage", { value: local });
     define("navigator", { value: { locks: fakeLocks() } });
     define("BroadcastChannel", { value: fakeBroadcastChannel() });
     define("document", { get: () => currentTab.getStore().document });
@@ -269,82 +205,111 @@ afterEach(() => {
 // Storage
 // ---------------------------------------------------------------------------
 
+const store = (state, scannedAt = 1) => storeIndex({ state, scannedAt });
+const read = async (headBlock, ownRpc) =>
+    (await readStoredIndex(headBlock, ownRpc))?.state ?? null;
+
 test("a stored index comes back exactly as it was", async () => {
     const state = indexAt(HEAD);
-    await storeIndex(state);
+    await store(state);
     assert.equal(Object.keys(state.events).length, 15);
-    assert.deepEqual(await readStoredIndex(HEAD, true), state);
+    assert.deepEqual(await read(HEAD, true), state);
     assert.equal(idb.data.size, 1);
-    assert.equal(local.data.size, 0);
-});
-
-test("without IndexedDB the index goes to localStorage", async () => {
-    for (const fail of ["open", "put"]) {
-        idb.fail = fail;
-        local.data.clear();
-        await storeIndex(indexAt(HEAD));
-        assert.equal(local.data.size, 1, fail);
-        assert.deepEqual(await readStoredIndex(HEAD, true), indexAt(HEAD));
-    }
 });
 
 test("an IndexedDB that never answers is given up on after 2 s", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     idb.fail = "hang";
-    const stored = storeIndex(indexAt(HEAD));
+    let ended = false;
+    const stored = store(indexAt(HEAD)).then(() => (ended = true));
     await settle();
-    assert.equal(local.data.size, 0);
-    t.mock.timers.tick(2000);
+    t.mock.timers.tick(1999);
+    await settle();
+    assert.equal(ended, false);
+    t.mock.timers.tick(1);
     await stored;
-    assert.equal(local.data.size, 1);
     // The clock stands still now, so this ends only if nothing waits again.
-    assert.ok(await readStoredIndex(HEAD, true));
+    assert.equal(await read(HEAD, true), null);
 });
 
-test("with every store full or blocked, nothing throws and nothing is found", async () => {
-    idb.fail = "put";
-    local.room = 0;
-    await storeIndex(indexAt(HEAD));
-    assert.equal(await readStoredIndex(HEAD, true), null);
-
-    delete globalThis.indexedDB;
-    define("localStorage", {
-        get() {
-            throw new Error("SecurityError");
-        },
+for (const step of ["open", "transaction"]) {
+    test(`an answer to ${step} that comes after the 2 s changes nothing`, async (t) => {
+        await store(indexAt(HEAD));
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        // To this head, the index stored meanwhile would look impossible.
+        const release = idb.hold(step);
+        const reading = read(HEAD - 1000, true);
+        await settle();
+        t.mock.timers.tick(2000);
+        assert.equal(await reading, null);
+        release();
+        await settle();
+        assert.equal(idb.data.size, 1);
+        _resetStore();
+        assert.ok(await read(HEAD, true));
     });
-    await storeIndex(indexAt(HEAD));
-    assert.equal(await readStoredIndex(HEAD, true), null);
+}
+
+test("with a store that is full or blocked, nothing throws and nothing is found", async () => {
+    for (const fail of ["put", "open"]) {
+        idb.fail = fail;
+        await store(indexAt(HEAD));
+        assert.equal(await read(HEAD, true), null, fail);
+    }
+    delete globalThis.indexedDB;
+    await store(indexAt(HEAD));
+    assert.equal(await read(HEAD, true), null);
 });
 
-test("the copy with more blocks wins when both stores have one", async () => {
-    await storeIndex(indexAt(HEAD - 10));
+const isSale = ({ event }) => event === "TokenPurchased";
+
+test("a corrected index that cannot be stored does not leave the old one", async () => {
+    await store(indexAt(HEAD));
     idb.fail = "put";
-    await storeIndex(indexAt(HEAD));
+    await store(indexAt(HEAD, (log) => !isSale(log)), 2);
     idb.fail = null;
-    const found = await readStoredIndex(HEAD, true);
-    assert.equal(found.lastIndexedBlock, HEAD);
+    assert.equal(await read(HEAD - 1, true), null);
+
+    // A newer one that another tab stored stays.
+    await store(indexAt(HEAD), 3);
+    idb.fail = "put";
+    await store(indexAt(HEAD), 2);
+    assert.ok(await read(HEAD, true));
+});
+
+test("an index that fits only in place of the old one is stored", async () => {
+    await store(indexAt(HEAD - 10));
+    // The browser counts the old text until the new one is written.
+    idb.room = idb.data.get(NAME).length;
+    await store(indexAt(HEAD), 2);
+    assert.equal((await read(HEAD, true)).lastIndexedBlock, HEAD);
 });
 
 test("two tabs writing: a lower block never replaces a higher one", async () => {
     await Promise.all([
-        storeIndex(indexAt(HEAD)),
-        storeIndex(indexAt(HEAD - 10)),
+        store(indexAt(HEAD)),
+        store(indexAt(HEAD - 10)),
     ]);
     const stored = async () =>
-        (await readStoredIndex(HEAD, true)).lastIndexedBlock;
+        (await read(HEAD, true)).lastIndexedBlock;
     assert.equal(await stored(), HEAD);
 
-    // The same block does: a reorg can change what it holds.
-    await storeIndex(indexAt(HEAD, (log) => log.event !== "TokenPurchased"));
-    assert.equal((await readStoredIndex(HEAD, true)).sales.length, 0);
+    // At the same block the later scan counts, whichever is stored last: a
+    // reorg can change what the block holds.
+    const corrected = indexAt(HEAD, (log) => !isSale(log));
+    await store(corrected, 2);
+    assert.equal((await read(HEAD, true)).sales.length, 0);
+    for (const scannedAt of [1, 2]) {
+        await store(indexAt(HEAD), scannedAt);
+        assert.equal((await read(HEAD, true)).sales.length, 0);
+    }
 
-    await storeIndex(indexAt(HEAD + 10));
+    await store(indexAt(HEAD + 10));
     assert.equal(await stored(), HEAD + 10);
 
     // One that does not fit gives way, whatever block it claims.
     idb.data.set(NAME, idb.data.get(NAME).slice(0, -1));
-    await storeIndex(indexAt(HEAD));
+    await store(indexAt(HEAD));
     assert.equal(await stored(), HEAD);
 });
 
@@ -354,16 +319,96 @@ function tamper(edit) {
     const parts = {
         scope: JSON.parse(stored.scope),
         index: JSON.parse(stored.index),
+        scannedAt: stored.scannedAt,
     };
     edit(parts);
     const scope = JSON.stringify(parts.scope);
     const index = JSON.stringify(parts.index);
-    const digest = ethers.utils.id(scope + index);
-    idb.data.set(NAME, JSON.stringify({ scope, index, digest }));
+    const { scannedAt } = parts;
+    const digest = ethers.utils.id(JSON.stringify([scope, scannedAt, index]));
+    idb.data.set(NAME, JSON.stringify({ scope, scannedAt, index, digest }));
 }
 
 const MARKETPLACE = config.contractAddresses.v1.marketplace.toLowerCase();
+const eventOf = ({ events }, kind) =>
+    Object.values(events).find(({ event }) => event === kind);
 const DOUBTFUL = {
+    ...Object.fromEntries(
+        ["events", "settlements", "creators", "coverage"].flatMap((part) => [
+            [`no ${part}`, () => tamper(({ index }) => delete index[part])],
+            [
+                `${part} that are a list`,
+                () =>
+                    tamper(({ index }) => {
+                        index[part] = [];
+                    }),
+            ],
+        ])
+    ),
+    "a listing without its amount": () =>
+        tamper(({ index }) => delete eventOf(index, "TokenListed").amount),
+    "a sale whose price is a number": () =>
+        tamper(({ index }) => {
+            eventOf(index, "TokenPurchased").price = 1;
+        }),
+    "a transfer without its receiver": () =>
+        tamper(({ index }) => delete eventOf(index, "TransferSingle").to),
+    "an event of an unknown kind": () =>
+        tamper(({ index }) => {
+            eventOf(index, "TokenListed").event = "TokenListedAgain";
+        }),
+    "an event under the id of another": () =>
+        tamper(({ index }) => {
+            eventOf(index, "TokenListed").logIndex += 1;
+        }),
+    "an event that carries another id": () =>
+        tamper(({ index }) => {
+            eventOf(index, "TokenListed").id = "1:0:0:0";
+        }),
+    "an event past the last block": () =>
+        tamper(({ index }) => {
+            const [record] = Object.values(index.events);
+            const id = `${HEAD + 1}:0:0:0`;
+            index.events[id] = {
+                ...record,
+                blockNumber: HEAD + 1,
+                transactionIndex: 0,
+                logIndex: 0,
+                subIndex: 0,
+                id,
+            };
+        }),
+    "a fee split of no sale": () =>
+        tamper(({ index }) => {
+            index.settlements["1:0:0:0"] = { legsAgree: true, observedLegs: [] };
+        }),
+    "a fee split without its check": () =>
+        tamper(({ index }) => {
+            const { id } = eventOf(index, "TokenPurchased");
+            index.settlements[id] = { observedLegs: [] };
+        }),
+    "a fee split without its payments": () =>
+        tamper(({ index }) => {
+            const { id } = eventOf(index, "TokenPurchased");
+            index.settlements[id] = { legsAgree: true };
+        }),
+    "a creator that is missing": () =>
+        tamper(({ index }) => {
+            index.creators["text:1"] = { blockNumber: HEAD };
+        }),
+    "a creator read at no block": () =>
+        tamper(({ index }) => {
+            index.creators["text:1"] = { creator: CREATOR };
+        }),
+    "no time of its scan": () =>
+        tamper((parts) => {
+            parts.scannedAt = null;
+        }),
+    "another time of its scan": () => {
+        const stored = JSON.parse(idb.data.get(NAME));
+        stored.scannedAt += 1;
+        idb.data.set(NAME, JSON.stringify(stored));
+    },
     "another schema version": () =>
         tamper(({ scope }) => {
             scope.schema += 1;
@@ -425,35 +470,35 @@ const DOUBTFUL = {
 
 for (const [what, damage] of Object.entries(DOUBTFUL)) {
     test(`a stored index with ${what} is deleted, not used`, async () => {
-        await storeIndex(indexAt(HEAD));
+        await store(indexAt(HEAD));
         damage();
-        assert.equal(await readStoredIndex(HEAD, true), null);
+        assert.equal(await read(HEAD, true), null);
         assert.equal(idb.data.size, 0);
     });
 }
 
 test("rewriting the stored index unchanged keeps it valid", async () => {
-    await storeIndex(indexAt(HEAD));
+    await store(indexAt(HEAD));
     tamper(() => {});
-    assert.deepEqual(await readStoredIndex(HEAD, true), indexAt(HEAD));
+    assert.deepEqual(await read(HEAD, true), indexAt(HEAD));
 });
 
 test("an index up to 128 blocks past the head is kept, further it is deleted", async () => {
-    await storeIndex(indexAt(HEAD));
-    const found = await readStoredIndex(HEAD - 128, true);
+    await store(indexAt(HEAD));
+    const found = await read(HEAD - 128, true);
     assert.equal(found.lastIndexedBlock, HEAD);
-    assert.equal(await readStoredIndex(HEAD - 129, true), null);
+    assert.equal(await read(HEAD - 129, true), null);
     assert.equal(idb.data.size, 0);
 });
 
 test("what a wallet's RPC says never deletes the stored index", async () => {
-    await storeIndex(indexAt(HEAD));
-    assert.equal(await readStoredIndex(1000, false), null);
+    await store(indexAt(HEAD));
+    assert.equal(await read(1000, false), null);
     assert.equal(idb.data.size, 1);
-    assert.ok(await readStoredIndex(HEAD, false));
+    assert.ok(await read(HEAD, false));
 });
 
-test("an empty creator is not stored, so the next visit asks again", async () => {
+test("an empty creator is not kept", async () => {
     const authors = {
         "text:1": CREATOR,
         "image:1": ethers.constants.AddressZero,
@@ -469,13 +514,12 @@ test("an empty creator is not stored, so the next visit asks again", async () =>
             ] ?? null,
     });
     assert.equal(Object.keys(state.creators).length, 3);
-    await storeIndex(state);
-    const found = await readStoredIndex(HEAD, true);
+    const found = withoutEarlyReads(state);
     assert.deepEqual(Object.keys(found.creators), ["text:1"]);
     assert.equal(found.tokens["image:1"].creatorKnown, false);
 });
 
-test("a fee split read before its receipt was there is not stored", async () => {
+test("a fee split read before its receipt was there is not kept", async () => {
     const state = indexAt(HEAD);
     const [first, second] = state.sales;
     const split = {
@@ -486,22 +530,50 @@ test("a fee split read before its receipt was there is not stored", async () => 
         platformFeeBps: 500,
         paymentToken: first.paymentToken,
     };
-    await storeIndex({
+    const found = withoutEarlyReads({
         ...state,
         settlements: {
             [first.id]: { ...split, observedLegs: [], legsAgree: false },
             [second.id]: { ...split, observedLegs: ["2"], legsAgree: false },
         },
     });
-    const found = await readStoredIndex(HEAD, true);
     assert.deepEqual(Object.keys(found.settlements), [second.id]);
+    assert.deepEqual(
+        found.sales.map(({ settlement }) => settlement === null),
+        [true, false]
+    );
 });
+
+/** A log that mints two tokens. The recorded chain has none like it. */
+function batchLog() {
+    const { iface } = CONTRACTS.find(({ name }) => name === "text");
+    const { data, topics } = iface.encodeEventLog("TransferBatch", [
+        CREATOR,
+        ethers.constants.AddressZero,
+        CREATOR,
+        [8, 9],
+        [2, 3],
+    ]);
+    const { name: event, args } = iface.parseLog({ data, topics });
+    return {
+        address: config.contractAddresses.v1.text,
+        blockNumber: 3697000,
+        transactionIndex: 1,
+        logIndex: 2,
+        transactionHash: `0x${"5".repeat(64)}`,
+        event,
+        args,
+    };
+}
 
 /** One log of each kind the index records, plus a creator and a fee split. */
 async function smallIndex() {
     const kept = new Set();
     const small = await resolveCreators(
-        indexAt(HEAD, ({ event }) => !kept.has(event) && kept.add(event)),
+        ingest(
+            indexAt(HEAD, ({ event }) => !kept.has(event) && kept.add(event)),
+            [batchLog()]
+        ),
         { authorOf: async () => CREATOR }
     );
     return annotateSale(small, small.sales[0].id, {
@@ -575,6 +647,36 @@ const STORED_SHAPE = {
             to: "0x12BD0b15D5010De455DCe7944265Fe1D35a84023",
             value: "100",
             id: "3694261:0:0:0"
+        },
+        "3697000:1:2:0": {
+            event: "TransferBatch",
+            blockNumber: 3697000,
+            transactionIndex: 1,
+            logIndex: 2,
+            transactionHash: "0x5555555555555555555555555555555555555555555555555555555555555555",
+            subIndex: 0,
+            nftAddress: "0x8974168eC4c942C6D34161e994A759DC3F19b5a8",
+            tokenId: "8",
+            operator: "0x12BD0b15D5010De455DCe7944265Fe1D35a84023",
+            from: "0x0000000000000000000000000000000000000000",
+            to: "0x12BD0b15D5010De455DCe7944265Fe1D35a84023",
+            value: "2",
+            id: "3697000:1:2:0"
+        },
+        "3697000:1:2:1": {
+            event: "TransferBatch",
+            blockNumber: 3697000,
+            transactionIndex: 1,
+            logIndex: 2,
+            transactionHash: "0x5555555555555555555555555555555555555555555555555555555555555555",
+            subIndex: 1,
+            nftAddress: "0x8974168eC4c942C6D34161e994A759DC3F19b5a8",
+            tokenId: "9",
+            operator: "0x12BD0b15D5010De455DCe7944265Fe1D35a84023",
+            from: "0x0000000000000000000000000000000000000000",
+            to: "0x12BD0b15D5010De455DCe7944265Fe1D35a84023",
+            value: "3",
+            id: "3697000:1:2:1"
         }
     },
     settlements: {
@@ -593,6 +695,14 @@ const STORED_SHAPE = {
     },
     creators: {
         "text:1": {
+            creator: "0x12BD0b15D5010De455DCe7944265Fe1D35a84023",
+            blockNumber: 14724734
+        },
+        "text:8": {
+            creator: "0x12BD0b15D5010De455DCe7944265Fe1D35a84023",
+            blockNumber: 14724734
+        },
+        "text:9": {
             creator: "0x12BD0b15D5010De455DCe7944265Fe1D35a84023",
             blockNumber: 14724734
         }
@@ -615,7 +725,9 @@ const STORED_SHAPE = {
 };
 
 test("the shape of the stored index changes only with its version", async () => {
-    await storeIndex(await smallIndex());
+    const small = await smallIndex();
+    await store(small);
+    assert.deepEqual(await read(HEAD, true), small);
     const { index } = JSON.parse(idb.data.get(NAME));
     assert.deepEqual(
         JSON.parse(index),
@@ -1161,18 +1273,19 @@ for (const [what, remove] of Object.entries({
     "Web Locks": () => define("navigator", { value: {} }),
     BroadcastChannel: () => define("BroadcastChannel", { value: undefined }),
     storage: () => {
-        delete globalThis.localStorage;
         delete globalThis.indexedDB;
     },
     "room in storage": () => {
         idb.fail = "put";
-        local.room = 0;
     },
     "room in storage for an index": async () => {
-        idb.fail = "open";
-        await storeIndex(indexAt(HEAD));
-        local.room = local.data.get(NAME).length - 1;
-        local.data.clear();
+        await store(indexAt(HEAD));
+        idb.room = idb.data.get(NAME).length - 1;
+        idb.data.clear();
+    },
+    "room for the stored index to grow": async () => {
+        await store(indexAt(HEAD));
+        idb.room = idb.data.get(NAME).length + 100;
     },
     "a browser that allows locks here": () =>
         define("navigator", {
@@ -1202,3 +1315,14 @@ for (const [what, remove] of Object.entries({
         assert.deepEqual(tabs[1].result, { value: "ok" });
     });
 }
+
+test("trying out whether there is room leaves nothing behind", async (t) => {
+    await store(indexAt(HEAD));
+    const stored = idb.data.get(NAME);
+    mockClock(t);
+    const tab = load(openTab());
+    await settle();
+    tab.runs[0].finish("ok");
+    await settle();
+    assert.deepEqual([...idb.data], [[NAME, stored]]);
+});

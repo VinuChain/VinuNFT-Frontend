@@ -132,15 +132,15 @@ identical data.
 ## The Stored Index
 
 `src/common/indexCache.js` keeps the serialized state in this browser after each
-successful load: in IndexedDB, or in localStorage if that fails, or only in the
-tab's memory. A store that does not answer within 2 s is not asked again until
-the page is reloaded. The next load folds the last 128 blocks and everything since
+scan, in IndexedDB. If that fails, the index lives only in the tab's memory. A
+store that does not answer within 2 s is not asked again until the page is
+reloaded, and an answer that comes later changes nothing. The next load folds the last 128 blocks and everything since
 on top of it. There is still no shared server-side store and no ingestion
 independent of a page load.
 
 **It is deleted, and the chain scanned again, if anything about it is doubtful:**
 another schema version, chain, contract address or first block; text that is
-damaged or does not match its digest; a contract that was not scanned from its
+damaged or does not match its digest; a part or a field that is missing; a contract that was not scanned from its
 first block to the last one; or a last block more than 128 past the chain's head.
 Up to 128 past the head, the node that answered is behind the one that was
 scanned: the index is shown as it is, with no scan.
@@ -151,9 +151,23 @@ scanned: the index is shown as it is, with no scan.
   Such a tab can start from the stored index. It cannot change or delete it, and
   going back to our RPC drops what the wallet answered.
 - An empty or zero-address creator, or a fee split whose receipt was missing. A
-  node may have been asked before it had the block, so the next load asks again.
+  node may have been asked before it had the block, so the next load asks again,
+  also in the same tab.
+- Anything from a tab whose node is behind the index it holds. It scans nothing, so
+  it cannot tell whether that index is still what the chain says.
 
-A lower block never replaces a higher one, so two tabs can both write.
+**Which copy counts.** A tab holds one copy and the browser stores one. `isNewer` in
+`indexCache.js` is the only rule between them, for reading and for writing: more
+blocks win, and at the same block the later scan wins, because a reorg can change
+what a block holds. Each copy carries the time of its scan, which is always later
+than that of the copy it started from, even if the clock is put back. Reading,
+comparing and writing are one transaction, so tabs cannot undo each other's work. If
+a newer copy cannot be stored, the older one is deleted.
+
+**A warm index can know more than a new scan.** A fee split that was read is kept,
+although the RPC may no longer answer for the block of that sale. A scan from the
+start then shows that split as unknown. Apart from this and the block at which a
+creator was read, both give the same state.
 
 **Changing what is stored:** raise `INDEX_SCHEMA_VERSION` with any change to what
 `normaliseEvent` records or to the creator and settlement entries.

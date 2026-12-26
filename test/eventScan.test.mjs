@@ -574,6 +574,124 @@ test("scanContracts: a finished scan is built on, also when its caller has stopp
     assert.equal(c.asked.length, 1);
 });
 
+test("scanContracts: an answer is reported once, however many ways a scan waits for it", async () => {
+    _resetLogCache();
+    // One answer at a time, and none before every scan has started.
+    let release;
+    const started = new Promise((resolve) => (release = resolve));
+    const provider = {
+        getNetwork: async () => ({}),
+        send: () => provider.getLogs(),
+    };
+    const [market, text, image] = ["0xaa", "0xbb", "0xcc"].map((address) => {
+        const contract = fakeContract(HEAD_AT_AUDIT + 100, [], address);
+        contract.provider = provider;
+        return { contract, fromBlock: HEAD_AT_AUDIT };
+    });
+    let reads = 0;
+    provider.getLogs = async () => {
+        reads += 1;
+        await started;
+        return [];
+    };
+    let head = HEAD_AT_AUDIT;
+    const scans = [scanContracts([market, text, image], head)];
+    for (let i = 0; i < 16; i++) {
+        head += 1;
+        scans.push(scanContracts([market, i % 2 ? text : image], head));
+    }
+    let reported = 0;
+    scans.push(
+        scanContracts([market, text, image], head + 1, () => {
+            reported += 1;
+        })
+    );
+    release();
+    await Promise.all(scans);
+    assert.equal(reads, 18);
+    assert.equal(reported, 18);
+});
+
+test("scanContracts: many scans that wait for each other all stop at once", { timeout: 10000 }, async () => {
+    _resetLogCache();
+    const provider = {
+        getNetwork: async () => ({}),
+        send: async () => [],
+    };
+    const [market, text, image] = ["0xaa", "0xbb", "0xcc"].map((address) => {
+        const contract = fakeContract(HEAD_AT_AUDIT + 100, [], address);
+        contract.provider = provider;
+        return { contract, fromBlock: HEAD_AT_AUDIT };
+    });
+    const stop = () => {
+        throw new Error("taken over");
+    };
+    // Following every way from one to the next would take billions of steps.
+    const ends = await Promise.allSettled(
+        Array.from({ length: 48 }, (_, i) =>
+            scanContracts([market, i % 2 ? text : image], HEAD_AT_AUDIT + i, stop)
+        )
+    );
+    assert.ok(ends.every(({ reason }) => reason?.message === "taken over"));
+});
+
+test("scanContracts: a stopped scan does not go on for one that has failed", async () => {
+    _resetLogCache();
+    const [a, b] = ["0xaa", "0xbb"].map((address) =>
+        fakeContract(HEAD_AT_AUDIT + 1, [], address)
+    );
+    b.provider.getLogs = async () => {
+        throw new Error("refused");
+    };
+    let failed = false;
+    const { getLogs } = a.provider;
+    a.provider.getLogs = async (params) => {
+        // Nothing is answered before the scan that waits for both has failed.
+        while (!failed) await new Promise((resolve) => setImmediate(resolve));
+        return getLogs(params);
+    };
+    const stopped = scanContracts([{ contract: a, fromBlock: 0 }], HEAD_AT_AUDIT, () => {
+        throw new Error("taken over");
+    });
+    const other = scanContracts([{ contract: b, fromBlock: 0 }], HEAD_AT_AUDIT);
+    const both = scanContracts(
+        [
+            { contract: a, fromBlock: 0 },
+            { contract: b, fromBlock: 0 },
+        ],
+        HEAD_AT_AUDIT + 1
+    );
+    await assert.rejects(other, { message: "refused" });
+    await assert.rejects(both, { message: "refused" });
+    failed = true;
+    await assert.rejects(stopped, { message: "taken over" });
+    assert.ok(a.asked.length <= 2 * SCAN_CONCURRENCY, `${a.asked.length} ranges`);
+});
+
+test("scanContracts: finished scans are let go of, except the one that starts first", async () => {
+    _resetLogCache();
+    const c = fakeContract(HEAD_AT_AUDIT + 100, [log(10, SIG_A)]);
+    let reported = 0;
+    const scan = (fromBlock, toBlock) =>
+        scanContracts([{ contract: c, fromBlock }], toBlock, () => {
+            reported += 1;
+        });
+    await scan(0, HEAD_AT_AUDIT);
+    for (let i = 1; i <= 50; i++) {
+        await scan(HEAD_AT_AUDIT - 128 + i, HEAD_AT_AUDIT + i);
+    }
+    reported = 0;
+    checkRunningScans();
+    assert.equal(reported, 0);
+
+    // An old tail costs a request again. The whole scan does not.
+    c.asked.length = 0;
+    await queryFilterChunked(c, {}, HEAD_AT_AUDIT - 100, HEAD_AT_AUDIT);
+    assert.equal(c.asked.length, 1);
+    await queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
+    assert.equal(c.asked.length, 1);
+});
+
 // If the read did wait, nothing would release the call that hangs.
 test("a read that starts after a scan was stopped does not wait for it", { timeout: 20000 }, async () => {
     const later = {
