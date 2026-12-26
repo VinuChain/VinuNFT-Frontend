@@ -2551,15 +2551,21 @@ for (const [what, selector, index, again] of [
                 await page.evaluate((by) => scrollBy(0, by), y - strip + 25);
                 if (again) {
                     // Into the frame, and out to the page beside it.
+                    const inFrame = () =>
+                        page.evaluate(
+                            () =>
+                                document.activeElement ===
+                                document.querySelector("iframe")
+                        );
                     const { x, y } = await lookIntoFrame(page, ...pressed);
                     await page.mouse.click(x + 5, y + 8);
                     await scrolledTo(page);
+                    assert.ok(await inFrame(), "the frame never got the focus");
                     await page.mouse.click(5, y);
                     await scrolledTo(page);
-                    assert.ok(
-                        await page.evaluate(
-                            () => document.activeElement === document.body
-                        ),
+                    assert.equal(
+                        await inFrame(),
+                        false,
                         "the frame kept the focus"
                     );
                 }
@@ -2699,7 +2705,7 @@ test(
         });
         const toggle = error.locator("[aria-expanded]");
         try {
-            // The header, 181px high with the alert, reaches behind the error.
+            // The header with the alert reaches behind the error.
             const header = page.locator(".vinunft-header-shell");
             assert.ok((await header.boundingBox()).height > 180);
             for (const [height, isOpen] of [
