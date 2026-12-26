@@ -12,6 +12,7 @@ import {
     openModal,
     chainReceipt,
     answerCall,
+    ifaces,
     nftPageAnswers,
     BLOCK,
     TEST_ACCOUNT,
@@ -453,6 +454,17 @@ test(
                 }),
         });
         try {
+            // The connected indicator can precede the switch from RPC to
+            // wallet reads. That switch clears the first frame. Wait for the
+            // wallet to request this token's URI, then for its visible frame.
+            await page.waitForFunction(
+                (uri) =>
+                    window.__walletCalls.some(
+                        ({ method, params }) =>
+                            method === "eth_call" && params[0].data === uri
+                    ),
+                ifaces.text.encodeFunctionData("uri", [1])
+            );
             await page.locator("iframe").waitFor();
             // Try to focus everything outside the dialog and the toasts, and
             // say what accepts it.
