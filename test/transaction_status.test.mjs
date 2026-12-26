@@ -33,6 +33,16 @@ test("a repriced transaction succeeded, on the replacement hash", () => {
     assert.deepEqual(result.receipt.events, []);
 });
 
+test("a repriced transaction that reverted is an error, on the replacement hash", () => {
+    const receipt = { status: 0, blockNumber: 42, logs: [] };
+    const result = classifyTransactionError(replaced("repriced", { receipt }));
+
+    assert.equal(result.status, "error");
+    assert.equal(result.hash, REPLACEMENT);
+    assert.equal(result.transaction.hash, REPLACEMENT);
+    assert.equal(result.errorMessage, "Transaction reverted on chain.");
+});
+
 test("a repriced transaction keeps events it already carries", () => {
     const events = [{ event: "TransferSingle" }];
     const result = classifyTransactionError(

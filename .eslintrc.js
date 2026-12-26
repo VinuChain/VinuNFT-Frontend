@@ -17,7 +17,16 @@ module.exports = {
             version: "detect",
         },
     },
+    overrides: [
+        {
+            // ESLint 7's own parser cannot read top-level await.
+            files: ["**/*.mjs"],
+            parser: "@babel/eslint-parser",
+            parserOptions: { requireConfigFile: false },
+        },
+    ],
     rules: {
+        "no-undef": "error",
         "react/no-unescaped-entities": "off",
         "react/prop-types": "off",
     },

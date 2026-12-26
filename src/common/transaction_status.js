@@ -88,6 +88,8 @@ const pruneTransactions = (stored, now) =>
         )
     );
 
+const REVERTED_ON_CHAIN = "Transaction reverted on chain.";
+
 /**
  * What a stored entry becomes once the chain has been asked about it.
  * `null` means "no news" — an absent receipt is a transaction still in the
@@ -101,7 +103,7 @@ const statusFromReceipt = (entry, receipt) => {
         return {
             ...entry,
             status: "error",
-            errorMessage: "Transaction reverted on chain.",
+            errorMessage: REVERTED_ON_CHAIN,
         };
     }
     return { ...entry, status: "success" };
@@ -313,6 +315,16 @@ const classifyTransactionError = (e, transaction) => {
         // does — so describing the superseded original sends the user to a hash
         // the chain does not have.
         const replacement = hash ? { ...transaction, hash } : transaction;
+        // Mined is not the same as successful: ethers does not check the
+        // replacement's receipt, as it does the original's.
+        if (e.reason === "repriced" && e.receipt?.status === 0) {
+            return {
+                status: "error",
+                hash,
+                transaction: replacement,
+                errorMessage: REVERTED_ON_CHAIN,
+            };
+        }
         if (e.reason === "repriced") {
             // This receipt comes straight from the provider, not from a
             // contract's wait(), so its logs are raw — and every content
