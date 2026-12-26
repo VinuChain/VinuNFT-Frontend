@@ -27,8 +27,7 @@ export default function EditModal({
     const amountTooLarge = oldAmount >= 2n ** 255n || balance >= 2n ** 255n;
     const canEditAmount =
         balance != null && availableAmount != null && !amountTooLarge;
-    const [amountSelected, setAmountSelected] = useState(false);
-    const editAmount = amountSelected && canEditAmount;
+    const [editAmount, setAmountSelected] = useState(false);
     const [editPrice, setEditPrice] = useState(false);
 
     const {
@@ -47,6 +46,7 @@ export default function EditModal({
     const watchPrice = watch("price");
 
     const closeModal = (data) => {
+        if (data && editAmount && !canEditAmount) return;
         setIsOpen(false);
         if (data) {
             const amount = editAmount ? data.amount : null;
@@ -80,7 +80,8 @@ export default function EditModal({
 
     const validCheckboxes = () =>
         (editAmount || editPrice) &&
-        (!editAmount || (watchAmount != null && watchAmount <= balance)) &&
+        (!editAmount ||
+            (canEditAmount && watchAmount != null && watchAmount <= balance)) &&
         (!editPrice || !!watchPrice);
 
     if (!isOpen) return <></>;
@@ -107,7 +108,7 @@ export default function EditModal({
                         <input
                             type="checkbox"
                             checked={editAmount}
-                            disabled={!canEditAmount}
+                            disabled={!editAmount && !canEditAmount}
                             className="mr-1"
                             onChange={(e) =>
                                 setAmountSelected(e.target.checked)
@@ -192,7 +193,9 @@ export default function EditModal({
                     )}
                 </div>
 
-                {editAmount && watchAmount > availableAmount ? (
+                {editAmount &&
+                canEditAmount &&
+                watchAmount > availableAmount ? (
                     watchAmount <= balance ? (
                         <p className="notification is-warning">
                             <b>Warning</b>: {warningMessage()}

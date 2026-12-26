@@ -1,7 +1,7 @@
 import React from "react";
-import { ethers } from "ethers";
 import Web3Modal from "web3modal";
 import {
+    createWalletProvider,
     currentWalletProvider,
     restoreDefaultReadProvider,
     useReadProvider,
@@ -119,9 +119,7 @@ export default function WalletButton() {
         const handleAccountsChanged = async (accounts) => {
             // Accounts are read through ethers, not wallet.request: Web3Modal
             // still hands back legacy send/sendAsync providers that have none.
-            const regeneratedProvider = new ethers.providers.Web3Provider(
-                wallet
-            );
+            const regeneratedProvider = createWalletProvider(wallet);
             let current = accounts;
             if (!Array.isArray(current)) {
                 const session = currentWalletProvider();
@@ -150,9 +148,7 @@ export default function WalletButton() {
             // A chain change does not bring back a session that has ended,
             // e.g. a wallet that reported no accounts when it locked.
             if (!currentWalletProvider()) return;
-            const regeneratedProvider = new ethers.providers.Web3Provider(
-                wallet
-            );
+            const regeneratedProvider = createWalletProvider(wallet);
             setWalletProvider(regeneratedProvider);
             await readThrough(regeneratedProvider);
         };
@@ -169,7 +165,7 @@ export default function WalletButton() {
         // user can see, so re-picking it would change nothing. Ask it for its
         // account picker; see common/accountPicker.js. A different wallet has
         // just been through its own connection prompt instead.
-        const newProvider = new ethers.providers.Web3Provider(wallet);
+        const newProvider = createWalletProvider(wallet);
         if (isSameWallet(wallet, previousWallet)) {
             const session = currentWalletProvider();
             await requestAccountPicker(wallet);

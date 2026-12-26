@@ -23,6 +23,7 @@ export default function NFTHistory({ history, hideId }) {
             return;
         }
 
+        let active = true;
         for (const event of history) {
             // null: the time could not be read, so it is asked for again when
             // the history is next loaded.
@@ -30,6 +31,7 @@ export default function NFTHistory({ history, hideId }) {
                 getBlockTime(readProvider, event.blockNumber)
                     .catch(() => null)
                     .then((date) => {
+                        if (!active) return;
                         setBlockToDate((prev) => ({
                             ...prev,
                             [event.blockNumber]:
@@ -38,7 +40,10 @@ export default function NFTHistory({ history, hideId }) {
                     });
             }
         }
-    }, [history]);
+        return () => {
+            active = false;
+        };
+    }, [history, readProvider]);
 
     // parseHistory returns undefined for "not scanned yet" and [] for
     // "scanned, nothing there". Rendering both as a skeleton told a reader

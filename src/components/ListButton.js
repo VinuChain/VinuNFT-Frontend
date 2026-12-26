@@ -78,12 +78,14 @@ export default function ListButton({
 
     return (
         <div>
-            <button
-                className="button is-black"
-                onClick={() => setListModalOpen(true)}
-            >
-                List
-            </button>
+            {userBalance > 0 && (
+                <button
+                    className="button is-black"
+                    onClick={() => setListModalOpen(true)}
+                >
+                    List
+                </button>
+            )}
             <ListModal
                 nftType={nftType}
                 isOpen={listModalOpen}

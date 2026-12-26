@@ -1,4 +1,5 @@
 import React from "react";
+import SpokenStatus from "./SpokenStatus";
 import ReactTooltip from "react-tooltip";
 import { addAmounts } from "../common/amounts";
 
@@ -17,19 +18,18 @@ export function ListingStatus({ retryListings }) {
 
     const checkAgain = () => {
         setRetried(true);
-        retryListings();
+        retryListings.run();
     };
 
+    const message = retryListings?.message ?? "Loading listings…";
     return (
-        <p>
-            <span role="status">
-                {retryListings
-                    ? "Listings could not be read."
-                    : "Loading listings…"}
-            </span>{" "}
+        <div>
+            <SpokenStatus text={message} />
+            <span aria-hidden="true">{message}</span>{" "}
             {(retryListings || retried) && (
                 <button
                     ref={setButton}
+                    aria-label="Check again for listings and balance"
                     type="button"
                     className="button is-small"
                     aria-disabled={!retryListings}
@@ -38,12 +38,11 @@ export function ListingStatus({ retryListings }) {
                     Check again
                 </button>
             )}
-        </p>
+        </div>
     );
 }
 
 export function AvailableBalance({ balance, availableAmount, retryListings }) {
-    if (balance == null) return null;
     if (availableAmount == null) {
         return <ListingStatus retryListings={retryListings} />;
     }

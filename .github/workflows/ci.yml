@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - master
+      - check/108-refresh-queue-27d0b9c
 
 permissions:
   contents: read

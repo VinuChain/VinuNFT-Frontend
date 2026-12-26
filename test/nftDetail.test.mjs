@@ -775,7 +775,7 @@ test(
     "an older creator read that fails is never shown over the newer one",
     { skip: !hasBuild },
     async () => {
-        // Two `authorOf` reads run on load. The first fails while the second is
+        // Connecting starts a second creator read. The first fails while it is
         // still out. It used to put "creator could not be read" on the page,
         // and at one time left it there over media the page went on to fetch.
         const { server, origin } = await startStaticServer();
@@ -784,6 +784,10 @@ test(
             const answers = pixelAnswers();
             const page = await browser.newPage();
             const ends = [];
+            let release;
+            const secondStarted = new Promise((resolve) => { release = resolve; });
+            // Another network leaves the public reader in place.
+            await installMockWallet(page, { chainId: "0x1", chain: { answers, blockNumber: BLOCK } });
             await routeOffline(page, origin, {
                 rpc: {
                     eth_blockNumber: BLOCK,
@@ -792,7 +796,10 @@ test(
                             return answerCall(answers, body);
                         }
                         const read = ends.push("sent") - 1;
-                        if (read > 0) {
+                        if (read === 0) {
+                            await secondStarted;
+                        } else {
+                            release();
                             await new Promise((r) => setTimeout(r, 400));
                         }
                         ends[read] = read === 0 ? "failed" : "answered";
@@ -818,6 +825,8 @@ test(
             });
             await waitForHydration(page);
 
+            await waitUntil(() => ends.length === 1, { label: "first creator read" });
+            await connectWallet(page);
             // Only now can "never shown" mean anything.
             await pixelLoaded(page);
             assert.deepEqual(ends, ["failed", "answered"]);
