@@ -32,7 +32,7 @@ export const WEIGHTS = {
     "test/marketplaceIndex.test.mjs": 14,
     "test/journeys.mint.test.mjs": 8,
     "test/journeys.ownership.test.mjs": 7,
-    "test/bridgeApproval.test.mjs": 5,
+    "test/bridgeApproval.test.mjs": 6,
     "test/harness.test.mjs": 1,
     "test/journeys.textcontent.test.mjs": 1,
     "test/contentSafety.test.mjs": 1,
