@@ -90,8 +90,8 @@ test("the fixture is the complete deployed history, not a sample", () => {
 test("listing text:1:1 folds to amount 3, matching the live listings() read", () => {
     const state = fullIndex();
     // The flagship assertion. A last-writer-wins fold over TokenListed alone
-    // reports 4 — the last TokenListed for this listing says 4 — but two
-    // purchases decremented it with no TokenListed following. The chain says 3.
+    // reports 4 — the last TokenListed for this listing says 4 — but a purchase
+    // decremented it with no TokenListed following. The chain says 3.
     assert.equal(
         state.listings[TEXT_1_1].amount,
         fixture.liveReads["listings(text,1,1)"].amount
@@ -143,45 +143,30 @@ test("per-token first and last block are indexed", () => {
 // identity, idempotency and reorg rewind
 // ---------------------------------------------------------------------------
 
+const batchMint = {
+    event: "TransferBatch",
+    address: TEXT,
+    blockNumber: 10,
+    transactionIndex: 0,
+    logIndex: 2,
+    transactionHash: "0xbatch",
+    args: {
+        operator: ALICE,
+        from: ZERO,
+        to: BOB,
+        ids: [ethers.BigNumber.from(1), ethers.BigNumber.from(2)],
+        values: [ethers.BigNumber.from(3), ethers.BigNumber.from(4)],
+    },
+};
+
 test("eventId distinguishes the entries expanded from one TransferBatch", () => {
-    const batch = {
-        event: "TransferBatch",
-        address: TEXT,
-        blockNumber: 10,
-        transactionIndex: 0,
-        logIndex: 2,
-        transactionHash: "0xbatch",
-        args: {
-            operator: ALICE,
-            from: ZERO,
-            to: BOB,
-            ids: [ethers.BigNumber.from(1), ethers.BigNumber.from(2)],
-            values: [ethers.BigNumber.from(3), ethers.BigNumber.from(4)],
-        },
-    };
-    const ids = normaliseEvent(batch).map(eventId);
+    const ids = normaliseEvent(batchMint).map(eventId);
     assert.equal(new Set(ids).size, 2, "a sub-index collision drops half a batch");
     assert.deepEqual(ids, ["10:0:2:0", "10:0:2:1"]);
 });
 
 test("a batch mint folds into balances for every id it carries", () => {
-    const state = ingest(emptyState(), [
-        {
-            event: "TransferBatch",
-            address: TEXT,
-            blockNumber: 10,
-            transactionIndex: 0,
-            logIndex: 0,
-            transactionHash: "0xbatch",
-            args: {
-                operator: ALICE,
-                from: ZERO,
-                to: BOB,
-                ids: [ethers.BigNumber.from(1), ethers.BigNumber.from(2)],
-                values: [ethers.BigNumber.from(3), ethers.BigNumber.from(4)],
-            },
-        },
-    ]);
+    const state = ingest(emptyState(), [batchMint]);
     assert.equal(state.balances["text:1"][BOB], 3);
     assert.equal(state.balances["text:2"][BOB], 4);
 });
@@ -189,10 +174,8 @@ test("a batch mint folds into balances for every id it carries", () => {
 test("re-ingesting an overlapping tail after a rewind matches a clean ingest", () => {
     const clean = fullIndex();
 
-    // The rewind eventScan's REORG_RESCAN_DEPTH performs, then the re-ingest of
-    // the rescanned range. The purchase fold DECREMENTS, so an implementation
-    // that appended the overlap instead of keying it would report a lower
-    // amount here, not an equal one.
+    // The rewind that eventScan's REORG_RESCAN_DEPTH performs, then the
+    // re-ingest of the rescanned range. The result must equal a clean ingest.
     const rewindFrom = 3698029 - 128;
     const rewound = rewind(clean, rewindFrom);
     assert.ok(
@@ -288,7 +271,7 @@ test("a rewind that orphans a token's mint forgets the creator read for it", asy
 
 test("a rewind past a purchase restores the pre-purchase listed amount", () => {
     const state = fullIndex();
-    // Anti-vacuity for the test above: the rewind boundary must actually move
+    // Anti-vacuity for the replay test: the rewind boundary must actually move
     // derived state, or 'deep-equal after replay' proves nothing.
     const before = rewind(state, 3698029);
     assert.equal(before.listings[TEXT_1_1].amount, 4);
@@ -366,9 +349,11 @@ test("paging the index concatenates to the unpaged result with no gap or repeat"
 
 test("a record arriving at the head does not shift an earlier page", () => {
     const state = fullIndex();
-    const first = queryEvents(state, { limit: 5 });
+    // Newest first, so a new record lands on page one.
+    const first = queryEvents(state, { limit: 5, descending: true });
     const secondBefore = queryEvents(state, {
         limit: 5,
+        descending: true,
         cursor: first.nextCursor,
     });
 
@@ -392,6 +377,7 @@ test("a record arriving at the head does not shift an earlier page", () => {
 
     const secondAfter = queryEvents(grown, {
         limit: 5,
+        descending: true,
         cursor: first.nextCursor,
     });
     // limit/offset would slide here; a cursor on the sort key cannot.
@@ -438,11 +424,12 @@ test("creator is read once per token, never once per event", async () => {
         fixture.liveReads["authorOf(text,1)"],
         resolved.tokens["text:1"].creator
     );
-    // text:1 carries eight indexed records; a per-event read would call eight
-    // times for that token alone.
-    assert.ok(
+    // text:1 carries 13 indexed records; a per-event read would call 13 times
+    // for that token alone.
+    assert.equal(
         queryEvents(state, { filter: { tokenId: "1", nftType: "text" }, limit: 100 })
-            .rows.length >= 8
+            .rows.length,
+        13
     );
     assert.equal(calls.filter((c) => c === `${TEXT}:1`).length, 1);
     assert.equal(calls.length, Object.keys(state.tokens).length);
@@ -512,7 +499,7 @@ function saleIdFor(state, transactionHash) {
     return sale.id;
 }
 
-/** royaltyInfo on the deployed generation: 10% of the post-platform-fee remainder. */
+/** Text token 1's royalty: 10% of what is left after the platform fee. */
 const royaltyOf = (total, bps) => {
     const value = ethers.BigNumber.from(total);
     const remainder = value.sub(value.mul(bps).div(10000));
@@ -528,8 +515,8 @@ test("both real sales index a fee split that matches their receipt legs", () => 
         assert.equal(legs.length, 3, "each sale pays three ERC-20 legs");
 
         state = annotateSale(state, id, {
-            // Read at the sale's own block: this RPC serves archive state, so
-            // there is no reason to substitute the current fee.
+            // Read at the fixture's block, not the sale's. The fee was 500 at
+            // both sales too.
             platformFeeBps: fixture.liveReads.platformFeePercentage,
             royaltyAmount: royaltyOf(
                 expected.total,
@@ -692,6 +679,10 @@ test("the version constant is actually read, and garbage deserialises empty", ()
 //
 // Skipped by default so `yarn test` stays hermetic and a throttled public RPC
 // can never redden the gate. Run with VINUNFT_LIVE_RECONCILE=1.
+//
+// The fold stops at the fixture's block but the reads are current, because the
+// public node has no state for that block. Any transfer, burn, sale or listing
+// change after it can make this fail until the fixture is captured again.
 // ---------------------------------------------------------------------------
 
 test(
@@ -729,9 +720,8 @@ test(
 );
 
 test("paging holds when the last page is exactly the limit", () => {
-    // The 3/5/2 split of the real fixture never exercises an exact-multiple
-    // final page, where an off-by-one in the terminal cursor would silently
-    // drop or repeat the tail.
+    // When the last page is full, a wrong end check hands back a cursor to one
+    // more, empty page.
     const state = fullIndex();
     const total = queryEvents(state, { limit: 1000 }).rows.length;
 
@@ -749,8 +739,6 @@ test("paging holds when the last page is exactly the limit", () => {
 
         assert.equal(paged.length, total, `limit ${limit} lost or repeated rows`);
         assert.equal(new Set(paged).size, total);
-        // A page that exhausts the rows must terminate, not hand back a cursor
-        // that costs the caller one more empty round trip.
         assert.equal(pages, Math.ceil(total / limit), `limit ${limit} over-paged`);
     }
 });

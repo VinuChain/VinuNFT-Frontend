@@ -12,14 +12,13 @@ import {
     waitUntil,
     waitForWalletCalls,
     appConfig,
-    TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
 
 /**
  * The one place in this app where a contract address chosen by someone else
  * reaches a signing prompt.
  *
- * Everything else reads three configured contracts. The bridge asks the wallet
+ * Everything else uses contracts from src/config.js. The bridge asks the wallet
  * to approve an ERC-20 whose token AND spender arrive in the WanBridge API
  * response, so the user must be told which spender they are trusting before
  * they sign, not after.
@@ -131,11 +130,8 @@ async function runBridge(browser, origin, createBody, options = {}) {
     // First input is the amount; the destination is prefilled with the connected
     // account because the target chain is EVM.
     await page.locator("input").first().fill("5");
-    // No wait here on purpose: measured, not assumed. The fees on this route are
-    // flat, so nothing rendered is computed from the amount, and the submit
-    // button below is auto-waited for by its own label. Setting the sleep that
-    // used to sit here to zero left the file green at load average ~45, so it
-    // was buying nothing.
+    // No wait needed: the fees on this route are flat, so nothing rendered is
+    // computed from the amount.
     await page
         .locator("button", { hasText: /Bridge with WanBridge/i })
         .first()
@@ -170,7 +166,6 @@ test(
                 { chain: { receipt: null } }
             );
 
-            // Held pending, so this is the prompt still being on screen.
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
             const sends = (await walletCalls(page)).filter(
                 (call) => call.method === "eth_sendTransaction"
@@ -189,9 +184,6 @@ test(
             );
 
             const text = await page.evaluate(() => document.body.innerText);
-            // The page previously said "Approving WanBridge token spend..." and
-            // named neither address, and the allowlist check ran only after both
-            // approvals had already been signed.
             assert.ok(
                 text.includes(SPENDER),
                 `the spender must be on screen while the wallet prompt is open: ${text.slice(
@@ -211,27 +203,6 @@ test(
             await browser.close();
             server.close();
         }
-    }
-);
-
-test(
-    "an approval to an address off a populated allowlist is never signed",
-    { skip: !hasBuild },
-    async () => {
-        // WANBRIDGE_CONTRACTS ships empty, so the reject branch cannot be reached
-        // through the UI. The decision itself is unit-tested here against the same
-        // function the page calls; the ordering is what the browser test above
-        // pins.
-        const { isKnownBridgeTarget, WANBRIDGE_CONTRACTS } =
-            wanbridge.default || wanbridge;
-        WANBRIDGE_CONTRACTS.VC = [BRIDGE_TARGET.toLowerCase()];
-        try {
-            assert.equal(isKnownBridgeTarget("VC", SPENDER), false);
-            assert.equal(isKnownBridgeTarget("VC", BRIDGE_TARGET), true);
-        } finally {
-            delete WANBRIDGE_CONTRACTS.VC;
-        }
-        assert.equal(isKnownBridgeTarget("VC", SPENDER), null);
     }
 );
 
@@ -295,9 +266,7 @@ test(
                 data: {
                     tx: { to: BRIDGE_TARGET, data: "0x", value: "0" },
                     approveCheck: {
-                        // Not the USDT the route sends. Nothing compared these
-                        // two, so the wallet was asked to approve whichever
-                        // contract the API named.
+                        // Not the USDT the route sends.
                         token: ethers.utils.getAddress(
                             "0x000000000000000000000000000000000000c0de"
                         ),

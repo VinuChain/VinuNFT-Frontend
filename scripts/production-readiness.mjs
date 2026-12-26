@@ -13,10 +13,13 @@
  * key, which turns out to be exercisable, is drift too: it means someone put a
  * key in the environment and the honest write-up of this release is now wrong.
  *
- * Every status here is derived from a chain read or a source read. Nothing is
- * printed from a literal. Third-party hosts (WanBridge, IPFS gateways) get the
- * one exemption: a definite wrong answer fails, a transport error is a note,
- * because otherwise this gate goes red on somebody else's outage.
+ * Every reads status comes from the chain, this repo's source or a third-party
+ * host, and every writes status from the environment and a balance read, unless
+ * EXPECTED says the journey has none. The closing message is fixed text, printed
+ * only when they all match EXPECTED. Third-party hosts (WanBridge, IPFS
+ * gateways) get the one exemption: only WanBridge listing no VinuChain pair
+ * fails. Any other bad or missing answer is a note, because otherwise this gate
+ * goes red on somebody else's outage.
  *
  * Run: yarn verify:readiness   (needs network; ~1 minute, mostly the full
  * marketplace history scan that the discovery journey has to do to be honest.)
@@ -49,7 +52,7 @@ const src = (path) => readFileSync(resolve(root, path), "utf8");
  * The committed claim about this release. `reads` is what a visitor with no
  * wallet can do; `writes` is what sending a transaction would need.
  *
- *   ok          — proven by this run against chain 207
+ *   ok          — this run's check passed; the header says what each one reads
  *   blocked     — needs a funded chain-207 account; none is configured
  *   exercisable — a funded account IS configured, so the write half is testable
  *   n/a         — the journey has no write half
@@ -76,7 +79,8 @@ const at = (name) =>
 /**
  * Whether a transaction could actually be sent, derived rather than assumed:
  * a key in the environment with a non-zero balance on chain 207. With none,
- * every write path is blocked and this run may not claim otherwise.
+ * every write path is blocked and this run may not claim otherwise. A malformed
+ * key or a failed balance read counts as blocked too.
  */
 async function writeCapability() {
     const key = process.env.VINUNFT_READINESS_KEY || process.env.DEPLOYER_PRIVATE_KEY;
@@ -95,7 +99,7 @@ async function writeCapability() {
     }
 }
 
-/** One full-history scan of a contract's logs, in the ranges the app uses. */
+/** One full-history scan of a contract's logs, in ranges as wide as the app's. */
 async function scanLogs(address, fromBlock, head) {
     const out = [];
     for (const [from, to] of blockRanges(fromBlock, head)) {
@@ -124,8 +128,9 @@ const marketplace = at("marketplace");
 const marketplaceIface = new ethers.utils.Interface(abis.marketplace);
 const textIface = new ethers.utils.Interface(abis.text);
 
-// The full marketplace history, folded once and shared by discovery, commerce,
-// profiles and activity — the same scan the app performs on a cold load.
+// The full marketplace history, scanned once and shared by discovery, profiles
+// and activity. On a cold load the app reads the same logs, in one scan with the
+// other two contracts.
 const marketplaceLogs = await scanLogs(
     config.contractAddresses.v1.marketplace,
     Number(config.firstBlocks.v1.marketplace),
@@ -164,6 +169,8 @@ const probes = {
     async ownership() {
         const [author, supply, uri] = await Promise.all([
             text.authorOf(1),
+            // Fails if the ABI ever gains totalSupply(): ethers drops the bare
+            // name of an overloaded function.
             text.totalSupply(1),
             text.uri(1),
         ]);
@@ -174,9 +181,6 @@ const probes = {
             notes.push("ownership: the author of text token 1 no longer holds any of it (transferred or burnt)");
         }
         if (!uri) throw new Error("uri(1) is empty");
-        // Named overload: an ABI carrying a zero-argument totalSupply() would
-        // make the bare call above ambiguous, which is the trap this release's
-        // sync tooling exists to prevent.
         return `text#1 author ${author.slice(0, 10)}…, supply ${supply}, holder balance ${balance}`;
     },
 
@@ -311,7 +315,8 @@ const probes = {
     async recovery() {
         // The deployed buyToken is payable and the Marketplace has no payout
         // path, so native VC that reaches it is stranded forever. What makes
-        // this safe is that no product path sends value — assert both halves.
+        // this safe is that the app never sends value with buyToken — assert both
+        // halves.
         const balance = await provider.getBalance(config.contractAddresses.v1.marketplace);
         if (!balance.isZero()) {
             throw new Error(
@@ -322,7 +327,7 @@ const probes = {
         if (/buyToken\([^)]*\{[\s\S]*?value:/.test(buyButton)) {
             throw new Error("BuyButton passes a value override to buyToken, which the Marketplace cannot pay back out");
         }
-        return "Marketplace native balance 0 wei; no product call site sends value";
+        return "Marketplace native balance 0 wei; buyToken is called without value";
     },
 };
 

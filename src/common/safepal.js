@@ -17,9 +17,9 @@ const isProvider = (value) =>
     Boolean(value) && typeof value.request === "function";
 
 /**
- * The SafePal provider in any shape SafePal injects, or null. Mirrors
- * RainbowKit's safepalWallet detection: the namespace first, then the
- * multi-extension providers array, then a flagged window.ethereum.
+ * The SafePal provider in any shape SafePal injects, or null: the namespace
+ * first, then the multi-extension providers array, then a flagged
+ * window.ethereum.
  */
 export function findSafePalProvider(win) {
     if (!win) return null;
@@ -29,9 +29,7 @@ export function findSafePalProvider(win) {
     if (Array.isArray(ethereum.providers)) {
         const hit = ethereum.providers.find((p) => p && p.isSafePal === true);
         if (isProvider(hit)) return hit;
-        // No SafePal in the array: a flagged, usable root is still SafePal.
-        // Nothing here mirrors a library's lookup, so there is no reason to
-        // miss it the way RainbowKit's array-only search does.
+        // No usable SafePal in the array: a flagged, usable root is still SafePal.
     }
     return ethereum.isSafePal === true && isProvider(ethereum)
         ? ethereum
