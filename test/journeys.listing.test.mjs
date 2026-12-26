@@ -9,6 +9,7 @@ import {
     routeOffline,
     installMockWallet,
     connectWallet,
+    waitForQuiet,
     waitUntil,
     waitForTextMatch,
     waitForWalletCalls,
@@ -25,6 +26,12 @@ import {
     appConfig as config,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
+import {
+    checkFeesPerOpening,
+    checkHeldPresses,
+    holdFees,
+    ownRoyaltyReads,
+} from "./helpers/feeOpenings.mjs";
 
 const NFT = config.contractAddresses.v1.text;
 const MARKETPLACE = config.contractAddresses.v1.marketplace;
@@ -141,6 +148,150 @@ test(
             assert.equal(operator, MARKETPLACE);
             assert.equal(approved, true);
             await waitForTextMatch(footerButton(page), /^List$/);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "the list dialog lists only on the fees read since it was last opened",
+    { skip: !hasBuild },
+    async () => {
+        const stranger = "0x00000000000000000000000000000000000d1ea5";
+        const listing = (seller) => ({
+            paymentToken: "usdt",
+            price: LISTED_PRICE,
+            seller,
+            amount: 1,
+        });
+        const answers = listingFixture({
+            listings: [TEST_ACCOUNT, stranger, stranger].map(listing),
+            balances: { [TEST_ACCOUNT]: 5, [stranger]: 5 },
+            approvals: { [TEST_ACCOUNT]: true, [stranger]: true },
+        });
+        const open = async (answers) => {
+            const held = holdFees((body) => answerCall(answers, body));
+            const { eth_call } = held;
+            return { ...(await openNft(answers, { eth_call })), held };
+        };
+        const ownReads = await ownRoyaltyReads(() =>
+            open(listingFixture({ listings: [], balances: {} }))
+        );
+        const { page, context, errors, held } = await open(answers);
+        try {
+            // One closed list dialog and a closed buy dialog per stranger's
+            // listing are mounted, and none of them reads the fee.
+            await page
+                .locator("button", { hasText: /^List$/ })
+                .first()
+                .waitFor();
+            await waitUntil(
+                async () =>
+                    (await page
+                        .locator("button", { hasText: /^Buy$/ })
+                        .count()) === 2,
+                { label: "both strangers' listings" }
+            );
+            await checkFeesPerOpening(page, held, {
+                ownReads,
+                breakdown: page.getByTestId("listing-proceeds"),
+                openLabel: "List",
+                waitingLabel: /^Checking the fees/,
+                open: () => openModal(page, /^List$/),
+                ready: () => waitForTextMatch(footerButton(page), /^List$/),
+                retry: async () => {
+                    await waitForTextMatch(
+                        footerButton(page),
+                        /^Check again$/
+                    );
+                    await footerButton(page).click();
+                },
+            });
+            await footerButton(page).click();
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a press held while the fees load does not list",
+    { skip: !hasBuild },
+    async () => {
+        const answers = listingFixture();
+        const held = holdFees((body) => answerCall(answers, body));
+        const { eth_call } = held;
+        const { page, context } = await openNft(answers, { eth_call });
+        try {
+            await checkHeldPresses(page, held, {
+                open: async () => {
+                    await openModal(page, /^List$/);
+                    await waitForTextMatch(
+                        footerButton(page),
+                        /^Checking the fees/
+                    );
+                },
+                ready: () => waitForTextMatch(footerButton(page), /^List$/),
+            });
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "checking the fees again with an invalid price keeps the keyboard on the button",
+    { skip: !hasBuild },
+    async () => {
+        const answers = listingFixture();
+        const { fees, royalties, eth_call } = holdFees((body) =>
+            answerCall(answers, body)
+        );
+        const { page, context } = await openNft(answers, { eth_call });
+        const price = page.locator('.modal-card-body input[name="price"]');
+        const readsList = () =>
+            waitForTextMatch(footerButton(page), /^List$/);
+        try {
+            await waitForQuiet(page);
+            await openModal(page, /^List$/);
+            await waitUntil(() => fees.length === 1, { label: "the fee read" });
+            fees[0].fail();
+            await waitForTextMatch(footerButton(page), /^Check again$/);
+            assert.equal(
+                await footerButton(page).getAttribute("aria-label"),
+                "Check again for fees"
+            );
+            await price.fill("0");
+            await footerButton(page).press("Enter");
+            await waitUntil(() => fees.length === 2, { label: "the retry" });
+            fees[1].answer(250);
+            await waitUntil(() => royalties.length === 1, {
+                label: "the royalty read",
+            });
+            royalties[0].answer(1000);
+            await readsList();
+            assert.equal(await footerButton(page).isDisabled(), true);
+            assert.equal(
+                await footerButton(page).evaluate(
+                    (button) => button === document.activeElement
+                ),
+                true
+            );
+            // The button has the focus, so a key press reaches it.
+            await page.keyboard.press("Enter");
+            assert.equal(await page.locator(".modal-card").count(), 1);
+
+            await price.fill("2");
+            await waitUntil(
+                async () => !(await footerButton(page).isDisabled()),
+                { label: "the List button" }
+            );
+            await footerButton(page).press("Enter");
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            assert.equal((await sends(page)).length, 1);
         } finally {
             await context.close();
         }

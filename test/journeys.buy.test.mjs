@@ -11,6 +11,7 @@ import {
     connectWallet,
     waitForTextMatch,
     waitForWalletCalls,
+    waitForQuiet,
     waitUntil,
     walletCalls,
     walletChainRpc,
@@ -29,6 +30,12 @@ import {
     setChainAnswers,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
+import {
+    checkFeesPerOpening,
+    checkHeldPresses,
+    holdFees,
+    ownRoyaltyReads,
+} from "./helpers/feeOpenings.mjs";
 
 const NFT = config.contractAddresses.v1.text;
 const MARKETPLACE = config.contractAddresses.v1.marketplace;
@@ -113,6 +120,7 @@ async function openNft(
 
 const DEPOSIT = ethers.utils.id("deposit()").slice(0, 10);
 const ALLOWANCE = ethers.utils.id("allowance(address,address)").slice(0, 10);
+const PLATFORM_FEE = ethers.utils.id("platformFeePercentage()").slice(0, 10);
 const BALANCE_OF = ethers.utils.id("balanceOf(address)").slice(0, 10);
 const BUY_TOKEN = marketplaceIface.getSighash("buyToken");
 
@@ -1005,8 +1013,124 @@ test(
     }
 );
 
+/** The item page, with every read of a dialog's fees held back. */
+async function openWithHeldFees(
+    answers = {
+        ...buyFixture({ allowance: PLENTY }),
+        ...paymentBalance(PLENTY),
+    }
+) {
+    let held;
+    const opened = await openNft(
+        answers,
+        {},
+        (chainRpc) => (held = holdFees(chainRpc.eth_call))
+    );
+    return { ...opened, held };
+}
+
 test(
-    "the item page reads no allowance until the buy dialog opens",
+    "the buy dialog sells only on the fees read since it was last opened",
+    { skip: !hasBuild },
+    async () => {
+        const ownReads = await ownRoyaltyReads(() =>
+            openWithHeldFees(buyFixture({ listings: [], balances: {} }))
+        );
+        const { page, context, errors, held } = await openWithHeldFees();
+        try {
+            await page.locator("button", { hasText: /^Buy$/ }).waitFor();
+            await checkFeesPerOpening(page, held, {
+                ownReads,
+                breakdown: page.getByTestId("fee-breakdown"),
+                openLabel: "Buy",
+                waitingLabel: /^Loading\.\.\.$/,
+                open: async () => {
+                    await openBuyModal(page);
+                    await waitForTextMatch(
+                        modalBody(page),
+                        /Your balance: 1000/
+                    );
+                },
+                ready: () => footerReads(page, /^Buy$/),
+                retry: async () => {
+                    await footerReads(page, /^Fees unavailable$/);
+                    assert.equal(await footerButton(page).isDisabled(), true);
+                    await alerts(page)
+                        .getByRole("button", { name: "Retry" })
+                        .click();
+                },
+            });
+            await clickBuyFooter(page);
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a press held while the fees load does not buy",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, held } = await openWithHeldFees();
+        try {
+            await checkHeldPresses(page, held, {
+                open: async () => {
+                    await openBuyModal(page);
+                    await waitForTextMatch(
+                        modalBody(page),
+                        /Your balance: 1000/
+                    );
+                },
+                ready: () => footerReads(page, /^Buy$/),
+            });
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "the buy dialog names every read that failed",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, held } = await openWithHeldFees();
+        try {
+            await waitForQuiet(page);
+            await moveWallet(page, null, { announce: false });
+            await openBuyModal(page);
+            await waitForTextMatch(alerts(page), /didn't share an account/);
+            await waitUntil(() => held.fees.length === 1, {
+                label: "the fee read",
+            });
+            held.fees[0].fail();
+            await waitForTextMatch(
+                alerts(page),
+                /didn't share an account.*couldn't read the platform fee/s
+            );
+            assert.equal(await alerts(page).count(), 1);
+
+            await moveWallet(page, TEST_ACCOUNT, { announce: false });
+            await alerts(page).getByRole("button", { name: "Retry" }).click();
+            await waitUntil(() => held.fees.length === 2, {
+                label: "the retry",
+            });
+            held.fees[1].answer(250);
+            await waitUntil(() => held.royalties.length === 1, {
+                label: "the royalty read",
+            });
+            held.royalties[0].answer(1000);
+            await footerReads(page, /^Buy$/);
+            assert.equal(await alerts(page).count(), 0);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "the item page reads no allowance or platform fee until the buy dialog opens",
     { skip: !hasBuild },
     async () => {
         const answers = {
@@ -1024,9 +1148,9 @@ test(
             ...overHttp,
             ...(await walletCalls(page)).filter((c) => c.method === "eth_call"),
         ];
-        const allowanceReads = async () =>
+        const readsOf = async (selector) =>
             (await contractReads()).filter((c) =>
-                c.params[0].data.startsWith(ALLOWANCE)
+                c.params[0].data.startsWith(selector)
             ).length;
         try {
             // The page reads the account's own holding in the same pass that
@@ -1041,12 +1165,20 @@ test(
                     ),
                 { label: "the page to read the account's holding" }
             );
-            await page.waitForTimeout(500);
-            assert.equal(await allowanceReads(), 0);
+            // The dialog is mounted with its button.
+            await page
+                .locator("button", { hasText: /^Buy$/ })
+                .first()
+                .waitFor();
+            await waitForQuiet(page);
+            assert.equal(await readsOf(ALLOWANCE), 0);
+            assert.equal(await readsOf(PLATFORM_FEE), 0);
 
             await openBuyModal(page);
             await footerReads(page, /^Buy$/);
-            assert.equal(await allowanceReads(), 1);
+            await page.getByTestId("fee-breakdown").waitFor();
+            assert.equal(await readsOf(ALLOWANCE), 1);
+            assert.equal(await readsOf(PLATFORM_FEE), 1);
         } finally {
             await context.close();
         }

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
 import { minAmount, positiveQuantity } from "../common/amounts";
+import { useSettlementTerms } from "../common/useSettlementTerms";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { ethers } from "ethers";
@@ -38,7 +39,9 @@ import {
 } from "../common/wrap";
 import BridgeShortcut from "./BridgeShortcut";
 import { settlementBreakdown, bpsToPercent } from "../common/settlement";
+import ActionButton from "./ActionButton";
 import ModalCard from "./ModalCard";
+import SpokenStatus from "./SpokenStatus";
 import ViewOnExplorer from "./ViewOnExplorer";
 
 const defaultValues = {
@@ -113,11 +116,13 @@ export default function BuyModal({
     // The click whose step has not reached the wallet, as { run, closed }.
     const unasked = useRef(null);
 
-    // Settlement terms, read from the same contracts that will perform the
-    // split. null until loaded, so a breakdown is never shown as a guess.
-    const [platformFeeBps, setPlatformFeeBps] = useState(null);
-    const [royaltyBps, setRoyaltyBps] = useState(null);
-    const [royaltyReceiver, setRoyaltyReceiver] = useState(null);
+    // null until read, so a breakdown is never shown as a guess.
+    const {
+        terms,
+        failed: termsFailed,
+        status: termsStatus,
+        retry: retryTerms,
+    } = useSettlementTerms({ isOpen, nftType, nftId });
 
     const {
         register,
@@ -273,6 +278,8 @@ export default function BuyModal({
     const retryReads = () => {
         // The Retry button goes away, so keep the keyboard in the dialog.
         footerRef.current.focus();
+        if (termsFailed) retryTerms();
+        if (!readFailed && !quoteFailed) return;
         setFeeQuote(null);
         setFunds(null);
         loadFunds({ opening: owner === null });
@@ -463,49 +470,6 @@ export default function BuyModal({
         );
     }
 
-    async function querySettlementTerms(isCurrent) {
-        if (!nftType) return;
-        try {
-            const marketplace = new ethers.Contract(
-                config.contractAddresses.v1.marketplace,
-                ["function platformFeePercentage() view returns (uint16)"],
-                defaultReadProvider
-            );
-            const nft = new ethers.Contract(
-                config.contractAddresses.v1[nftType],
-                [
-                    "function royaltyInfo(uint256,uint256) view returns (address,uint256)",
-                ],
-                defaultReadProvider
-            );
-
-            const fee = await marketplace.platformFeePercentage();
-            if (!isCurrent()) return;
-            // Quote the royalty against a round denominator so the rate can be
-            // reapplied to whatever quantity the buyer picks. The contract
-            // quotes it against the post-fee remainder at settlement time.
-            const [receiver, quoted] = await nft.royaltyInfo(nftId, 10000);
-
-            if (!isCurrent()) return;
-            setPlatformFeeBps(Number(fee));
-            setRoyaltyBps(Number(quoted.toString()));
-            setRoyaltyReceiver(receiver);
-        } catch (e) {
-            if (!isCurrent()) return;
-            // Leaving these null hides the breakdown rather than showing a
-            // figure that may not match settlement.
-            setPlatformFeeBps(null);
-            setRoyaltyBps(null);
-        }
-    }
-    useEffect(() => {
-        let current = true;
-        querySettlementTerms(() => current);
-        return () => {
-            current = false;
-        };
-    }, [nftType, nftId]);
-
     if (!isOpen) return <></>;
 
     const paymentTokenSymbol = config.tokens[paymentToken].symbol;
@@ -514,8 +478,9 @@ export default function BuyModal({
     // Mirrors Marketplace._handleFunds exactly; parity with 128 executed
     // purchases is asserted in test/settlementParity.test.mjs.
     const feeBreakdown =
-        hasValidTotal && platformFeeBps !== null && royaltyBps !== null
+        hasValidTotal && terms
             ? (() => {
+                  const { platformFeeBps, royaltyBps, royaltyReceiver } = terms;
                   const remainder = total.sub(
                       total.mul(platformFeeBps).div(10000)
                   );
@@ -529,6 +494,16 @@ export default function BuyModal({
             : null;
     const quoteFailed =
         !busy && plan?.needsWrap && plan.affordable && quote?.fees === null;
+    const readErrors = [
+        readFailed === "wallet" &&
+            "Your wallet didn't share an account. Unlock it and try again.",
+        readFailed === "funds" &&
+            "We couldn't read your balance from VinuChain. Check your connection and try again.",
+        quoteFailed &&
+            "We couldn't get the network fees from VinuChain. Check your connection and try again.",
+        termsFailed &&
+            "We couldn't read the platform fee and creator royalty from VinuChain. Check your connection and try again.",
+    ].filter(Boolean);
     const disableAction =
         (!isValid && isDirty) ||
         !validAmount() ||
@@ -571,6 +546,13 @@ export default function BuyModal({
                 disabled: true,
             };
         }
+        // The buyer sees where the payment goes before the purchase is sent.
+        if (plan?.next === "buy" && !terms) {
+            return {
+                label: termsFailed ? "Fees unavailable" : "Loading...",
+                disabled: true,
+            };
+        }
         const label = {
             wrap: stepLabels.wrap,
             approve: stepLabels.approve,
@@ -590,6 +572,7 @@ export default function BuyModal({
         <div style={{ position: "relative", zIndex: 10000 }}>
             <ModalCard title="Buy NFT" onDismiss={() => closeModal(null, null)}>
                 <section className="modal-card-body nft-quantity">
+                    <SpokenStatus text={termsStatus} />
                     <p>Listed quantity: {maxAmount?.toString()}</p>
                     {sellerBalance < maxAmount ? (
                         <p>Seller's balance: {sellerBalance?.toString()}</p>
@@ -641,7 +624,7 @@ export default function BuyModal({
                                     <ul className="mb-1">
                                         <li>
                                             Creator royalty (
-                                            {bpsToPercent(royaltyBps)}%):{" "}
+                                            {bpsToPercent(terms.royaltyBps)}%):{" "}
                                             {formatTokenAmount(
                                                 feeBreakdown.creatorFee.toString(),
                                                 paymentToken
@@ -650,7 +633,8 @@ export default function BuyModal({
                                         </li>
                                         <li>
                                             Platform fee (
-                                            {bpsToPercent(platformFeeBps)}%):{" "}
+                                            {bpsToPercent(terms.platformFeeBps)}
+                                            %):{" "}
                                             {formatTokenAmount(
                                                 feeBreakdown.platformFee.toString(),
                                                 paymentToken
@@ -673,8 +657,10 @@ export default function BuyModal({
                                         after the platform fee.
                                     </p>
                                 </div>
-                            ) : (
+                            ) : termsFailed ? (
                                 <></>
+                            ) : (
+                                <p>Where your payment goes: Checking fees</p>
                             )}
                             <BridgeShortcut
                                 token={paymentTokenSymbol}
@@ -685,20 +671,17 @@ export default function BuyModal({
                     ) : (
                         <p>Total: </p>
                     )}
-                    {readFailed || quoteFailed ? (
+                    {readErrors.length > 0 ? (
                         <div
                             className="notification is-danger mt-4"
                             role="alert"
                             data-testid="buy-read-error"
                         >
-                            <p>
-                                <b>Error</b>:{" "}
-                                {readFailed === "wallet"
-                                    ? "Your wallet didn't share an account. Unlock it and try again."
-                                    : readFailed
-                                    ? "We couldn't read your balance from VinuChain. Check your connection and try again."
-                                    : "We couldn't get the network fees from VinuChain. Check your connection and try again."}
-                            </p>
+                            {readErrors.map((message) => (
+                                <p key={message}>
+                                    <b>Error</b>: {message}
+                                </p>
+                            ))}
                             <button
                                 type="button"
                                 className="button is-small mt-2"
@@ -830,25 +813,11 @@ export default function BuyModal({
                     )}
                 </section>
                 <footer className="modal-card-foot">
-                    {/* Not `disabled`: this button has the focus while a step
-                        runs, and a disabled one would drop it. */}
-                    <button
-                        ref={footerRef}
-                        type="button"
-                        className="button is-black"
-                        aria-disabled={Boolean(action.disabled)}
+                    <ActionButton
+                        buttonRef={footerRef}
+                        label={action.label}
                         onClick={action.disabled ? undefined : action.onClick}
-                        style={{
-                            height: "auto",
-                            whiteSpace: "normal",
-                            ...(action.disabled && {
-                                opacity: 0.5,
-                                cursor: "not-allowed",
-                            }),
-                        }}
-                    >
-                        {action.label}
-                    </button>
+                    />
                 </footer>
             </ModalCard>
         </div>
