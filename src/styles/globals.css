@@ -1216,11 +1216,11 @@ input[type="radio"] {
 }
 
 /* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
- * error (25), the header with its menu (30), dialogs (40), tooltips (999),
- * toasts (9999), the buy dialog (10000, BuyModal.js) and, while an error is
- * open, the wallet picker (10000), the Markdown editor when it fills the screen
- * (99999). `body` makes these outrank Bulma's own rules in any order. White is
- * 5.6:1 on this red. */
+ * error (25, or 31 in a very short window), the header with its menu (30),
+ * dialogs (40), tooltips (999), toasts (9999), the buy dialog (10000,
+ * BuyModal.js) and, while an error is open, the wallet picker (10000), the
+ * Markdown editor when it fills the screen (99999). `body` makes these outrank
+ * Bulma's own rules in any order. White is 5.6:1 on this red. */
 body .message.is-danger {
     align-items: flex-end;
     background: #c8203f;
@@ -1274,6 +1274,23 @@ body .page-error__buttons button {
     min-width: 24px;
     padding: 0;
     width: 24px;
+}
+
+/* A header with the network alert would reach the error in a window this short.
+ * It scrolls with the page there, so the error goes over it. The buttons sit
+ * side by side, as one above the other they would take too much of the window. */
+@media (max-height: 299.98px) {
+    body .message.is-danger {
+        z-index: 31;
+    }
+
+    .page-error__buttons {
+        grid-template-columns: repeat(2, 24px);
+    }
+
+    .page-error__buttons .delete {
+        grid-column: 2;
+    }
 }
 
 .page-error__toggle {

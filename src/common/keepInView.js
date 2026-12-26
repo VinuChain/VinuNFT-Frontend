@@ -9,6 +9,7 @@ const isFixed = (node) => {
 };
 
 let next;
+let until = 0;
 
 /**
  * Scroll a control that the keyboard reached out from under the header and the
@@ -27,7 +28,7 @@ let next;
  * view, and Chromium applies `scroll-padding` to the header's own buttons too,
  * which would move the page behind them.
  */
-export function keepInView(node, seen, until = 0) {
+export function keepInView(node, seen) {
     cancelAnimationFrame(next);
     if (node !== document.activeElement || node === document.body) return;
     const frame = node.contentDocument;
@@ -36,13 +37,20 @@ export function keepInView(node, seen, until = 0) {
     const isLooking = performance.now() < until;
     if (isLooking) scrollClear(node, control);
     if (isLooking || frame) {
-        next = requestAnimationFrame(() => keepInView(node, control, until));
+        next = requestAnimationFrame(() => keepInView(node, control));
     }
+}
+
+/** A mouse press must find the page still. */
+export function holdStill() {
+    until = 0;
 }
 
 function scrollClear(node, control) {
     const header = document.querySelector(".vinunft-header-shell");
-    if (header?.contains(node) || isFixed(node)) return;
+    // One that does not stick covers nothing, and scrolls like the page.
+    const isSticky = header && getComputedStyle(header).position === "sticky";
+    if ((isSticky && header.contains(node)) || isFixed(node)) return;
     // The frame itself can have the focus, and a pressed link must not move.
     const isInFrame = control !== node;
     if (isInFrame && !control?.matches(":focus-visible")) return;
@@ -54,8 +62,7 @@ function scrollClear(node, control) {
     }
     const error = document.querySelector(".message.is-danger");
     // At its full height: the end of the page pushes a sticky header up, and it
-    // comes down again as this scrolls. One that does not stick covers nothing.
-    const isSticky = header && getComputedStyle(header).position === "sticky";
+    // comes down again as this scrolls.
     const under = isSticky ? header.offsetHeight : 0;
     const over = error?.getBoundingClientRect().top ?? window.innerHeight;
     const down = top - under - GAP;

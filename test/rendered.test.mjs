@@ -1759,6 +1759,39 @@ for (const [label, viewport] of [
             try {
                 fail();
                 await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                // First, and with names the red box on top of the page had too.
+                const contrast = await page.evaluate(`(() => {
+                    ${CONTRAST_HELPERS}
+                    const banner = document.querySelector("${ERROR_BANNER}");
+                    const text = (selector) => {
+                        const node = banner.querySelector(selector);
+                        return ratio(parse(getComputedStyle(node).color), backdrop(node));
+                    };
+                    // A button is a see-through disc on the strip.
+                    const icon = (selector, color) => {
+                        const node = banner.querySelector(selector);
+                        if (!node) return null;
+                        const [r, g, b, a = 1] = parse(getComputedStyle(node).backgroundColor);
+                        const under = backdrop(node.parentElement);
+                        const disc = [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
+                        return ratio(parse(getComputedStyle(node, "::before")[color]), disc);
+                    };
+                    return {
+                        title: text("strong, .message-header p"),
+                        message: text(".standard-error-body"),
+                        close: icon(".delete", "backgroundColor"),
+                        open: icon("[aria-expanded]", "borderTopColor"),
+                    };
+                })()`);
+                const ratios = JSON.stringify(contrast);
+                assert.ok(contrast.title >= 4.5, `title contrast: ${ratios}`);
+                assert.ok(
+                    contrast.message >= 4.5,
+                    `message contrast: ${ratios}`
+                );
+                assert.ok(contrast.close >= 3, `icon contrast: ${ratios}`);
+                assert.ok(contrast.open >= 3, `icon contrast: ${ratios}`);
+
                 // A strip, until it is opened. The button stays under the
                 // pointer, so a second click closes it.
                 const toggle = banner.locator("[aria-expanded]");
@@ -1775,7 +1808,6 @@ for (const [label, viewport] of [
                 );
                 assert.deepEqual(await toggle.boundingBox(), place);
                 const seen = await page.evaluate(`(() => {
-                    ${CONTRAST_HELPERS}
                     const banner = document.querySelector("${ERROR_BANNER}");
                     const body = banner.querySelector(".message-body");
                     const close = banner.querySelector(".delete");
@@ -1783,29 +1815,16 @@ for (const [label, viewport] of [
                         const { top, bottom, left, right, width, height } = n.getBoundingClientRect();
                         return { top, bottom, left, right, width, height };
                     };
-                    const contrast = (n) => ratio(parse(getComputedStyle(n).color), backdrop(n));
-                    // The close button is a see-through disc on the strip.
-                    const [r, g, b, a = 1] = parse(getComputedStyle(close).backgroundColor);
-                    const under = backdrop(close.parentElement);
-                    const disc = [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
                     const toggle = banner.querySelector("[aria-expanded]");
                     return {
                         banner: box(banner),
                         close: box(close),
                         toggle: box(toggle),
-                        arrow: ratio(parse(getComputedStyle(toggle, "::before").borderTopColor), disc),
-                        title: contrast(banner.querySelector("strong")),
-                        message: contrast(banner.querySelector(".standard-error-body")),
-                        cross: ratio(parse(getComputedStyle(close, "::before").backgroundColor), disc),
                         scrolls: body.scrollHeight > body.clientHeight,
                         sideways: document.documentElement.scrollWidth > innerWidth,
                     };
                 })()`);
                 const said = JSON.stringify(seen);
-                assert.ok(seen.title >= 4.5, `title contrast: ${said}`);
-                assert.ok(seen.message >= 4.5, `message contrast: ${said}`);
-                assert.ok(seen.cross >= 3, `close icon contrast: ${said}`);
-                assert.ok(seen.arrow >= 3, `open icon contrast: ${said}`);
                 assert.ok(
                     seen.banner.height <= viewport.height * 0.4 + 1,
                     said
@@ -2153,12 +2172,18 @@ async function walkTo(page, key, last) {
         await page.keyboard.press(key);
         stops.push(
             await page.evaluate(async (last) => {
-                // Once the page is still: WebKit scrolls to a text field a
-                // moment later.
-                for (let still = 0, at = null; still < 5; ) {
+                // Once the page is still, and keepInView no longer looks:
+                // WebKit scrolls to a text field a moment later.
+                const began = performance.now();
+                const places = [];
+                const isStill = () =>
+                    new Set(places.slice(-5)).size === 1 && places.length > 4;
+                while (performance.now() - began < 250 || !isStill()) {
+                    if (performance.now() - began > 5000) {
+                        throw new Error(`it scrolls on: ${places.slice(-10)}`);
+                    }
                     await new Promise(requestAnimationFrame);
-                    still = scrollY === at ? still + 1 : 0;
-                    at = scrollY;
+                    places.push(scrollY);
                 }
                 const node = document.activeElement;
                 const frame = node.contentDocument;
@@ -2176,11 +2201,16 @@ async function walkTo(page, key, last) {
                     inFrame: Boolean(frame) && control !== frame.body,
                     isFrame: Boolean(frame) && control === frame.body,
                     isLast: node === [...document.querySelectorAll(last)].pop(),
-                    from: Math.max(
-                        0,
-                        box(document.querySelector(".vinunft-header-shell"))
-                            .bottom
-                    ),
+                    from: inside(".vinunft-header-shell")
+                        ? 0
+                        : Math.max(
+                              0,
+                              box(
+                                  document.querySelector(
+                                      ".vinunft-header-shell"
+                                  )
+                              ).bottom
+                          ),
                     to:
                         document
                             .querySelector(".message.is-danger")
@@ -2263,8 +2293,15 @@ for (const { how, menu, ...options } of [
                         [],
                         `${key}: under the header or the error`
                     );
-                    // The header and the error lie still over the page.
                     const sticky = options.height >= 540;
+                    // A header that scrolls can end up under the error too.
+                    assert.deepEqual(
+                        stops.filter(
+                            (at) => at.inHeader && !sticky && isUnder(at)
+                        ),
+                        []
+                    );
+                    // The header and the error lie still over the page.
                     assert.deepEqual(
                         stops.filter(
                             (at, i) =>
@@ -2489,10 +2526,12 @@ const lookIntoFrame = (page, selector, index) =>
         [selector, index]
     );
 
-for (const [what, ...pressed] of [
+for (const [what, selector, index, again] of [
     ["a link", "a", 8],
     ["plain text", "p", 17],
+    ["plain text again", "p", 17, true],
 ]) {
+    const pressed = [selector, index];
     test(
         `Tab after a mouse press on ${what} in a text NFT shows the next link, and the press moves nothing`,
         { skip: !hasBuild },
@@ -2510,6 +2549,20 @@ for (const [what, ...pressed] of [
                 // Just above the error, so that the next link is under it.
                 const { y } = await lookIntoFrame(page, ...pressed);
                 await page.evaluate((by) => scrollBy(0, by), y - strip + 25);
+                if (again) {
+                    // Into the frame, and out to the page beside it.
+                    const { x, y } = await lookIntoFrame(page, ...pressed);
+                    await page.mouse.click(x + 5, y + 8);
+                    await scrolledTo(page);
+                    await page.mouse.click(5, y);
+                    await scrolledTo(page);
+                    assert.ok(
+                        await page.evaluate(
+                            () => document.activeElement === document.body
+                        ),
+                        "the frame kept the focus"
+                    );
+                }
                 const hidden = await lookIntoFrame(page, "a", 9);
                 assert.ok(hidden.y + hidden.height > strip, "it is in view");
                 const at = await lookIntoFrame(page, ...pressed);
@@ -2525,13 +2578,19 @@ for (const [what, ...pressed] of [
                 assert.deepEqual(said, []);
                 // Firefox tells the page nothing of the press, so it places the
                 // next link by itself.
-                if (browser.browserType().name() === "firefox") return;
-                const shown = await lookIntoFrame(page, "a", 9);
-                assert.ok(shown.hasFocus, "the next link has no focus");
-                assert.ok(
-                    shown.y >= 80 && shown.y + shown.height <= strip,
-                    JSON.stringify({ shown, strip })
-                );
+                if (browser.browserType().name() !== "firefox") {
+                    const shown = await lookIntoFrame(page, "a", 9);
+                    assert.ok(shown.hasFocus, "the next link has no focus");
+                    assert.ok(
+                        shown.y >= 80 && shown.y + shown.height <= strip,
+                        JSON.stringify({ shown, strip })
+                    );
+                }
+                if (again) {
+                    const rest = await walkTo(page, "Tab", ".vinunft-footer a");
+                    const after = rest.find((at) => !at.inFrame && !at.isFrame);
+                    assert.equal(isUnder(after), false, JSON.stringify(after));
+                }
             } finally {
                 fail();
                 await context.close();
@@ -2539,6 +2598,133 @@ for (const [what, ...pressed] of [
         }
     );
 }
+
+test(
+    "a mouse press while Tab is still down moves nothing under an open error",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint({ width: 414, height: 896 });
+        const menu = page.locator(".vinunft-header__menu.is-active");
+        const field = page.locator('input[name="title"]');
+        try {
+            const burger = page.locator(".vinunft-header__burger");
+            await burger.click();
+            await burger.focus();
+            await page.keyboard.down("Tab");
+            await scrolledTo(page);
+            // Under the open menu, and above the error.
+            await field.evaluate((node) =>
+                scrollBy(0, node.getBoundingClientRect().top - 680)
+            );
+            const before = await scrolledTo(page);
+            assert.equal(await coveredBy(field), null);
+            const { x, y } = await field.boundingBox();
+            await page.mouse.move(x + 20, y + 10);
+            await page.mouse.down();
+            assert.ok(
+                await field.evaluate((node) => node === document.activeElement)
+            );
+            // Held down, the key repeats.
+            await page.keyboard.down("Tab");
+            await page.keyboard.up("Tab");
+            assert.equal(await scrolledTo(page), before);
+            assert.equal(await menu.count(), 1, "the menu closed");
+            await page.mouse.up();
+
+            // The mouse is let go first.
+            await burger.focus();
+            await page.keyboard.down("Tab");
+            await scrolledTo(page);
+            await page.mouse.down();
+            await page.mouse.up();
+            await page.keyboard.up("Tab");
+            assert.equal(await scrolledTo(page), before);
+            assert.equal(await menu.count(), 1, "the menu closed");
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a mouse press right after Tab moves nothing under an open error",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint({ width: 1280, height: 650 });
+        try {
+            // In the page: only there is it sure to be quick enough. In the
+            // first frame the focus has moved and nothing else has. In the
+            // third the page has scrolled, and is still looking.
+            for (const frames of [1, 3]) {
+                const moved = await page.evaluate(async (frames) => {
+                    const send = (Type, type, init) =>
+                        document.activeElement.dispatchEvent(
+                            new Type(type, { bubbles: true, ...init })
+                        );
+                    const field = document.querySelector('input[name="title"]');
+                    // Its top is under the header, 80px high.
+                    const hide = () =>
+                        scrollBy(0, field.getBoundingClientRect().top - 40);
+                    document.activeElement.blur();
+                    hide();
+                    send(KeyboardEvent, "keydown", { key: "Tab" });
+                    field.focus({ preventScroll: true });
+                    for (let i = 0; i < frames; i++) {
+                        await new Promise(requestAnimationFrame);
+                    }
+                    send(PointerEvent, "pointerdown");
+                    hide();
+                    const before = scrollY;
+                    await new Promise((done) => setTimeout(done, 300));
+                    send(PointerEvent, "pointerup");
+                    return scrollY - before;
+                }, frames);
+                assert.equal(moved, 0, `after ${frames} frames`);
+            }
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error keeps its buttons in reach in a very short window",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            width: 375,
+            height: 180,
+            network: "0x1",
+            reason: LONG_REASON,
+        });
+        const toggle = error.locator("[aria-expanded]");
+        try {
+            // The header, 181px high with the alert, reaches behind the error.
+            const header = page.locator(".vinunft-header-shell");
+            assert.ok((await header.boundingBox()).height > 180);
+            for (const [height, isOpen] of [
+                [180, false],
+                [180, true],
+                [120, true],
+            ]) {
+                await page.setViewportSize({ width: 375, height });
+                if (
+                    (await toggle.getAttribute("aria-expanded")) !== `${isOpen}`
+                )
+                    await toggle.click();
+                const strip = await error.boundingBox();
+                assert.ok(strip.height <= height * 0.4, `${strip.height}px`);
+                for (const button of [toggle, error.locator(".delete")]) {
+                    assert.equal(await coveredBy(button), null);
+                    const { width, height } = await button.boundingBox();
+                    assert.deepEqual([width, height], [24, 24]);
+                }
+            }
+        } finally {
+            await context.close();
+        }
+    }
+);
 
 /** How far the page is scrolled, once a key has had time to move it. */
 const scrolledTo = (page) =>

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { RoutingLink, WalletButton } from ".";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
-import { keepInView } from "../common/keepInView";
+import { holdStill, keepInView } from "../common/keepInView";
 import config from "../config";
 import { switchToVinuChain } from "../common/network";
 
@@ -72,19 +72,33 @@ export default function Header() {
     const shell = useRef(null);
     useEffect(() => {
         let last = document.activeElement;
+        // A press can move the focus too, while Tab is still down.
+        let isPressed = false;
         const afterTab = () => {
             const node = document.activeElement;
-            if (node === last) return;
+            if (isPressed || node === last) return;
             last = node;
             if (node !== document.body && !shell.current?.contains(node)) {
                 flushSync(() => setActive(false));
             }
-            requestAnimationFrame(() => keepInView(document.activeElement));
+            requestAnimationFrame(() => isPressed || keepInView(node));
         };
-        const onKey = ({ type, key, target }) => {
+        const onKey = ({ type, key, target, repeat }) => {
             if (key !== "Tab") return;
-            if (type === "keydown") last = target;
+            if (type === "keydown") {
+                last = target;
+                // In case a menu or a drag kept the end of a press.
+                if (!repeat) isPressed = false;
+            }
             requestAnimationFrame(afterTab);
+        };
+        const onPress = () => {
+            isPressed = true;
+            holdStill();
+        };
+        const onRelease = () => {
+            isPressed = false;
+            last = document.activeElement;
         };
         // A Tab that comes from the browser's own bar, or out of a text NFT's
         // frame, only ends in the page. So does one that switches back to this
@@ -93,9 +107,9 @@ export default function Header() {
         const onBlur = () =>
             requestAnimationFrame(() => {
                 const node = document.activeElement;
-                // A press in such a frame: only a later Tab in it counts.
+                // After a press in such a frame only a later Tab in it counts.
                 // Firefox tells the page nothing of that press.
-                if (node !== last && node?.contentDocument) {
+                if (node?.contentDocument) {
                     keepInView(node, node.contentDocument.activeElement);
                 }
                 last = node;
@@ -103,10 +117,16 @@ export default function Header() {
         // Early, as the Markdown editor keeps the event to itself.
         document.addEventListener("keydown", onKey, true);
         document.addEventListener("keyup", onKey, true);
+        document.addEventListener("pointerdown", onPress, true);
+        document.addEventListener("pointerup", onRelease, true);
+        document.addEventListener("pointercancel", onRelease, true);
         window.addEventListener("blur", onBlur);
         return () => {
             document.removeEventListener("keydown", onKey, true);
             document.removeEventListener("keyup", onKey, true);
+            document.removeEventListener("pointerdown", onPress, true);
+            document.removeEventListener("pointerup", onRelease, true);
+            document.removeEventListener("pointercancel", onRelease, true);
             window.removeEventListener("blur", onBlur);
         };
     }, []);
