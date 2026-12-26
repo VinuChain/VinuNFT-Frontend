@@ -2331,14 +2331,15 @@ for (const { how, menu, ...options } of [
     );
 }
 
-const TEXT_NFT_LINKS = Array.from({ length: 12 }, (_, i) => `link ${i + 1}`);
+const TEXT_NFT_LINKS = Array.from({ length: 20 }, (_, i) => `link ${i + 1}`);
 
 /**
  * Open a text NFT with links all the way down. Its frame is as tall as its
- * text, and the page sees only the frame as focused.
+ * text, and the page sees only the frame as focused. The links are closer
+ * together than the header or an error is tall, so some land under each.
  */
 async function openTextNft(viewport) {
-    const words = "\n\nSome words.".repeat(5);
+    const words = "\n\nSome words.";
     const markdown = TEXT_NFT_LINKS.map(
         (name) => `[${name}](https://example.org/)`
     ).join(`${words}\n\n`);
@@ -2392,15 +2393,10 @@ for (const [label, viewport] of [
             const said = [];
             page.on("console", (message) => said.push(message.text()));
             try {
-                const y = await tabIntoFrame(page, links.first());
-                assert.ok(y >= 80, `it is at ${y}`);
-                assert.equal(
-                    await page
-                        .locator(".vinunft-header__menu.is-active")
-                        .count(),
-                    0
+                const places = await Promise.all(
+                    [0, 1].map((i) => links.nth(i).boundingBox())
                 );
-
+                assert.ok(places[1].y - places[0].y < 80, "too far apart");
                 fail();
                 await banner.waitFor({ timeout: CONDITION_TIMEOUT });
                 said.length = 0;
@@ -2431,33 +2427,40 @@ for (const [label, viewport] of [
             }
         }
     );
-}
 
-test(
-    "Tab into a text NFT, then a mouse press on a link in it, moves nothing",
-    { skip: !hasBuild },
-    async () => {
-        const { page, context, fail, links } = await openTextNft({
-            width: 1280,
-            height: 650,
-        });
-        try {
-            await tabIntoFrame(page, links.first());
-            // Half of it is under the header, 80px high.
-            const { y } = await links.nth(1).boundingBox();
-            await page.evaluate((by) => scrollBy(0, by), y - 72);
-            const before = await scrolledTo(page);
-            const link = await links.nth(1).boundingBox();
-            await page.mouse.move(link.x + 5, link.y + 13);
-            // Not released: that would open the link.
-            await page.mouse.down();
-            assert.equal(await scrolledTo(page), before);
-        } finally {
-            fail();
-            await context.close();
+    // On a page of its own: Firefox starts the next Tab into a frame from where
+    // the last focus or press in it was.
+    test(
+        `Tab into a text NFT shows its first link, and a mouse press on the next moves nothing, on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, fail, links } = await openTextNft(viewport);
+            try {
+                const top = await tabIntoFrame(page, links.first());
+                assert.ok(top >= 80, `it is at ${top}`);
+                assert.equal(
+                    await page
+                        .locator(".vinunft-header__menu.is-active")
+                        .count(),
+                    0
+                );
+
+                // Half of it is under the header, 80px high.
+                const { y } = await links.nth(1).boundingBox();
+                await page.evaluate((by) => scrollBy(0, by), y - 72);
+                const before = await scrolledTo(page);
+                const link = await links.nth(1).boundingBox();
+                await page.mouse.move(link.x + 5, link.y + 13);
+                // Not released: that would open the link.
+                await page.mouse.down();
+                assert.equal(await scrolledTo(page), before);
+            } finally {
+                fail();
+                await context.close();
+            }
         }
-    }
-);
+    );
+}
 
 /** How far the page is scrolled, once a key has had time to move it. */
 const scrolledTo = (page) =>
