@@ -16,17 +16,17 @@ let until = 0;
  * page-level error, which lie over the page. The top of one that is too tall
  * for the space between them goes under the header.
  *
- * It looks again for a moment: Firefox undoes a scroll that comes while it is
- * still scrolling to the control itself.
+ * Check again while the browser settles. Firefox can restore the mint text
+ * box's position even later, so its initial scroll needs CSS help too.
  *
  * In a text NFT the page sees only the frame as focused, which is as tall as
  * its text. The link in it is what counts. The keys go to the frame, and Safari
  * lets nobody listen there, so this looks for the next link until the focus
  * leaves the frame.
  *
- * CSS cannot do this: Firefox does not scroll to a control that is partly in
- * view, and Chromium applies `scroll-padding` to the header's own buttons too,
- * which would move the page behind them.
+ * CSS alone cannot do this: Firefox can leave a control partly in view, and
+ * padding the whole page for every control would move it behind the header
+ * when Chromium focuses the header's own buttons.
  */
 export function keepInView(node, seen) {
     cancelAnimationFrame(next);

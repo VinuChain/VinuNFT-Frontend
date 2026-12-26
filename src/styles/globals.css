@@ -1215,6 +1215,18 @@ input[type="radio"] {
     }
 }
 
+/* Firefox can restore its own scroll after Shift+Tab to the mint text box.
+ * Give it the clear part of the window up front. Allow for the caret about
+ * 1rem inside the box and the focus outline. Limit this to the box so the
+ * header's own buttons never scroll the page behind them. */
+:root:has(textarea.textarea:focus) {
+    scroll-padding-top: calc(var(--sticky-header-height) + 1.5rem);
+}
+
+:root:has(textarea.textarea:focus):has(.message.is-danger) {
+    scroll-padding-bottom: calc(var(--page-error-height) + 0.75rem);
+}
+
 /* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
  * error (25, or 31 in a very short window), the header with its menu (30),
  * dialogs (40), tooltips (999), toasts (9999), the buy dialog (10000,
