@@ -84,9 +84,41 @@ test("event scans are bounded and total supply is a direct read", () => {
 test("buy modal handles loading balances and insufficient funds", () => {
     const buyModal = read("src/components/BuyModal.js");
 
-    assert.equal(buyModal.includes("paymentTokenBalance.toString()"), false);
-    assert.equal(buyModal.includes("paymentTokenBalance !== null"), true);
+    assert.equal(buyModal.includes("Your balance: Loading..."), true);
+    assert.equal(buyModal.includes("We couldn't read your balance"), true);
     assert.equal(buyModal.includes("Insufficient balance"), true);
+});
+
+test("only a WVC deposit carries native value in a purchase", () => {
+    // The v1 marketplace is payable but cannot pay VC back out.
+    const buyButton = read("src/components/BuyButton.js");
+    const call = buyButton.match(/\.buyToken\(([^)]*)\)/)[1];
+    assert.deepEqual(
+        call.split(",").map((argument) => argument.trim()),
+        ["nftAddress", "nftId", "listingId", "amount", "parsedPrice"]
+    );
+
+    for (const file of ["BuyButton", "BuyModal"]) {
+        const source = read(`src/components/${file}.js`);
+        assert.equal(/\bvalue\s*:/.test(source), false, file);
+    }
+    assert.equal(read("src/common/wrap.js").match(/\bvalue:/g).length, 1);
+});
+
+test("nothing keeps a shared copy of the marketplace allowance", () => {
+    const sources = fs
+        .readdirSync(path.join(root, "src"), { recursive: true })
+        .filter((file) => file.endsWith(".js"))
+        .map((file) => read(path.join("src", file)));
+    assert.ok(sources.length > 50);
+    assert.equal(
+        sources.some((source) =>
+            /tokenAllowancesState|[gG]etTokenAllowances|queryTokenAllowances/.test(
+                source
+            )
+        ),
+        false
+    );
 });
 
 test("provider listener cleanup cannot remove the wrong listener", () => {

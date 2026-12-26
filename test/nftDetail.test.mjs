@@ -7,6 +7,7 @@ import {
     startStaticServer,
     routeOffline,
     installMockWallet,
+    connectWallet,
     waitUntil,
     waitForTextMatch,
     waitForHydration,
@@ -755,81 +756,122 @@ test(
 const PIXEL_PNG =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
+const AUTHOR_OF = ethers.utils.id("authorOf(uint256)").slice(0, 10);
+const isAuthorRead = (body) =>
+    String(body?.params?.[0]?.data ?? "").startsWith(AUTHOR_OF);
+
+// On chain, so the media resolves with no network at all. A gateway image fails
+// offline, and its own error would REPLACE the creator error, which is the same
+// visible recovery for the wrong reason.
+const pixelAnswers = () =>
+    nftPageAnswers({
+        nftType: "image",
+        id: 1,
+        uri: onChain({ name: "Recovered", description: "d", image: PIXEL_PNG }),
+    });
+const pixelLoaded = (page) =>
+    page.waitForFunction(
+        (src) =>
+            [...document.images].some(
+                (image) => image.src === src && image.naturalWidth > 0
+            ),
+        PIXEL_PNG,
+        { timeout: CONDITION_TIMEOUT }
+    );
+
 test(
-    "one creator read failing does not strand the page after the other succeeds",
+    "an older creator read that fails is never shown over the newer one",
     { skip: !hasBuild },
     async () => {
-        // Two `authorOf` reads run on load. The failure sets the page's creator
-        // error; the success permits and fetches the media. The render prefers
-        // mediaError over the content, so a stale error left the visitor with
-        // "creator could not be read" over media the page had already fetched,
-        // until they hit Retry by hand.
+        // Two `authorOf` reads run on load. The first fails while the second is
+        // still out. It used to put "creator could not be read" on the page,
+        // and at one time left it there over media the page went on to fetch.
         const { server, origin } = await startStaticServer();
         const browser = await chromium.launch();
-        const AUTHOR_OF = ethers.utils
-            .id("authorOf(uint256)")
-            .slice(0, 10)
-            .toLowerCase();
         try {
-            const answers = nftPageAnswers({
-                nftType: "image",
-                id: 1,
-                uri: onChain({
-                    name: "Recovered",
-                    description: "d",
-                    // On chain, so the media resolves with no network at all.
-                    // A gateway image fails offline and its own error would
-                    // REPLACE the creator error, which is the same visible
-                    // recovery for the wrong reason.
-                    image: PIXEL_PNG,
-                }),
-            });
+            const answers = pixelAnswers();
             const page = await browser.newPage();
-            let authorCalls = 0;
+            const ends = [];
             await routeOffline(page, origin, {
                 rpc: {
                     eth_blockNumber: BLOCK,
                     eth_call: async (body) => {
-                        const data = String(
-                            body?.params?.[0]?.data ?? ""
-                        ).toLowerCase();
-                        if (data.startsWith(AUTHOR_OF)) {
-                            authorCalls += 1;
-                            // The first read fails and lands first; every later
-                            // one answers, so the failure is the stale fact.
-                            if (authorCalls === 1) return "0x";
+                        if (!isAuthorRead(body)) {
+                            return answerCall(answers, body);
+                        }
+                        const read = ends.push("sent") - 1;
+                        if (read > 0) {
                             await new Promise((r) => setTimeout(r, 400));
                         }
-                        return answerCall(answers, body);
+                        ends[read] = read === 0 ? "failed" : "answered";
+                        return read === 0 ? "0x" : answerCall(answers, body);
                     },
                 },
             });
-            await installMockWallet(page, {
-                chain: { answers, blockNumber: BLOCK },
+            await page.addInitScript(() => {
+                window.__creatorErrors = 0;
+                new MutationObserver(() => {
+                    const root = document.getElementById("___gatsby");
+                    if (/creator could not be read/i.test(root?.textContent)) {
+                        window.__creatorErrors++;
+                    }
+                }).observe(document, {
+                    childList: true,
+                    subtree: true,
+                    characterData: true,
+                });
             });
             await page.goto(`${origin}/nft/?type=image&id=1`, {
                 waitUntil: "domcontentloaded",
             });
             await waitForHydration(page);
 
-            // Anti-vacuity: the failing read must actually have stranded the
-            // page first, or the recovery below proves nothing.
-            await page
-                .locator(".nft-media-retry")
-                .first()
-                .waitFor({ timeout: CONDITION_TIMEOUT });
-            assert.ok(authorCalls >= 2, `both reads must run, saw ${authorCalls}`);
+            // Only now can "never shown" mean anything.
+            await pixelLoaded(page);
+            assert.deepEqual(ends, ["failed", "answered"]);
+            assert.equal(await page.evaluate(() => window.__creatorErrors), 0);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
 
-            await waitUntil(
-                async () =>
-                    !/creator could not be read/i.test(
-                        await page.evaluate(() => document.body.innerText)
-                    ),
-                {
-                    label:
-                        "the stale creator error to clear once the other read succeeded",
-                }
-            );
+test(
+    "a creator error clears when a later read succeeds, without a Retry",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const answers = pixelAnswers();
+            const page = await browser.newPage();
+            let failing = true;
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: BLOCK,
+                    eth_call: (body) =>
+                        failing && isAuthorRead(body)
+                            ? "0x"
+                            : answerCall(answers, body),
+                },
+            });
+            // On another network the page keeps its own RPC, so connecting reads
+            // the creator again without the reset that clears every error.
+            await installMockWallet(page, {
+                chainId: "0x1",
+                chain: { answers, blockNumber: BLOCK },
+            });
+            await page.goto(`${origin}/nft/?type=image&id=1`, {
+                waitUntil: "domcontentloaded",
+            });
+            const media = page.locator(".nft-media-unavailable");
+            await waitForTextMatch(media, /creator could not be read/);
+
+            failing = false;
+            await connectWallet(page);
+            await pixelLoaded(page);
+            assert.equal(await media.count(), 0);
         } finally {
             await browser.close();
             server.close();

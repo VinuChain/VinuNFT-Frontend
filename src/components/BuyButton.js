@@ -155,7 +155,6 @@ export default function BuyButton({
                 sellerBalance={sellerBalance}
                 price={price}
                 paymentToken={paymentToken}
-                onUpdate={onUpdate}
             />
         </div>
     );
