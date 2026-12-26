@@ -80,7 +80,7 @@ jobs:
             echo "::error::public/index.html is missing after the build"
             exit 1
           fi
-      - name: Read the Playwright and runner image versions
+      - name: Read the Playwright and runner image versions and the installed packages
         id: versions
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 1
@@ -94,6 +94,9 @@ jobs:
             echo "::error::no runner image version found, got '$ImageOS-$ImageVersion'"
             exit 1
           fi
+          # With the status, because removed packages can still be listed.
+          packages=$(dpkg-query -W -f '${db:Status-Abbrev} ${binary:Package} ${Version}\n')
+          echo "start=$(sha256sum <<< "$packages" | cut -c1-16)" >> "$GITHUB_OUTPUT"
           echo "playwright=$version" >> "$GITHUB_OUTPUT"
           echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
       # Only with the versions in the keys, so nothing is cached without them.
@@ -103,16 +106,18 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.versions.outputs.playwright }}-chromium
-      # Per runner image, because the packages have to match its own libraries.
+      # Per runner image and packages installed at the start, because only what is
+      # missing is saved. Runners with one image version can differ: some run on
+      # Azure, some on AWS.
       - uses: actions/cache/restore@v6
         id: packages
         if: ${{ !cancelled() && steps.versions.outcome == 'success' }}
         with:
           path: ~/.cache/chromium-packages
-          key: chromium-packages-${{ steps.versions.outputs.image }}-playwright-${{ steps.versions.outputs.playwright }}-${{ hashFiles('scripts/install-chromium.sh') }}
+          key: chromium-packages-${{ steps.versions.outputs.image }}-${{ steps.versions.outputs.start }}-playwright-${{ steps.versions.outputs.playwright }}-${{ hashFiles('scripts/install-chromium.sh') }}
       # Takes seconds, but a slow package mirror once made it 6.5 minutes and it
-      # still finished. With both caches filled, no package or browser download is
-      # needed (#150).
+      # still finished. With both caches filled for this kind of runner, no package
+      # or browser download is needed (#150).
       - name: Install Chromium for rendered checks
         id: chromium
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

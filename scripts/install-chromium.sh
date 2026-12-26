@@ -2,18 +2,16 @@
 # Install Chromium and the fonts and libraries it needs on a GitHub runner.
 #
 # The fonts can change test results: Chinese, Japanese, Korean and Thai samples
-# measured a different width without them. So every run on one runner image must
-# get the same package versions:
+# measured a different width without them. So runners that start with the same
+# packages must end with the same ones:
 #
 # - Without saved packages, Playwright picks and installs them as usual, but apt
 #   reads the Ubuntu archive as it was on the runner image's own date.
 # - With saved packages, exactly those are installed, and none is downloaded.
 #
-# Runners with one image version can still start with different packages, and
-# only what the first one lacked is saved. So a saved install is checked, and
-# anything still missing means installing afresh.
-#
-# CI caches $saved per runner image and Playwright version.
+# The saved ones are only what the first runner lacked, so they fit no runner
+# that started with other packages. CI's cache key for $saved therefore has a
+# hash of the packages installed at the start.
 set -euo pipefail
 shopt -s nullglob
 
@@ -32,15 +30,15 @@ saved_is_complete() {
 }
 
 install_saved() {
-    local debs
-    mapfile -t debs < <(awk -v dir="$saved" '/\.deb$/ { print dir "/" $2 }' "$saved/$list")
+    local names debs=()
+    names=$(awk '/\.deb$/ { print $2 }' "$saved/$list")
+    [[ -z $names ]] || mapfile -t debs <<<"$names"
+    if [[ $(tail -n 1 "$saved/$list") != "# complete: ${#debs[@]} packages" ]]; then
+        echo "::error::read ${#debs[@]} saved packages, not the number in $list"
+        exit 1
+    fi
     echo "Installing ${#debs[@]} saved packages"
-    ((${#debs[@]} == 0)) || sudo dpkg --install "${debs[@]}"
-}
-
-# Asks apt what it would still install or update. Needs no network.
-nothing_is_missing() {
-    npx playwright install-deps --dry-run chromium
+    ((${#debs[@]} == 0)) || (cd "$saved" && sudo dpkg --install "${debs[@]}")
 }
 
 install_fresh() {
@@ -90,7 +88,6 @@ EOF
 
 if saved_is_complete; then
     install_saved
-    nothing_is_missing || install_fresh
 else
     install_fresh
 fi
