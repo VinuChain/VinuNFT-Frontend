@@ -19,20 +19,20 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 /**
- * Seconds per file, all measured in CI run 51890369279 (ubuntu-latest), except
- * rendered: run 51887849480, less the cases dropped since.
+ * Seconds per file, measured in CI run 51890369279 (ubuntu-latest).
+ * marketplacePage is from run 51891819248, marketplaceIndex from 51892435379.
  */
 export const WEIGHTS = {
-    "test/rendered.test.mjs": 200,
+    "test/rendered.test.mjs": 201, // 200.7 s in run 51895775765.
     "test/journeys.buy.test.mjs": 193,
-    "test/marketplacePage.test.mjs": 118,
     "test/wallet.test.mjs": 72,
+    "test/marketplaceIndex.test.mjs": 70,
     "test/perf.test.mjs": 65,
     "test/nftDetail.test.mjs": 33,
+    "test/marketplacePage.test.mjs": 31,
     "test/modals.test.mjs": 27,
     "test/journeys.tx.test.mjs": 19,
     "test/journeys.listing.test.mjs": 16,
-    "test/marketplaceIndex.test.mjs": 14,
     "test/journeys.mint.test.mjs": 8,
     "test/journeys.ownership.test.mjs": 7,
     "test/bridgeApproval.test.mjs": 6,
