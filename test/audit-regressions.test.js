@@ -70,7 +70,7 @@ test("event scans are bounded and total supply is a direct read", () => {
     const history = read("src/common/history.js");
     const nftPage = read("src/pages/nft/index.js");
 
-    // Every historical scan must go through queryFilterChunked. A raw
+    // Every historical scan must go through eventScan.js, which splits it. A raw
     // queryFilter spans millions of blocks and the node rejects it outright
     // ("too wide blocks range"), which silently emptied all history.
     assert.equal(/\.queryFilter\(/.test(history), false);
@@ -215,10 +215,9 @@ test("HTML sanitization does not allow style or data URL expansion", () => {
     assert.equal(mint.includes('value="text/markdown"'), true);
     assert.equal(mint.includes('value="text/html"'), false);
     assert.equal(mint.includes("Markdown is sanitized"), true);
-    // The editor preview and the published render now share one plugin list
-    // (src/common/sanitize.js) rather than each naming the schema separately.
-    // test/sanitize.test.mjs proves they produce the same output, apart from a
-    // trailing line break, and that both neutralise every adversarial fixture.
+    // MultiEditor.js takes its preview schema from src/common/sanitize.js instead
+    // of naming it itself. test/sanitize.test.mjs checks that the preview and the
+    // published render agree on one sample and neutralise every hostile fixture.
     assert.equal(multiEditor.includes("markdownRehypePlugins()"), true);
     assert.equal(multiEditor.includes("rehypeSanitize"), false);
 
@@ -383,8 +382,8 @@ test("CSP policy in add_csp.js includes required restrictive directives", () => 
     // built page's directive matches it byte for byte.
     assert.equal(cspScript.includes("frameAncestorsDirective()"), true);
     assert.match(read("vercel.json"), /"frame-ancestors 'self'"/);
-    // img-src must permit blob:, which is how token images reach <img> after
-    // being fetched with a byte cap via URL.createObjectURL.
+    // img-src must permit blob:, which is how card images and the mint page's
+    // preview reach <img>, via URL.createObjectURL.
     assert.equal(cspScript.includes("blob:"), true);
 
     // connect-src must cover the VinuChain RPC, which is still listed here.

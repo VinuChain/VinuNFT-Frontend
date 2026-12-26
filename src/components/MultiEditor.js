@@ -19,9 +19,8 @@ export default function MultiEditor({ value, setValue }) {
                 value={value}
                 onChange={setValue}
                 highlightEnable={false}
-                // Same plugin list the published render uses, so
-                // the preview cannot become more permissive than what
-                // buyers eventually see.
+                // Same schema as the published render, so the preview
+                // cannot let through markup that render would strip.
                 previewOptions={{
                     rehypePlugins: markdownRehypePlugins(),
                 }}
