@@ -258,6 +258,13 @@ test(
                     });
                 }
                 await page.reload({ waitUntil: "commit" });
+                // Mined between that answer and the reload is the old race again,
+                // and the page alone would show it only now and then.
+                assert.equal(
+                    mined,
+                    answer.mined,
+                    "nothing may be mined between the answer and the reload"
+                );
             };
 
             // Mined only once the old page is gone. If the old page saw the
