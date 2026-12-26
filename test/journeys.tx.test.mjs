@@ -191,17 +191,13 @@ test(
         // still unknown and the hash is the only way back to it.
         let mined = false;
         let block = Number(BLOCK);
-        let blockReads = 0;
-        let receiptReads = 0;
+        const receiptAnswers = [];
         const { page, context } = await openNft({
             chain: { receipt: null },
             rpc: {
-                eth_blockNumber: () => {
-                    blockReads += 1;
-                    return ethers.utils.hexValue(block);
-                },
+                eth_blockNumber: () => ethers.utils.hexValue(block),
                 eth_getTransactionReceipt: (body) => {
-                    receiptReads += 1;
+                    receiptAnswers.push({ hash: body.params[0], mined });
                     return mined
                         ? {
                               ...chainReceipt({ blockNumber: RECEIPT_BLOCK }),
@@ -232,26 +228,35 @@ test(
                 "the reloaded page must still be able to look the transaction up"
             );
 
-            // Reload only after the old page has asked for the receipt again and
-            // acted on the answer: it either drops the transaction from storage
-            // or goes on polling. ethers asks again when it sees a new block.
-            const reloadAfterPoll = async () => {
-                const receiptsBefore = receiptReads;
-                block += 1;
-                await waitUntil(() => receiptReads > receiptsBefore, {
-                    label: "the old page to ask for the receipt again",
-                });
-                const blocksBefore = blockReads;
-                const isStored = () =>
-                    page.evaluate(
-                        (h) => Object.values(localStorage).join().includes(h),
-                        hash
-                    );
-                await waitUntil(
-                    async () =>
-                        blockReads > blocksBefore || !(await isStored()),
-                    { label: "the old page to act on the receipt" }
+            const isStored = () =>
+                page.evaluate(
+                    (h) =>
+                        Object.values(
+                            JSON.parse(
+                                localStorage.getItem("vinunft.transactions")
+                            ) ?? {}
+                        ).some((entry) => entry.hash === h),
+                    hash
                 );
+            assert.ok(await isStored(), "the page must have stored the hash");
+
+            // Reload only after the old page has asked for the receipt again.
+            // ethers does so when it sees a new block. A "not mined yet" leaves
+            // the page nothing to act on, but after a mined receipt the reload
+            // waits until the page has dropped the transaction from storage.
+            const reloadAfterPoll = async () => {
+                const seen = receiptAnswers.length;
+                block += 1;
+                const answer = await waitUntil(
+                    () =>
+                        receiptAnswers.slice(seen).find((a) => a.hash === hash),
+                    { label: "the old page to ask for the receipt again" }
+                );
+                if (answer.mined) {
+                    await waitUntil(async () => !(await isStored()), {
+                        label: "the old page to act on the mined receipt",
+                    });
+                }
                 await page.reload({ waitUntil: "commit" });
             };
 
