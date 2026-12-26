@@ -46,7 +46,9 @@ const erc20Iface = new ethers.utils.Interface([
 const SELLER = ethers.utils.getAddress(
     "0x00000000000000000000000000000000000d1ea5"
 );
+const escapeDots = (text) => text.replaceAll(".", "\\.");
 const PRICE = "3.125";
+const PRICE_PATTERN = escapeDots(PRICE);
 const PRICE_RAW = ethers.utils.parseUnits(PRICE, WVC.decimals);
 const PLENTY = ethers.utils.parseUnits("1000", WVC.decimals).toString();
 
@@ -265,7 +267,7 @@ test(
         const { page, context, errors } = await openNft(answers);
         try {
             await openBuyModal(page);
-            const approveLabel = new RegExp(`Approve ${PRICE} ${WVC.symbol}`);
+            const approveLabel = new RegExp(`Approve ${PRICE_PATTERN} ${WVC.symbol}`);
             // A zero allowance must offer approval, not a purchase.
             await waitForTextMatch(footerButton(page), approveLabel);
 
@@ -454,8 +456,8 @@ test(
 // MetaMask's own words, which ethers turns into its longest message.
 const METAMASK_DECLINE =
     "MetaMask Tx Signature: User denied transaction signature.";
-const wrapLabel = new RegExp(`^Wrap ${PRICE} VC into WVC$`);
-const approveLabel = new RegExp(`^Approve ${PRICE} WVC$`);
+const wrapLabel = new RegExp(`^Wrap ${PRICE_PATTERN} VC into WVC$`);
+const approveLabel = new RegExp(`^Approve ${PRICE_PATTERN} WVC$`);
 
 test(
     "a buyer with only VC wraps the shortfall, approves the total, then buys",
@@ -586,7 +588,6 @@ test(
 // the first fee here is 200,000 times the gas price and the second is twice it.
 const LIVE_LIKE_GAS_PRICE = 36830230149;
 const ALL_STEPS_GAS = 600000;
-const escapeDots = (text) => text.replaceAll(".", "\\.");
 const shownFees = [
     // 0.0073660460298 and 0.0147320920596
     { gasPrice: LIVE_LIKE_GAS_PRICE, wrap: "0.0074", later: "0.015" },
