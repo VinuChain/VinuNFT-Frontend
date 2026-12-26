@@ -2471,35 +2471,54 @@ for (const [label, viewport] of [
     );
 }
 
-for (const [what, place] of [
-    ["a link", (frame, i) => frame.locator("a").nth(i)],
-    ["plain text", (frame, i) => frame.locator("p").nth(2 * i + 1)],
+/**
+ * Where something in the frame is, as the page sees it. Playwright's own look
+ * into a frame leaves mouse listeners there. This frame allows no scripts, so
+ * the browser reports each press they hear as an error.
+ */
+const lookIntoFrame = (page, selector, index) =>
+    page.evaluate(
+        ([selector, index]) => {
+            const frame = document.querySelector("iframe");
+            const { left, top } = frame.getBoundingClientRect();
+            const inside = frame.contentDocument;
+            const node = inside.querySelectorAll(selector)[index];
+            const { x, y, height } = node.getBoundingClientRect();
+            return {
+                x: left + frame.clientLeft + x,
+                y: top + frame.clientTop + y,
+                height,
+                hasFocus: node === inside.activeElement,
+            };
+        },
+        [selector, index]
+    );
+
+for (const [what, ...pressed] of [
+    ["a link", "a", 8],
+    ["plain text", "p", 17],
 ]) {
     test(
         `Tab after a mouse press on ${what} in a text NFT shows the next link, and the press moves nothing`,
         { skip: !hasBuild },
         async () => {
-            const { page, context, fail, banner, links } = await openTextNft({
+            const { page, context, fail, banner } = await openTextNft({
                 width: 1280,
                 height: 650,
             });
             try {
                 fail();
                 await banner.waitFor({ timeout: CONDITION_TIMEOUT });
-                const { y: strip } = await banner.boundingBox();
-                // Just above the error, so that the next link is under it.
-                const pressed = place(page.frameLocator("iframe"), 8);
-                const { y } = await pressed.boundingBox();
-                await page.evaluate((by) => scrollBy(0, by), y - strip + 25);
-                const next = links.nth(9);
-                const hidden = await next.boundingBox();
-                assert.ok(hidden.y + hidden.height > strip, "it is in view");
-                const at = await pressed.boundingBox();
-                const before = await scrolledTo(page);
-                // Only now: Playwright's own look into the frame is refused and
-                // reported too.
                 const said = [];
                 page.on("console", (message) => said.push(message.text()));
+                const { y: strip } = await banner.boundingBox();
+                // Just above the error, so that the next link is under it.
+                const { y } = await lookIntoFrame(page, ...pressed);
+                await page.evaluate((by) => scrollBy(0, by), y - strip + 25);
+                const hidden = await lookIntoFrame(page, "a", 9);
+                assert.ok(hidden.y + hidden.height > strip, "it is in view");
+                const at = await lookIntoFrame(page, ...pressed);
+                const before = await scrolledTo(page);
                 await page.mouse.move(at.x + 5, at.y + 8);
                 await page.mouse.down();
                 // Released on the link, it would open that.
@@ -2512,13 +2531,8 @@ for (const [what, place] of [
                 // Firefox tells the page nothing of the press, so it places the
                 // next link by itself.
                 if (browser.browserType().name() === "firefox") return;
-                assert.ok(
-                    await next.evaluate(
-                        (node) => node === node.ownerDocument.activeElement
-                    ),
-                    "the next link has no focus"
-                );
-                const shown = await next.boundingBox();
+                const shown = await lookIntoFrame(page, "a", 9);
+                assert.ok(shown.hasFocus, "the next link has no focus");
                 assert.ok(
                     shown.y >= 80 && shown.y + shown.height <= strip,
                     JSON.stringify({ shown, strip })
