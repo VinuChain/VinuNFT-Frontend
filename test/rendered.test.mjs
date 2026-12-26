@@ -17,6 +17,7 @@ import {
     chainAnswers,
     connectWallet,
     installMockWallet,
+    waitForWalletCalls,
     nftPageAnswers,
 } from "./helpers/browserHarness.mjs";
 
@@ -1506,3 +1507,2364 @@ test(
         }
     }
 );
+
+// --- the page-level error ----------------------------------------------------
+
+const ERROR_BANNER = ".message.is-danger";
+// A contract's own reason is shown as it is, so it can be any length.
+const LONG_REASON = `the contract refused this ${"0x8974168eC4c9".repeat(60)}`;
+
+/**
+ * Open a page that has finished loading, except for one chain read that the
+ * test fails when it calls `fail`.
+ */
+async function openWithFailingRead(
+    path,
+    viewport,
+    {
+        wallet = false,
+        message = `execution reverted: ${LONG_REASON}`,
+        text,
+    } = {}
+) {
+    const nftType = new URL(path, origin).searchParams.get("type") ?? "text";
+    const uri = onChain({
+        name: "A token",
+        description: "Words",
+        ...(text ? { text_uri: text } : {}),
+    });
+    const answers = {
+        ...nftPageAnswers({ nftType, id: 1, uri }),
+        ...nftPageAnswers({ nftType, id: 2, uri }),
+    };
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    if (wallet) await installMockWallet(page);
+    await routeOffline(page, origin, {
+        rpc: {
+            eth_call: (body) => answerCall(answers, body),
+            eth_blockNumber: EARLY_BLOCK,
+        },
+    });
+    let refusing = true;
+    let fail;
+    const held = new Promise((resolve) => (fail = resolve));
+    // A read whose refusal opens the error and changes nothing else. The
+    // answers are never sent: the table only says which calls to refuse.
+    const refused = chainAnswers(
+        path.startsWith("/nft/")
+            ? [{ to: nftType, fn: "royaltyInfo", returns: [TEST_ACCOUNT, 0] }]
+            : [
+                  { to: "text", fn: "lastTokenId", returns: [1] },
+                  { to: "image", fn: "lastTokenId", returns: [1] },
+              ]
+    );
+    let holding = 0;
+    await page.route("https://rpc.vinuchain.org/**", async (route) => {
+        const body = JSON.parse(route.request().postData() || "{}");
+        const misses = [];
+        if (body.method === "eth_call") answerCall(refused, body, misses);
+        if (!refusing || body.method !== "eth_call" || misses.length > 0) {
+            return route.fallback();
+        }
+        holding++;
+        await held;
+        await route
+            .fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: body.id,
+                    error: { code: 3, message },
+                }),
+            })
+            .catch(() => {});
+    });
+    await page.goto(`${origin}${path}`);
+    await waitForHydration(page);
+    if (path.startsWith("/nft/")) {
+        await page.locator("h1", { hasText: "A token" }).waitFor();
+        // The scan for its events shows nothing until it is over, and then
+        // makes the page shorter.
+        await page.getByText("No mint event found").waitFor();
+    }
+    // Everything else on the page has its answer once two looks half a second
+    // apart agree. The network never goes idle: the test holds one read.
+    let last = null;
+    await waitUntil(
+        async () => {
+            const now = await page.evaluate(() => document.body.innerHTML);
+            const same = now === last;
+            last = now;
+            if (!same) await page.waitForTimeout(500);
+            return same;
+        },
+        { label: `${path} to finish loading` }
+    );
+    assert.ok(holding > 0, `${path} no longer makes the read to refuse`);
+    const recover = () => (refusing = false);
+    return { page, context, fail, recover, banner: page.locator(ERROR_BANNER) };
+}
+
+/**
+ * What lies on top of a node, or null for itself. It looks at the middle, or
+ * at the given share of the way down.
+ */
+const coveredBy = (locator, down = 0.5) =>
+    locator.evaluate((node, down) => {
+        const { left, top, width, height } = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+            left + width / 2,
+            top + height * down
+        );
+        return node.contains(hit)
+            ? null
+            : hit?.outerHTML.slice(0, 160) ?? "off screen";
+    }, down);
+
+/** Positions to a hundredth of a pixel: Firefox's differ by less when scrolled. */
+const steady = (value) =>
+    JSON.parse(JSON.stringify(value), (_, v) =>
+        typeof v === "number" ? Math.round(v * 100) / 100 : v
+    );
+
+/** The wallets in the open picker, once nothing lies on any of them. */
+async function walletsInReach(page) {
+    const wallets = page.locator(".web3modal-provider-wrapper");
+    await wallets.nth(1).waitFor();
+    for (const wallet of await wallets.all()) {
+        // In a short window the picker scrolls.
+        await wallet.scrollIntoViewIfNeeded();
+        // Near both edges too: something could reach part of a row.
+        for (const down of [0.1, 0.5, 0.9]) {
+            let cover;
+            await waitUntil(
+                async () => (cover = await coveredBy(wallet, down)) === null,
+                { timeout: 5000, label: "the picker to fade in" }
+            ).catch((cause) => {
+                throw new Error(`a wallet is under ${cover}`, { cause });
+            });
+        }
+        await wallet.click({ trial: true });
+    }
+    return wallets;
+}
+
+/** Nothing lies on the links of the open menu. */
+async function menuLinksInReach(page) {
+    const links = page.locator(".vinunft-header__menu a");
+    assert.ok((await links.count()) > 0);
+    for (const link of await links.all()) {
+        assert.equal(await coveredBy(link), null);
+    }
+}
+
+/** How far the page scrolls past its footer. A scroll height is whole pixels. */
+const roomBelow = (page) =>
+    page.evaluate(() => {
+        const { bottom } = document
+            .querySelector("footer")
+            .getBoundingClientRect();
+        return (
+            document.documentElement.scrollHeight - Math.round(bottom + scrollY)
+        );
+    });
+
+const apart = (a, b) =>
+    a.y + a.height <= b.y ||
+    b.y + b.height <= a.y ||
+    a.x + a.width <= b.x ||
+    b.x + b.width <= a.x;
+
+for (const [label, viewport] of [
+    ["a phone", PHONE],
+    ["a desktop", { width: 1280, height: 800 }],
+]) {
+    for (const [path, content] of [
+        ["/", "h1"],
+        ["/vault/", "h1"],
+        ["/nft/?type=text&id=1", ".columns"],
+        ["/nft/?type=image&id=1", ".columns"],
+    ]) {
+        test(
+            `an error on ${path} moves nothing on ${label}`,
+            { skip: !hasBuild },
+            async () => {
+                const { page, context, fail, banner } =
+                    await openWithFailingRead(path, viewport);
+                const places = async () =>
+                    steady(
+                        await page.evaluate(
+                            (selector) =>
+                                [selector, "footer"].map((s) => {
+                                    const { top, left, width } = document
+                                        .querySelector(s)
+                                        .getBoundingClientRect();
+                                    return [s, top + scrollY, left, width];
+                                }),
+                            content
+                        )
+                    );
+                try {
+                    assert.equal(await banner.count(), 0);
+                    assert.equal(await roomBelow(page), 0);
+                    const settled = await places();
+
+                    fail();
+                    await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                    assert.deepEqual(await places(), settled, "it opened");
+
+                    // The last line of the page can be read above the error.
+                    const end = async () =>
+                        steady(
+                            await page.evaluate(() => ({
+                                scrolled: scrollY,
+                                last: document
+                                    .querySelector(".vinunft-footer__inner")
+                                    .getBoundingClientRect().bottom,
+                            }))
+                        );
+                    await page.evaluate(() =>
+                        scrollTo(0, document.documentElement.scrollHeight)
+                    );
+                    const atEnd = await end();
+                    const { y } = await banner.boundingBox();
+                    assert.ok(
+                        atEnd.last <= y,
+                        `the page ends at ${atEnd.last}, the error starts at ${y}`
+                    );
+
+                    // Closed here, where a shorter page would have to scroll.
+                    await banner.locator(".delete").click();
+                    await banner.waitFor({ state: "detached" });
+                    assert.deepEqual(await end(), atEnd, "it closed");
+                    assert.deepEqual(await places(), settled, "it closed");
+                } finally {
+                    fail();
+                    await context.close();
+                }
+            }
+        );
+    }
+
+    test(
+        `an error on / can be read on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, fail, banner } = await openWithFailingRead(
+                "/",
+                viewport
+            );
+            try {
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                // First, and with names the red box on top of the page had too.
+                const contrast = await page.evaluate(`(() => {
+                    ${CONTRAST_HELPERS}
+                    const banner = document.querySelector("${ERROR_BANNER}");
+                    const text = (selector) => {
+                        const node = banner.querySelector(selector);
+                        return ratio(parse(getComputedStyle(node).color), backdrop(node));
+                    };
+                    // A button is a see-through disc on the strip.
+                    const icon = (selector, color) => {
+                        const node = banner.querySelector(selector);
+                        if (!node) return null;
+                        const [r, g, b, a = 1] = parse(getComputedStyle(node).backgroundColor);
+                        const under = backdrop(node.parentElement);
+                        const disc = [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
+                        return ratio(parse(getComputedStyle(node, "::before")[color]), disc);
+                    };
+                    return {
+                        title: text("strong, .message-header p"),
+                        message: text(".standard-error-body"),
+                        close: icon(".delete", "backgroundColor"),
+                        open: icon("[aria-expanded]", "borderTopColor"),
+                    };
+                })()`);
+                const ratios = JSON.stringify(contrast);
+                assert.ok(contrast.title >= 4.5, `title contrast: ${ratios}`);
+                assert.ok(
+                    contrast.message >= 4.5,
+                    `message contrast: ${ratios}`
+                );
+                assert.ok(contrast.close >= 3, `icon contrast: ${ratios}`);
+                assert.ok(contrast.open >= 3, `icon contrast: ${ratios}`);
+
+                // A strip, until it is opened. The button stays under the
+                // pointer, so a second click closes it.
+                const toggle = banner.locator("[aria-expanded]");
+                assert.ok((await banner.boundingBox()).height <= 104);
+                assert.equal(
+                    await toggle.getAttribute("aria-expanded"),
+                    "false"
+                );
+                const place = await toggle.boundingBox();
+                await toggle.click();
+                assert.equal(
+                    await toggle.getAttribute("aria-expanded"),
+                    "true"
+                );
+                assert.deepEqual(await toggle.boundingBox(), place);
+                const seen = await page.evaluate(`(() => {
+                    const banner = document.querySelector("${ERROR_BANNER}");
+                    const body = banner.querySelector(".message-body");
+                    const close = banner.querySelector(".delete");
+                    const box = (n) => {
+                        const { top, bottom, left, right, width, height } = n.getBoundingClientRect();
+                        return { top, bottom, left, right, width, height };
+                    };
+                    const toggle = banner.querySelector("[aria-expanded]");
+                    return {
+                        banner: box(banner),
+                        close: box(close),
+                        toggle: box(toggle),
+                        scrolls: body.scrollHeight > body.clientHeight,
+                        sideways: document.documentElement.scrollWidth > innerWidth,
+                    };
+                })()`);
+                const said = JSON.stringify(seen);
+                assert.ok(
+                    seen.banner.height <= viewport.height * 0.4 + 1,
+                    said
+                );
+                assert.ok(seen.banner.top >= 0, said);
+                assert.ok(seen.banner.bottom <= viewport.height, said);
+                assert.ok(seen.banner.left >= 0, said);
+                assert.ok(seen.banner.right <= viewport.width, said);
+                assert.equal(seen.sideways, false, said);
+                for (const { width, height } of [seen.close, seen.toggle]) {
+                    assert.deepEqual([width, height], [24, 24], said);
+                }
+
+                // The end of the message is reachable, and the close
+                // button stays where it was while it is read.
+                if (viewport === PHONE) assert.ok(seen.scrolls, said);
+                await banner
+                    .locator(".message-body")
+                    .evaluate((n) => n.scrollTo(0, n.scrollHeight));
+                const close = banner.locator(".delete");
+                assert.equal(
+                    (await close.boundingBox()).y,
+                    seen.close.top,
+                    "the close button scrolled away"
+                );
+                assert.equal(await coveredBy(close), null);
+                await toggle.click();
+                assert.ok((await banner.boundingBox()).height <= 104);
+                // Closed, it is back at its start.
+                assert.equal(
+                    await banner
+                        .locator(".message-body")
+                        .evaluate((n) => n.scrollTop),
+                    0
+                );
+            } finally {
+                fail();
+                await context.close();
+            }
+        }
+    );
+
+    test(
+        `an open error shows a sentence whole, with no button to open it, on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, fail, banner } = await openWithFailingRead(
+                "/",
+                viewport,
+                { message: "header not found" }
+            );
+            try {
+                fail();
+                const text = banner.locator(".standard-error-body");
+                await waitForTextMatch(text, /^The network gave no usable/);
+                assert.equal(await banner.locator("button").count(), 1);
+                const inside = await banner
+                    .locator(".message-body")
+                    .evaluate((node) => {
+                        const { top, bottom } = node.getBoundingClientRect();
+                        const lines = node.firstElementChild;
+                        const text = lines.getBoundingClientRect();
+                        return top <= text.top && text.bottom <= bottom;
+                    });
+                assert.ok(inside, "some of the sentence is cut off");
+                assert.equal(await page.getByRole("alert").count(), 1);
+                assert.match(
+                    await page.getByRole("alert").textContent(),
+                    /^Error: The network gave no usable/
+                );
+            } finally {
+                fail();
+                await context.close();
+            }
+        }
+    );
+
+    test(
+        `an open error leaves the menu and the wallet picker usable on ${label}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, fail, banner } = await openWithFailingRead(
+                "/",
+                viewport,
+                { wallet: true }
+            );
+            try {
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                const connect = page
+                    .locator("button", { hasText: /connect wallet/i })
+                    .first();
+                const burger = page.locator(".vinunft-header__burger");
+                const inMenu = await burger.isVisible();
+                if (inMenu) await burger.click();
+                await connect.waitFor();
+                assert.equal(await coveredBy(connect), null);
+
+                await connect.click();
+                const wallets = await walletsInReach(page);
+                // Closed by a click beside it, over the error. The error is
+                // still there, and can be closed too.
+                await page.mouse.click(20, viewport.height - 20);
+                await wallets.first().waitFor({ state: "hidden" });
+                if (inMenu) await burger.click();
+                const close = banner.locator(".delete");
+                assert.equal(await coveredBy(close), null);
+                await close.click();
+                await banner.waitFor({ state: "detached" });
+                // The picker goes back to the library's own layer.
+                assert.equal(
+                    await page
+                        .locator(".web3modal-modal-lightbox")
+                        .evaluate((node) => getComputedStyle(node).zIndex),
+                    "2"
+                );
+            } finally {
+                fail();
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "the room for an open error is gone on the next page",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, banner } = await openWithFailingRead("/", {
+            width: 1280,
+            height: 800,
+        });
+        try {
+            fail();
+            await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+            assert.equal(await roomBelow(page), 800 * 0.35 + 24);
+            await banner.locator(".delete").click();
+            await banner.waitFor({ state: "detached" });
+            assert.equal(await roomBelow(page), 800 * 0.35 + 24);
+
+            await page.evaluate(() => (window.__sameDocument = true));
+            await page
+                .locator(".vinunft-header__nav a", { hasText: "Mint" })
+                .click();
+            await page.locator("h1", { hasText: "Mint your NFT" }).waitFor();
+            assert.ok(
+                await page.evaluate(() => window.__sameDocument),
+                "the link loaded a new document, which proves nothing"
+            );
+            assert.equal(await roomBelow(page), 0);
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "the room for an open error is gone on the next item",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, recover, banner } =
+            await openWithFailingRead("/nft/?type=text&id=1", PHONE);
+        try {
+            fail();
+            await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+            await banner.locator(".delete").click();
+            await banner.waitFor({ state: "detached" });
+            assert.notEqual(await roomBelow(page), 0);
+
+            recover();
+            // What a link to another item does. The address is the same page.
+            await page.evaluate(() => {
+                window.__sameDocument = true;
+                window.___navigate("/nft/?type=text&id=2");
+            });
+            await page
+                .locator(".nft-provenance dd", { hasText: /^2$/ })
+                .waitFor();
+            await page.locator("h1", { hasText: "A token" }).waitFor();
+            assert.ok(await page.evaluate(() => window.__sameDocument));
+            assert.equal(await roomBelow(page), 0);
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+test("an open error prints once, in full", { skip: !hasBuild }, async () => {
+    const { page, context, fail, banner } = await openWithFailingRead("/", {
+        width: 1280,
+        height: 400,
+    });
+    try {
+        fail();
+        await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+        for (const isOpen of [false, true]) {
+            if (isOpen) await banner.locator("[aria-expanded]").click();
+            await page.emulateMedia({ media: "print" });
+            assert.deepEqual(
+                await banner.evaluate((node) => {
+                    const body = node.querySelector(".message-body");
+                    const text = node.querySelector(".standard-error-body");
+                    return {
+                        buttons: getComputedStyle(
+                            node.querySelector(".page-error__buttons")
+                        ).display,
+                        position: getComputedStyle(node).position,
+                        cut: body.scrollHeight - body.clientHeight,
+                        // Browsers do not print the red under it.
+                        color: getComputedStyle(text).color,
+                    };
+                }),
+                {
+                    buttons: "none",
+                    position: "static",
+                    cut: 0,
+                    color: "rgb(0, 0, 0)",
+                },
+                isOpen ? "opened" : "closed"
+            );
+            assert.equal(await roomBelow(page), 0);
+            await page.emulateMedia({ media: null });
+        }
+    } finally {
+        fail();
+        await context.close();
+    }
+});
+
+test(
+    "an open error can be read to its end and closed by keyboard alone",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, banner } = await openWithFailingRead(
+            "/",
+            PHONE
+        );
+        const focused = (locator) =>
+            locator.evaluate((node) => node === document.activeElement);
+        const burger = page.locator(".vinunft-header__burger");
+        const toggle = banner.locator("[aria-expanded]");
+        const text = banner.locator(".message-body");
+        const close = banner.locator(".delete");
+        try {
+            fail();
+            await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+            await burger.focus();
+            await page.keyboard.press("Tab");
+            assert.ok(await focused(toggle));
+            await page.keyboard.press("Enter");
+            assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+
+            await page.keyboard.press("Shift+Tab");
+            assert.ok(await focused(text));
+            const left = () =>
+                text.evaluate(
+                    (n) => n.scrollHeight - n.clientHeight - n.scrollTop
+                );
+            assert.ok((await left()) > 20, "nothing to scroll");
+            await page.keyboard.press("End");
+            await waitUntil(async () => (await left()) < 1, {
+                timeout: 5000,
+                label: "the end of the message",
+            });
+
+            await page.keyboard.press("Tab");
+            await page.keyboard.press("Tab");
+            assert.ok(await focused(close));
+            await page.keyboard.press("Enter");
+            await banner.waitFor({ state: "detached" });
+            assert.ok(await focused(burger), "the focus did not go back");
+            assert.equal(await coveredBy(burger), null);
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "closing an open error by keyboard leaves the focus somewhere in view",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, banner } = await openWithFailingRead(
+            "/",
+            PHONE
+        );
+        try {
+            fail();
+            await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+            // From nowhere, as after a click on the page itself.
+            await page.evaluate(() => document.activeElement.blur());
+            await banner.locator(".delete").focus();
+            await page.keyboard.press("Space");
+            await banner.waitFor({ state: "detached" });
+            const home = page.locator(".vinunft-header__home");
+            assert.ok(
+                await home.evaluate((node) => node === document.activeElement)
+            );
+            assert.equal(await coveredBy(home), null);
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+/** /mint/ filled in, with a wallet that has just failed to mint if `fails`. */
+async function openMint({ network, reason, fails = true, ...viewport }) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await installMockWallet(page, {
+        chainId: network,
+        ...(reason
+            ? {
+                  chain: {
+                      estimateGasError: `execution reverted: ${reason}`,
+                  },
+              }
+            : { reject: ["eth_sendTransaction"] }),
+    });
+    await routeOffline(page, origin);
+    await page.goto(`${origin}/mint/`);
+    await connectWallet(page);
+    if (network) {
+        await page.locator(".vinunft-header__network-alert").waitFor();
+    }
+    await page.setViewportSize(viewport);
+    await page.locator("select#content").selectOption("text/plain");
+    await page.locator('input[name="title"]').fill("Declined");
+    await page.locator('input[name="description"]').fill("No dialog");
+    await page.locator("textarea.textarea").fill("Hello");
+    const mint = page.locator("button", { hasText: /^Mint$/ });
+    const error = page.locator(ERROR_BANNER);
+    if (fails) {
+        await mint.click();
+        await error.waitFor({ timeout: CONDITION_TIMEOUT });
+        await mint.waitFor();
+    }
+    await page.evaluate(() => scrollTo(0, 0));
+    return { page, context, mint, error };
+}
+
+/** Wait past keepInView's 200 ms and for WebKit's later scroll to settle.
+ * The timer also fires if the browser stops sending frames. */
+const scrolledTo = (page) =>
+    page.evaluate(
+        () =>
+            new Promise((resolve, reject) => {
+                const began = performance.now();
+                const places = [];
+                const timeout = setTimeout(() => {
+                    cancelAnimationFrame(frame);
+                    reject(
+                        new Error(`scroll did not settle: ${places.slice(-10)}`)
+                    );
+                }, 5000);
+                const sample = () => {
+                    places.push(scrollY);
+                    if (
+                        performance.now() - began >= 250 &&
+                        places.length >= 5 &&
+                        new Set(places.slice(-5)).size === 1
+                    ) {
+                        clearTimeout(timeout);
+                        resolve(scrollY);
+                    } else {
+                        frame = requestAnimationFrame(sample);
+                    }
+                };
+                let frame = requestAnimationFrame(sample);
+            })
+    );
+
+/**
+ * Press `key` until the last node for the selector `last` has the focus, and
+ * say where each control on the way was. In a frame, that is the link in it.
+ */
+async function walkTo(page, key, last) {
+    const stops = [];
+    do {
+        await page.keyboard.press(key);
+        await scrolledTo(page);
+        stops.push(
+            await page.evaluate((last) => {
+                const node = document.activeElement;
+                const frame = node.contentDocument;
+                const control = frame?.activeElement ?? node;
+                const box = (n) => n.getBoundingClientRect();
+                const start = frame ? box(node).top + node.clientTop : 0;
+                const inside = (s) => Boolean(node.closest(s));
+                return {
+                    what: control.name || control.id || control.textContent,
+                    isTextBox: control.matches("textarea.textarea"),
+                    top: start + box(control).top,
+                    bottom: start + box(control).bottom,
+                    inHeader: inside(".vinunft-header-shell"),
+                    inError: inside(".message.is-danger"),
+                    // Not when the frame itself has the focus.
+                    inFrame: Boolean(frame) && control !== frame.body,
+                    isFrame: Boolean(frame) && control === frame.body,
+                    isLast: node === [...document.querySelectorAll(last)].pop(),
+                    from: inside(".vinunft-header-shell")
+                        ? 0
+                        : Math.max(
+                              0,
+                              box(
+                                  document.querySelector(
+                                      ".vinunft-header-shell"
+                                  )
+                              ).bottom
+                          ),
+                    to:
+                        document
+                            .querySelector(".message.is-danger")
+                            ?.getBoundingClientRect().top ?? innerHeight,
+                    scrolled: scrollY,
+                    menu: Boolean(
+                        document.querySelector(
+                            ".vinunft-header__menu.is-active"
+                        )
+                    ),
+                };
+            }, last)
+        );
+    } while (!stops.at(-1).isLast && stops.length < 80);
+    assert.ok(stops.at(-1).isLast, JSON.stringify(stops));
+    return stops;
+}
+
+/** Whether a stop is under the header or the error, or out of the window. */
+const isUnder = ({ top, bottom, from, to }) =>
+    top < from ||
+    top >= to ||
+    // The top of a taller one is what counts.
+    (bottom > to && bottom - top + 16 < to - from);
+
+test("a tall control reached by keyboard must start in the visible area", () => {
+    const area = { from: 80, to: 200 };
+    assert.equal(isUnder({ ...area, top: 80, bottom: 300 }), false);
+    assert.equal(isUnder({ ...area, top: 200, bottom: 420 }), true);
+});
+
+// The header lies over the top of the window from 540px high. It is about
+// 80px high, or 181 to 182px with the network alert, and taller with the
+// menu open.
+for (const { how, menu, expand, ...options } of [
+    { how: "with no open error", width: 375, height: 540, fails: false },
+    { how: "in a short window", width: 568, height: 320 },
+    {
+        how: "at 400% zoom with the alert",
+        width: 320,
+        height: 256,
+        network: "0x1",
+        reason: LONG_REASON,
+    },
+    { how: "with the alert", width: 1280, height: 650, network: "0x1" },
+    { how: "under a sticky header", width: 375, height: 540 },
+    {
+        how: "with the alert and the whole message",
+        width: 375,
+        height: 540,
+        network: "0x1",
+        reason: LONG_REASON,
+        expand: true,
+    },
+    { how: "with the menu open", width: 414, height: 896, menu: true },
+]) {
+    test(
+        `a control reached by keyboard is clear of the header and an error ${how}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, error } = await openMint(options);
+            const toggle = error.locator("[aria-expanded]");
+            const burger = page.locator(".vinunft-header__burger");
+            try {
+                if (expand) {
+                    await toggle.click();
+                    // The toast has the same long message.
+                    const toasts = await page
+                        .locator(".Toastify__toast-container")
+                        .boundingBox();
+                    const { y } = await error.boundingBox();
+                    const { height } = await page
+                        .locator(".vinunft-header-shell")
+                        .boundingBox();
+                    assert.ok(
+                        toasts.y >= height && toasts.y + toasts.height <= y,
+                        JSON.stringify({ toasts, y, height })
+                    );
+                }
+                if (menu) await burger.click();
+                await page.locator(".vinunft-header__home").focus();
+
+                const walk = async (key, last) => {
+                    const stops = await walkTo(page, key, last);
+                    const inPage = stops.filter(
+                        (at) => !at.inHeader && !at.inError
+                    );
+                    assert.deepEqual(
+                        inPage.filter(isUnder),
+                        [],
+                        `${key}: under the header or the error`
+                    );
+                    if (options.reason) {
+                        // With a full strip, even the text box's focus outline
+                        // must fit between the two edges.
+                        const box = inPage.find((at) => at.isTextBox);
+                        assert.ok(
+                            box &&
+                                box.top >= box.from + 6 &&
+                                box.bottom <= box.to - 6,
+                            `${key}: text box outline ${JSON.stringify(box)}`
+                        );
+                    }
+                    const sticky = options.height >= 540;
+                    // A header that scrolls can end up under the error too.
+                    assert.deepEqual(
+                        stops.filter(
+                            (at) => at.inHeader && !sticky && isUnder(at)
+                        ),
+                        []
+                    );
+                    // The header and the error lie still over the page.
+                    assert.deepEqual(
+                        stops.filter(
+                            (at, i) =>
+                                (at.inError || (at.inHeader && sticky)) &&
+                                i > 0 &&
+                                at.scrolled !== stops[i - 1].scrolled
+                        ),
+                        [],
+                        `${key}: the page moved`
+                    );
+                    // The menu closes as the focus leaves the header.
+                    assert.deepEqual(
+                        stops.filter((at) => at.menu && !at.inHeader),
+                        []
+                    );
+                    return { stops, inPage: inPage.map((at) => at.what) };
+                };
+                const down = await walk("Tab", ".vinunft-footer a");
+                assert.ok(down.inPage.length > 12, down.inPage.join());
+                assert.equal(
+                    down.stops.some((at) => at.menu),
+                    Boolean(menu)
+                );
+                const up = await walk("Shift+Tab", ".vinunft-header__home");
+                // It starts at the last link, so it does not reach that again.
+                assert.deepEqual(up.inPage.reverse(), down.inPage.slice(0, -1));
+
+                if (options.network && options.height >= 540) {
+                    // From far down the page, the alert's button does not
+                    // move it.
+                    const button = page.locator(
+                        ".vinunft-header__network-alert button"
+                    );
+                    const far = await page.evaluate(() => {
+                        scrollTo(0, 400);
+                        return scrollY;
+                    });
+                    assert.ok(far > 200, `only ${far}px down`);
+                    await button.focus();
+                    assert.equal(await coveredBy(button), null);
+                    await button.click({ trial: true });
+                    assert.equal(await page.evaluate(() => scrollY), far);
+                }
+                if (expand) {
+                    // Another error takes the place of this one, closed.
+                    await page.locator("select#content").selectOption("image");
+                    await page.locator(".file-input").setInputFiles({
+                        name: "large.png",
+                        mimeType: "image/png",
+                        buffer: Buffer.alloc(3 * 1024 * 1024 + 1),
+                    });
+                    await waitForTextMatch(
+                        error.locator(".standard-error-body"),
+                        /^That image is larger/
+                    );
+                    assert.equal(
+                        await page.locator(`${ERROR_BANNER}.is-open`).count(),
+                        0
+                    );
+                }
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+const TEXT_NFT_LINKS = Array.from({ length: 20 }, (_, i) => `link ${i + 1}`);
+
+/**
+ * Open a text NFT with links all the way down. Its frame is as tall as its
+ * text, and the page sees only the frame as focused. The links are closer
+ * together than the header or an error is tall, so some land under each.
+ */
+async function openTextNft(viewport) {
+    const words = "\n\nSome words.";
+    const markdown = TEXT_NFT_LINKS.map(
+        (name) => `[${name}](https://example.org/)`
+    ).join(`${words}\n\n`);
+    const opened = await openWithFailingRead("/nft/?type=text&id=1", viewport, {
+        text: `data:text/markdown;base64,${Buffer.from(markdown).toString(
+            "base64"
+        )}`,
+    });
+    const { height } = await opened.page.locator("iframe").boundingBox();
+    assert.ok(height > 1.5 * viewport.height, `only ${height}px`);
+    const links = opened.page.frameLocator("iframe").locator("a");
+    return { ...opened, links };
+}
+
+/**
+ * Press Tab on the control before the frame, the last in the header. The first
+ * link is in the window then, but under the header or its open menu.
+ */
+async function tabIntoFrame(page, first) {
+    const burger = page.locator(".vinunft-header__burger");
+    if (await burger.isVisible()) await burger.click();
+    await page
+        .locator(".vinunft-header__menu button")
+        .evaluate((node) => node.focus({ preventScroll: true }));
+    const top = async () => (await first.boundingBox()).y;
+    await page.evaluate((y) => scrollBy(0, y), (await top()) - 40);
+    await scrolledTo(page);
+    const hidden = await top();
+    assert.ok(hidden > 0 && hidden < 80, `it is at ${hidden}`);
+    const isFocused = () =>
+        first.evaluate((node) => node === node.ownerDocument.activeElement);
+    await page.keyboard.press("Tab");
+    // Firefox stops at the frame itself first.
+    if (!(await isFocused())) await page.keyboard.press("Tab");
+    await scrolledTo(page);
+    assert.ok(await isFocused(), "the link has no focus");
+    return top();
+}
+
+// Each on a page of its own: Firefox starts the next Tab into a frame from
+// where the last focus or press in it was.
+for (const [key, start, last, names] of [
+    ["Tab", ".vinunft-header__home", ".vinunft-footer a", TEXT_NFT_LINKS],
+    [
+        "Shift+Tab",
+        ".vinunft-footer a",
+        ".vinunft-header__home",
+        [...TEXT_NFT_LINKS].reverse(),
+    ],
+]) {
+    test(
+        `a link in a text NFT reached by keyboard is clear of the header and an error on a phone, ${key}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, fail, banner, links } = await openTextNft(
+                PHONE
+            );
+            try {
+                const [one, two] = await Promise.all(
+                    [0, 1].map((i) => links.nth(i).boundingBox())
+                );
+                assert.ok(two.y - one.y < 80, "too far apart");
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                const said = [];
+                page.on("console", (message) => said.push(message.text()));
+                await page.locator(start).last().focus();
+                const stops = (await walkTo(page, key, last)).filter(
+                    (at) => !at.inHeader && !at.inError && !at.isFrame
+                );
+                assert.deepEqual(
+                    stops.filter((at) => at.inFrame).map((at) => at.what),
+                    names
+                );
+                assert.deepEqual(stops.filter(isUnder), []);
+                // Safari reports each event a page tries to hear in the
+                // frame, which allows no scripts.
+                assert.deepEqual(said, []);
+            } finally {
+                fail();
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "Tab into a text NFT shows its links, and a mouse press on one moves nothing, on a phone",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, fail, links } = await openTextNft(PHONE);
+        /** Put half of a link under the header, 80px high, and wait. */
+        const hide = async (link) => {
+            const { y } = await link.boundingBox();
+            await page.evaluate((by) => scrollBy(0, by), y - 72);
+            return scrolledTo(page);
+        };
+        try {
+            const top = await tabIntoFrame(page, links.first());
+            assert.ok(top >= 80, `it is at ${top}`);
+            assert.equal(
+                await page.locator(".vinunft-header__menu.is-active").count(),
+                0
+            );
+
+            // The next one, after a pause.
+            await hide(links.nth(1));
+            await page.keyboard.press("Tab");
+            await scrolledTo(page);
+            const { y } = await links.nth(1).boundingBox();
+            assert.ok(y >= 80, `the next is at ${y}`);
+
+            const before = await hide(links.nth(2));
+            const link = await links.nth(2).boundingBox();
+            await page.mouse.move(link.x + 5, link.y + 13);
+            // Not released: that would open the link.
+            await page.mouse.down();
+            assert.equal(await scrolledTo(page), before);
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+/**
+ * Where something in the frame is, as the page sees it. Playwright's own look
+ * into a frame leaves mouse listeners there. This frame allows no scripts, so
+ * the browser reports each press they hear as an error.
+ */
+const lookIntoFrame = (page, selector, index) =>
+    page.evaluate(
+        ([selector, index]) => {
+            const frame = document.querySelector("iframe");
+            const { left, top } = frame.getBoundingClientRect();
+            const inside = frame.contentDocument;
+            const node = inside.querySelectorAll(selector)[index];
+            const { x, y, height } = node.getBoundingClientRect();
+            return {
+                x: left + frame.clientLeft + x,
+                y: top + frame.clientTop + y,
+                height,
+                hasFocus: node === inside.activeElement,
+            };
+        },
+        [selector, index]
+    );
+
+for (const [what, selector, index, again] of [
+    ["a link", "a", 8],
+    ["plain text", "p", 17],
+    ["plain text again", "p", 17, "click"],
+    ["plain text again after a focus change", "p", 17, "focus"],
+]) {
+    const pressed = [selector, index];
+    test(
+        `Tab after a mouse press on ${what} in a text NFT shows the next link, and the press moves nothing`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, fail, banner } = await openTextNft({
+                width: 1280,
+                height: 650,
+            });
+            try {
+                fail();
+                await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+                const said = [];
+                page.on("console", (message) => said.push(message.text()));
+                const { y: strip } = await banner.boundingBox();
+                // Just above the error, so that the next link is under it.
+                const { y } = await lookIntoFrame(page, ...pressed);
+                await page.evaluate((by) => scrollBy(0, by), y - strip + 25);
+                const inFrame = () =>
+                    page.evaluate(
+                        () =>
+                            document.activeElement ===
+                            document.querySelector("iframe")
+                    );
+                if (again) {
+                    // Leave the frame long enough for the page to stop
+                    // following its links. Focus can also move without a
+                    // pointer release or Tab on the page.
+                    const { x, y } = await lookIntoFrame(page, ...pressed);
+                    await page.mouse.click(x + 5, y + 8);
+                    await scrolledTo(page);
+                    assert.ok(await inFrame(), "the frame never got the focus");
+                    if (again === "click") {
+                        await page.mouse.click(5, y);
+                    } else {
+                        await banner.locator(".delete").focus();
+                    }
+                    await scrolledTo(page);
+                    assert.equal(
+                        await inFrame(),
+                        false,
+                        "the frame kept the focus"
+                    );
+                }
+                const hidden = await lookIntoFrame(page, "a", 9);
+                assert.ok(hidden.y + hidden.height > strip, "it is in view");
+                const at = await lookIntoFrame(page, ...pressed);
+                const before = await scrolledTo(page);
+                await page.mouse.move(at.x + 5, at.y + 8);
+                await page.mouse.down();
+                const held = what === "a link";
+                if (!held) await page.mouse.up();
+                assert.equal(await scrolledTo(page), before, "the press");
+                if (again) {
+                    assert.ok(
+                        await inFrame(),
+                        "the second press missed the frame"
+                    );
+                }
+
+                await page.keyboard.press("Tab");
+                if (held) {
+                    assert.equal(
+                        await scrolledTo(page),
+                        before,
+                        "held link moved"
+                    );
+                    assert.ok((await lookIntoFrame(page, "a", 9)).hasFocus);
+                    // Release in place without following the original link.
+                    await page.evaluate(() =>
+                        document
+                            .querySelector("iframe")
+                            .contentDocument.querySelectorAll("a")[8]
+                            .removeAttribute("href")
+                    );
+                    await page.mouse.up();
+                }
+                await scrolledTo(page);
+                assert.deepEqual(said, []);
+                // Firefox tells the page nothing of the press, so it places the
+                // next link by itself.
+                if (browser.browserType().name() !== "firefox") {
+                    const shown = await lookIntoFrame(page, "a", 9);
+                    assert.ok(shown.hasFocus, "the next link has no focus");
+                    assert.ok(
+                        shown.y >= 80 && shown.y + shown.height <= strip,
+                        JSON.stringify({ shown, strip })
+                    );
+                }
+                if (again) {
+                    const rest = await walkTo(page, "Tab", ".vinunft-footer a");
+                    const after = rest.find((at) => !at.inFrame && !at.isFrame);
+                    assert.equal(isUnder(after), false, JSON.stringify(after));
+                }
+            } finally {
+                fail();
+                await context.close();
+            }
+        }
+    );
+}
+
+/** A simulated pen can stay down while the keyboard moves into a frame. */
+const pen = (page, type, buttons) =>
+    page.evaluate(
+        ([type, buttons]) => {
+            document.body.dispatchEvent(
+                new PointerEvent(type, {
+                    pointerId: 17,
+                    pointerType: "pen",
+                    buttons,
+                    bubbles: true,
+                })
+            );
+        },
+        [type, buttons]
+    );
+
+test(
+    "Tab into a text NFT during a pen press waits for release",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, links, fail } = await openTextNft({
+            width: 1280,
+            height: 650,
+        });
+        try {
+            await pen(page, "pointerdown", 1);
+            const top = await tabIntoFrame(page, links.first());
+            assert.ok(top < 80, `pen moved link to ${top}`);
+            await pen(page, "pointerup", 0);
+            await scrolledTo(page);
+            const link = await lookIntoFrame(page, "a", 0);
+            assert.ok(link.hasFocus && link.y >= 80, JSON.stringify(link));
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+for (const order of [
+    "press first",
+    "Tab repeats",
+    "mouse up before Tab up",
+    "two pointers",
+]) {
+    test(
+        `a mouse press with Tab under an open error: ${order}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openMint({
+                width: 414,
+                height: 896,
+            });
+            const menu = page.locator(".vinunft-header__menu.is-active");
+            const field = page.locator('input[name="title"]');
+            try {
+                const burger = page.locator(".vinunft-header__burger");
+                await burger.click();
+                await burger.focus();
+                if (
+                    order === "Tab repeats" ||
+                    order === "mouse up before Tab up"
+                ) {
+                    await page.keyboard.down("Tab");
+                    await scrolledTo(page);
+                }
+                // Under the open menu, and above the error.
+                await field.evaluate((node) =>
+                    scrollBy(0, node.getBoundingClientRect().top - 680)
+                );
+                const before = await scrolledTo(page);
+                assert.equal(await coveredBy(field), null);
+                const { x, y } = await field.boundingBox();
+                await page.mouse.move(x + 20, y + 10);
+                await page.mouse.down();
+                // A touch remains down while the mouse button comes up.
+                const touch = (type) =>
+                    field.evaluate((node, type) => {
+                        node.dispatchEvent(
+                            new PointerEvent(type, {
+                                pointerType: "touch",
+                                pointerId: 42,
+                                bubbles: true,
+                                buttons: type === "pointerdown" ? 1 : 0,
+                            })
+                        );
+                    }, type);
+                if (order === "two pointers") await touch("pointerdown");
+                assert.ok(
+                    await field.evaluate(
+                        (node) => node === document.activeElement
+                    )
+                );
+                // Only a keydown during the press moves focus past the title.
+                const tabbed = order !== "mouse up before Tab up";
+                if (tabbed) {
+                    await page.keyboard.press("Tab");
+                    assert.equal(
+                        await page.evaluate(() => document.activeElement.name),
+                        "description"
+                    );
+                }
+                const held = await scrolledTo(page);
+                assert.equal(await menu.count(), 1, "menu closed during press");
+                assert.equal(held, before, "page moved during press");
+                await page.mouse.up();
+                if (order === "two pointers") {
+                    await page.mouse.move(x + 21, y + 10);
+                    const touched = await scrolledTo(page);
+                    assert.equal(
+                        await menu.count(),
+                        1,
+                        "menu closed during touch"
+                    );
+                    assert.equal(touched, before, "page moved during touch");
+                    await touch("pointercancel");
+                }
+                if (!tabbed) await page.keyboard.up("Tab");
+                const released = await scrolledTo(page);
+                assert.equal(
+                    await menu.count(),
+                    tabbed ? 0 : 1,
+                    "menu after release"
+                );
+                if (!tabbed) assert.equal(released, before);
+                else {
+                    const focused = page.locator(
+                        'input[name="description"]:focus'
+                    );
+                    assert.equal(await focused.count(), 1);
+                    assert.equal(await coveredBy(focused), null);
+                }
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+for (const end of ["pointerup", "lostpointercapture", "pointerout"]) {
+    test(
+        `Tab during a pen press under an open error reveals the field after ${end}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openMint({
+                width: 1280,
+                height: 650,
+            });
+            try {
+                await pen(page, "pointerdown", 1);
+                if (end !== "pointerup") await pen(page, end, 1);
+                const field = page.locator('input[name="title"]');
+                await field.evaluate((node) => {
+                    document.activeElement.dispatchEvent(
+                        new KeyboardEvent("keydown", {
+                            key: "Tab",
+                            bubbles: true,
+                        })
+                    );
+                    node.focus({ preventScroll: true });
+                    scrollBy(0, node.getBoundingClientRect().top - 40);
+                });
+                await scrolledTo(page);
+                const top = async () => (await field.boundingBox()).y;
+                assert.ok((await top()) < 80, "field moved while pen held");
+                await pen(page, end, 0);
+                await scrolledTo(page);
+                assert.ok(
+                    await field.evaluate(
+                        (node) => node === document.activeElement
+                    )
+                );
+                assert.ok(
+                    (await top()) >= 80,
+                    "field still under header after release"
+                );
+                assert.equal(await coveredBy(field), null);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+// Run the input and the wait in the same browser turn to catch even the
+// first frame. A separate timer still fires if rendering stops.
+const installFrameWait = (page) =>
+    page.evaluate(() => {
+        window.waitForFrames = (count) =>
+            new Promise((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    cancelAnimationFrame(frame);
+                    reject(new Error("animation frames timed out"));
+                }, 5000);
+                const tick = () => {
+                    if (--count) frame = requestAnimationFrame(tick);
+                    else {
+                        clearTimeout(timer);
+                        resolve();
+                    }
+                };
+                let frame = requestAnimationFrame(tick);
+            });
+    });
+
+for (const action of ["a mouse press", "a wheel scroll", "Page Down"])
+    test(
+        `${action} right after Tab moves nothing under an open error`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openMint({
+                width: 1280,
+                height: 650,
+            });
+            try {
+                await installFrameWait(page);
+                // In the page: only there is it sure to be quick enough. In the
+                // first frame the focus has moved and nothing else has. In the
+                // third the page has scrolled, and is still looking.
+                for (const frames of [1, 3]) {
+                    const moved = await page.evaluate(
+                        async ([frames, action]) => {
+                            const send = (Type, type, init) =>
+                                document.activeElement.dispatchEvent(
+                                    new Type(type, { bubbles: true, ...init })
+                                );
+                            const field = document.querySelector(
+                                'input[name="title"]'
+                            );
+                            // Its top is under the header, 80px high.
+                            const hide = () =>
+                                scrollBy(
+                                    0,
+                                    field.getBoundingClientRect().top - 40
+                                );
+                            document.activeElement.blur();
+                            hide();
+                            send(KeyboardEvent, "keydown", { key: "Tab" });
+                            field.focus({ preventScroll: true });
+                            await window.waitForFrames(frames);
+                            if (action === "a mouse press")
+                                send(PointerEvent, "pointerdown", {
+                                    buttons: 1,
+                                });
+                            else if (action === "Page Down")
+                                send(KeyboardEvent, "keydown", {
+                                    key: "PageDown",
+                                });
+                            else send(WheelEvent, "wheel", { deltaY: 48 });
+                            hide();
+                            const before = scrollY;
+                            await new Promise((done) => setTimeout(done, 300));
+                            if (action === "a mouse press")
+                                send(PointerEvent, "pointerup");
+                            return scrollY - before;
+                        },
+                        [frames, action]
+                    );
+                    assert.equal(moved, 0, `after ${frames} frames`);
+                }
+            } finally {
+                await context.close();
+            }
+        }
+    );
+
+test(
+    "Tab in a text NFT respects a wheel scroll over the focused frame",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, links, fail } = await openTextNft({
+            width: 1280,
+            height: 650,
+        });
+        try {
+            await tabIntoFrame(page, links.first());
+            await page.mouse.move(400, 350);
+            const link = await lookIntoFrame(page, "a", 1);
+            await page.evaluate((y) => scrollBy(0, y - 40), link.y);
+            await page.keyboard.press("Tab");
+            // Scroll as soon as the second link clears the sticky header.
+            await page.waitForFunction(
+                () => {
+                    const frame = document.activeElement;
+                    const doc = frame.contentDocument;
+                    const second = doc.querySelectorAll("a")[1];
+                    return (
+                        doc.activeElement === second &&
+                        frame.getBoundingClientRect().top +
+                            frame.clientTop +
+                            second.getBoundingClientRect().top >=
+                            80
+                    );
+                },
+                null,
+                { timeout: CONDITION_TIMEOUT }
+            );
+            const before = await page.evaluate(() => scrollY);
+            await page.mouse.wheel(0, 60);
+            const after = await scrolledTo(page);
+            assert.ok(
+                after > before + 15,
+                `wheel reversed: ${before} to ${after}`
+            );
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a wheel scroll on the page under an open error keeps the next Tab in a text NFT working",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, links, fail } = await openTextNft({
+            width: 1280,
+            height: 650,
+        });
+        try {
+            await tabIntoFrame(page, links.first());
+            const before = await page.evaluate(() => {
+                const frame = document.activeElement;
+                frame.dispatchEvent(
+                    new WheelEvent("wheel", { bubbles: true, deltaY: 80 })
+                );
+                const link = frame.contentDocument.querySelectorAll("a")[1];
+                scrollBy(
+                    0,
+                    frame.getBoundingClientRect().top +
+                        frame.clientTop +
+                        link.getBoundingClientRect().top -
+                        40
+                );
+                return scrollY;
+            });
+            assert.equal(await scrolledTo(page), before, "wheel scroll undone");
+            assert.ok((await lookIntoFrame(page, "a", 1)).y < 80);
+            await page.keyboard.press("Tab");
+            await scrolledTo(page);
+            const next = await lookIntoFrame(page, "a", 1);
+            assert.ok(next.hasFocus && next.y >= 80, JSON.stringify(next));
+        } finally {
+            fail();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "Tab and blur on the old page leave no work after navigation",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint({
+            width: 1280,
+            height: 650,
+            fails: false,
+        });
+        try {
+            // Hold only the frames queued by these events until Gatsby
+            // replaces the header, leaving navigation itself free to render.
+            await page.evaluate(() => {
+                const request = window.requestAnimationFrame;
+                const cancel = window.cancelAnimationFrame;
+                const pending = new Map();
+                window.requestAnimationFrame = (callback) => {
+                    const id = request(() => {});
+                    pending.set(id, callback);
+                    return id;
+                };
+                window.cancelAnimationFrame = (id) => {
+                    pending.delete(id);
+                    cancel(id);
+                };
+                document.body.dispatchEvent(
+                    new KeyboardEvent("keydown", { key: "Tab", bubbles: true })
+                );
+                window.dispatchEvent(new Event("blur"));
+                window.requestAnimationFrame = request;
+                window.oldFrames = pending;
+                window.oldHeader = document.querySelector(
+                    ".vinunft-header-shell"
+                );
+                window.___navigate("/");
+            });
+            await page.waitForFunction(
+                () => window.oldHeader && !window.oldHeader.isConnected
+            );
+            await scrolledTo(page);
+            assert.equal(
+                await page.evaluate(() => window.oldFrames.size),
+                0,
+                "frames survived navigation"
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error keeps the toast reachable at 375 by 60",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            width: 375,
+            height: 60,
+        });
+        try {
+            const box = page.locator(".Toastify__toast-container");
+            const dismiss = box
+                .getByRole("button", { name: "Dismiss notification" })
+                .first();
+            await dismiss.waitFor({ state: "attached" });
+            const strip = await error.boundingBox();
+            const toast = await box.boundingBox();
+            assert.ok(toast && toast.height >= 24, "toast clipped away");
+            assert.ok(toast.y >= 0 && toast.y + toast.height <= strip.y);
+            await dismiss.click({ timeout: CONDITION_TIMEOUT });
+            await box.waitFor({ state: "hidden", timeout: CONDITION_TIMEOUT });
+            assert.ok(await error.isVisible());
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error keeps its buttons in reach in a very short window",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            width: 375,
+            height: 180,
+            network: "0x1",
+            reason: LONG_REASON,
+        });
+        const toggle = error.locator("[aria-expanded]");
+        try {
+            // The header with the alert reaches behind the error.
+            const header = page.locator(".vinunft-header-shell");
+            assert.ok((await header.boundingBox()).height > 180);
+            for (const [height, isOpen] of [
+                [180, false],
+                [180, true],
+                [100, true],
+                [100, false],
+                [120, true],
+                [60, false],
+                [60, true],
+            ]) {
+                await page.setViewportSize({ width: 375, height });
+                if (
+                    (await toggle.getAttribute("aria-expanded")) !== `${isOpen}`
+                )
+                    await toggle.click();
+                const strip = await error.boundingBox();
+                assert.ok(strip.height <= height * 0.4, `${strip.height}px`);
+                assert.ok(
+                    (await error.locator(".message-body").boundingBox())
+                        .height >= 20,
+                    "one line of text"
+                );
+                for (const button of [toggle, error.locator(".delete")]) {
+                    assert.equal(await coveredBy(button), null);
+                    const { width, height } = await button.boundingBox();
+                    assert.deepEqual([width, height], [24, 24]);
+                }
+            }
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "Tab from the browser's own bar brings a control into view, and switching browser tabs moves nothing",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint({
+            width: 1280,
+            height: 650,
+            fails: false,
+        });
+        /** Focus a field and put its top under the header, 80px high. */
+        const hide = async (name) => {
+            await page.locator(`input[name="${name}"]`).evaluate((node) => {
+                node.focus({ preventScroll: true });
+                scrollBy(0, node.getBoundingClientRect().top - 40);
+            });
+            return scrolledTo(page);
+        };
+        try {
+            // The page gets only the end of the key. A context menu can keep
+            // the end of a press from it, before the focus goes to the bar.
+            await page.evaluate(() => {
+                document.body.dispatchEvent(
+                    new PointerEvent("pointerdown", { bubbles: true })
+                );
+                window.dispatchEvent(new Event("blur"));
+            });
+            await scrolledTo(page);
+            const before = await hide("title");
+            await page.keyboard.up("Tab");
+            assert.notEqual(await scrolledTo(page), before);
+            const { y } = await page
+                .locator('input[name="title"]')
+                .boundingBox();
+            assert.ok(y >= 80, `the field is at ${y}`);
+
+            // Ctrl+Tab away and back: the window loses the focus in between.
+            const away = await hide("description");
+            await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+            await page.keyboard.up("Tab");
+            assert.equal(await scrolledTo(page), away);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "closing an open error by keyboard brings the control it came from into view",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            width: 375,
+            height: 540,
+        });
+        const field = page.locator('input[name="title"]');
+        try {
+            await field.evaluate((node) => {
+                node.focus({ preventScroll: true });
+                scrollBy(0, node.getBoundingClientRect().top - 40);
+            });
+            await error
+                .locator(".delete")
+                .evaluate((node) => node.focus({ preventScroll: true }));
+            const { y: hidden } = await field.boundingBox();
+            assert.ok(hidden < 80, `the field is at ${hidden}`);
+            await page.keyboard.press("Enter");
+            await error.waitFor({ state: "detached" });
+            await scrolledTo(page);
+            assert.ok(
+                await field.evaluate((node) => node === document.activeElement)
+            );
+            const { y } = await field.boundingBox();
+            assert.ok(y >= 80, `the field is at ${y}`);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a mouse press as an open error closes by keyboard keeps the page still",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            width: 375,
+            height: 540,
+        });
+        try {
+            await page.locator('input[name="title"]').focus();
+            await error.locator(".delete").focus();
+            // In the same event turn as Enter's click, before the next frame.
+            // Press the restored control itself so a focus check alone won't do.
+            await page.evaluate(() => {
+                document.addEventListener(
+                    "click",
+                    () => {
+                        const field = document.activeElement;
+                        scrollBy(0, field.getBoundingClientRect().top - 70);
+                        field.dispatchEvent(
+                            new PointerEvent("pointerdown", {
+                                bubbles: true,
+                                buttons: 1,
+                            })
+                        );
+                        field.dataset.pressedAt = scrollY;
+                    },
+                    { once: true }
+                );
+            });
+            await page.keyboard.press("Enter");
+            await error.waitFor({ state: "detached" });
+            const before = await page
+                .locator('input[name="title"]')
+                .evaluate((field) => Number(field.dataset.pressedAt));
+            assert.ok(before > 0, "press missed the restored field");
+            assert.equal(
+                await scrolledTo(page),
+                before,
+                "scroll after dismissal during press"
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error in a window that grows needs no button to open it, and the focus stays in it",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            ...PHONE,
+            reason: "the contract refused this ".repeat(10),
+        });
+        const toggle = error.locator("[aria-expanded]");
+        try {
+            await toggle.focus();
+            await page.setViewportSize({ width: 1280, height: 800 });
+            await toggle.waitFor({ state: "detached" });
+            assert.ok(
+                await error
+                    .locator(".delete")
+                    .evaluate((node) => node === document.activeElement)
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+for (const [what, type, selector] of [
+    ["the Markdown editor", "text/markdown", ".w-md-editor-text-input"],
+    ["any text box", "text/plain", "textarea.textarea"],
+]) {
+    test(
+        `Tab that stays in ${what} does not move the page`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openMint({
+                width: 1280,
+                height: 650,
+                fails: false,
+            });
+            try {
+                await page.locator("select#content").selectOption(type);
+                const box = page.locator(selector);
+                await box.fill("One\nTwo\nThree");
+                if (type === "text/plain") {
+                    // The editor also hides the key from the page. This does
+                    // not, and keeps the focus in the same way.
+                    await box.evaluate((node) =>
+                        node.addEventListener("keydown", (event) =>
+                            event.preventDefault()
+                        )
+                    );
+                }
+                // Its top goes under the header, 80px high.
+                await box.evaluate((node) => {
+                    node.focus({ preventScroll: true });
+                    scrollBy(0, node.getBoundingClientRect().top - 40);
+                });
+                const before = await scrolledTo(page);
+                assert.ok(before > 0);
+                assert.ok(
+                    (await box.boundingBox()).y < 80,
+                    "it is not under the header"
+                );
+                await page.keyboard.press("Tab");
+                assert.equal(await scrolledTo(page), before);
+                assert.ok(
+                    await box.evaluate(
+                        (node) => node === document.activeElement
+                    )
+                );
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "Tab in an open dialog does not move the page behind it",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, mint, error } = await openMint({
+            width: 568,
+            height: 320,
+            reason: LONG_REASON,
+        });
+        try {
+            await error.locator("[aria-expanded]").click();
+            // With no description, minting asks first.
+            await page.locator('input[name="description"]').fill("");
+            await mint.evaluate((node) => node.click());
+            await page.locator(".modal button", { hasText: "Yes" }).waitFor();
+            await page.evaluate(() => scrollTo(0, 200));
+            const before = await scrolledTo(page);
+            assert.equal(before, 200);
+            const { y } = await error.boundingBox();
+            const bottoms = [];
+            for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab"]) {
+                await page.keyboard.press(key);
+                assert.equal(await scrolledTo(page), before, key);
+                bottoms.push(
+                    await page.evaluate(() => {
+                        const node = document.activeElement;
+                        return node.closest(".modal")
+                            ? node.getBoundingClientRect().bottom
+                            : null;
+                    })
+                );
+            }
+            assert.ok(!bottoms.includes(null), "the focus left the dialog");
+            // In the page, a control this low would have to scroll.
+            assert.ok(
+                Math.max(...bottoms) > y,
+                `nothing in the dialog reaches the error: ${bottoms}, ${y}`
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "Tab out of the page's last link does not move the page",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openMint({
+            width: 1280,
+            height: 650,
+            fails: false,
+        });
+        try {
+            const last = page.locator(".vinunft-footer a").last();
+            // A browser can remember the active link while its own bar
+            // has focus. Check that the page has focus as well.
+            const onLastLink = () =>
+                last.evaluate(
+                    (node) =>
+                        document.hasFocus() && node === document.activeElement
+                );
+            await last.focus();
+            const before = await scrolledTo(page);
+            assert.ok(await onLastLink(), "the last link never got focus");
+            await page.keyboard.press("Tab");
+            const after = await scrolledTo(page);
+            // Headless Firefox keeps focus on the last link when Tab is pressed.
+            if (browser.browserType().name() !== "firefox") {
+                assert.ok(
+                    !(await onLastLink()),
+                    "focus stayed on the last link"
+                );
+            }
+            assert.equal(after, before, "scroll after leaving the last link");
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+for (const { how, menu, ...options } of [
+    { how: "with the alert", width: 1280, height: 650, network: "0x1" },
+    { how: "in a short window", width: 568, height: 320 },
+    { how: "with the menu open", width: 414, height: 896, menu: true },
+]) {
+    test(
+        `a mouse press moves nothing under an open error ${how}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, mint } = await openMint(options);
+            try {
+                if (menu) await page.locator(".vinunft-header__burger").click();
+                await installFrameWait(page);
+                const frames = () =>
+                    page.evaluate(() => window.waitForFrames(5));
+                const places = async () =>
+                    steady([
+                        await mint.boundingBox(),
+                        await page
+                            .locator(".vinunft-header-shell")
+                            .boundingBox(),
+                    ]);
+                let sent = 1;
+                for (const y of [40, 100, 140, 200, 240, 600]) {
+                    // A visitor typed in a field, then scrolled to the button.
+                    await page
+                        .locator('input[name="title"]')
+                        .evaluate((node) =>
+                            node.focus({ preventScroll: true })
+                        );
+                    await mint.evaluate((node, y) => {
+                        const { top, height } = node.getBoundingClientRect();
+                        scrollBy(0, top + height / 2 - y);
+                    }, y);
+                    await frames();
+                    if ((await coveredBy(mint)) !== null) continue;
+
+                    const before = await places();
+                    const [{ x, y: top, width, height }] = before;
+                    await page.mouse.move(x + width / 2, top + height / 2);
+                    await page.mouse.down();
+                    await frames();
+                    assert.deepEqual(await places(), before, `at ${y}`);
+                    assert.equal(await coveredBy(mint), null, `at ${y}`);
+                    await page.mouse.up();
+                    await waitForWalletCalls(
+                        page,
+                        "eth_sendTransaction",
+                        ++sent,
+                        { timeout: 10000 }
+                    );
+                    await waitUntil(() => mint.isEnabled(), {
+                        label: "the button to be ready again",
+                    });
+                }
+                assert.ok(sent > 1, "the button was never in view");
+                assert.equal(
+                    await page
+                        .locator(".vinunft-header__menu.is-active")
+                        .count(),
+                    menu ? 1 : 0
+                );
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "the header stays at the top of the window only from 540px high",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        try {
+            await routeOffline(page, origin);
+            await page.goto(`${origin}/mint/`);
+            await waitForHydration(page);
+            const tops = [];
+            for (const height of [539, 540]) {
+                await page.setViewportSize({ width: 1280, height });
+                tops.push(
+                    await page.evaluate(() => {
+                        scrollTo(0, 100);
+                        return document
+                            .querySelector(".vinunft-header-shell")
+                            .getBoundingClientRect().top;
+                    })
+                );
+            }
+            assert.deepEqual(tops, [-100, 0]);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error on a phone keeps a long toast off the header, and stays under the menu",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            ...PHONE,
+            // In words: a toast does not wrap a long one, so stays low.
+            reason: "the contract refused this ".repeat(40),
+        });
+        const toasts = page.locator(".Toastify__toast-container");
+        try {
+            // It slides in from the side.
+            await waitUntil(
+                async () => (await toasts.boundingBox())?.height > 200,
+                { label: "the long toast" }
+            );
+            const { y, height } = await toasts.boundingBox();
+            const header = await page
+                .locator(".vinunft-header-shell")
+                .boundingBox();
+            const strip = await error.boundingBox();
+            assert.ok(
+                y >= header.height && y + height <= strip.y,
+                JSON.stringify({ y, height, header, strip })
+            );
+
+            await page
+                .getByRole("button", { name: "Dismiss notification" })
+                .click();
+            await page.locator(".Toastify__toast").waitFor({ state: "hidden" });
+            await error.locator("[aria-expanded]").click();
+            await page.locator(".vinunft-header__burger").click();
+            await menuLinksInReach(page);
+            // The last in the menu, and low enough to meet the error.
+            const wallet = page.locator(".vinunft-header__menu button");
+            const box = await wallet.boundingBox();
+            const opened = await error.boundingBox();
+            assert.ok(box.y + box.height / 2 > opened.y, "they are apart");
+            assert.equal(await coveredBy(wallet), null);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "an open error does not push a toast onto the menu of a phone",
+    { skip: !hasBuild },
+    async () => {
+        // Four lines of a toast, as an ordinary error has.
+        const { page, context } = await openMint({
+            ...PHONE,
+            reason: "a contract can give a reason that takes a few lines of a toast on the screen of a phone, like this one does",
+        });
+        try {
+            const toast = page.locator(".Toastify__toast");
+            await waitForTextMatch(toast, /like this one does/);
+            await page.locator(".vinunft-header__burger").click();
+            await waitUntil(async () => (await coveredBy(toast)) === null, {
+                label: "the toast to slide in",
+            });
+            await menuLinksInReach(page);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+// On a phone toasts are as wide as the window, and three do not fit above the
+// error. From 560px, such as a phone on its side, they fit beside it. A wallet
+// on another network adds an alert to the header.
+for (const { toasts = 1, network, ...viewport } of [
+    PHONE,
+    { width: 375, height: 553, toasts: 3, network: "0x1" },
+    { width: 568, height: 320 },
+    { width: 667, height: 375, toasts: 2 },
+    { width: 1000, height: 800 },
+    { width: 1280, height: 800 },
+]) {
+    test(
+        `an error on /mint/ moves nothing and leaves the page usable at ${viewport.width}x${viewport.height}, toasts: ${toasts}`,
+        { skip: !hasBuild },
+        async () => {
+            const context = await browser.newContext();
+            const page = await context.newPage();
+            try {
+                await installMockWallet(page, {
+                    chainId: network,
+                    reject: ["eth_sendTransaction"],
+                });
+                await routeOffline(page, origin);
+                await page.goto(`${origin}/mint/`);
+                await connectWallet(page);
+                if (network) {
+                    await page
+                        .locator(".vinunft-header__network-alert")
+                        .waitFor();
+                }
+                await page.setViewportSize(viewport);
+                await page.locator("select#content").selectOption("text/plain");
+                await page.locator('input[name="title"]').fill("Declined");
+                await page.locator("textarea.textarea").fill("Hello");
+                // The form's own last change, a line above the button.
+                await page.getByText("Estimated network fee").waitFor();
+                const places = async () =>
+                    steady(
+                        await page.evaluate(() =>
+                            ["h1", "footer"].map(
+                                (s) =>
+                                    document
+                                        .querySelector(s)
+                                        .getBoundingClientRect().top + scrollY
+                            )
+                        )
+                    );
+                const settled = await places();
+                // Where the library puts toasts while no error is open.
+                const toastPlace = await page.evaluate(() => {
+                    const probe = document.createElement("div");
+                    probe.className =
+                        "Toastify__toast-container Toastify__toast-container--bottom-right";
+                    document.body.append(probe);
+                    const { bottom } = getComputedStyle(probe);
+                    probe.remove();
+                    return bottom;
+                });
+                const mint = page.locator("button", { hasText: /^Mint$/ });
+                const yes = page.locator(".modal button", { hasText: "Yes" });
+                const error = page.locator(ERROR_BANNER);
+                const burger = page.locator(".vinunft-header__burger");
+                const allToasts = page.locator(".Toastify__toast");
+                const countToasts = (n) =>
+                    waitUntil(async () => (await allToasts.count()) === n, {
+                        label: `${n} toasts`,
+                    });
+
+                // No description, so minting asks first. The wallet then says
+                // no, which raises the error and a toast together.
+                // Pressed from script: the last toast can lie on them. A real
+                // click would also take the focus out of the text area.
+                await page.evaluate(() => document.activeElement.blur());
+                for (let n = 1; n <= toasts; n++) {
+                    for (const button of [mint, yes]) {
+                        await button.evaluate((node) => node.click());
+                    }
+                    await countToasts(n);
+                    await error.waitFor({ timeout: CONDITION_TIMEOUT });
+                    await mint.waitFor();
+                }
+                assert.deepEqual(await places(), settled, "it opened");
+                // The newest is on top.
+                const toast = allToasts.first();
+                await waitForTextMatch(toast, /failed/i);
+                const dismissToast = toast.getByRole("button", {
+                    name: "Dismiss notification",
+                });
+                // The toast slides in. Then both are whole and apart.
+                let boxes;
+                await waitUntil(
+                    async () => {
+                        const a = await error.boundingBox();
+                        const b = await toast.boundingBox();
+                        boxes = JSON.stringify({ error: a, toast: b });
+                        const whole = [a, b].every(
+                            (box) =>
+                                box.x >= 0 &&
+                                box.y >= 0 &&
+                                box.x + box.width <= viewport.width &&
+                                box.y + box.height <= viewport.height
+                        );
+                        return whole && apart(a, b);
+                    },
+                    {
+                        timeout: 10000,
+                        label: "the error and the toast to be apart",
+                    }
+                ).catch((cause) => {
+                    throw new Error(`not whole and apart: ${boxes}`, { cause });
+                });
+                await page.evaluate(() => scrollTo(0, 0));
+                const header = await page
+                    .locator(".vinunft-header-shell")
+                    .boundingBox();
+                const { y } = await toast.boundingBox();
+                if (viewport.height >= 540) {
+                    assert.ok(
+                        y >= header.y + header.height,
+                        `the toasts reach the header: ${y}`
+                    );
+                }
+                for (const part of [
+                    error.locator(".delete"),
+                    error.locator(".message-body"),
+                    toast,
+                    dismissToast,
+                    ...((await burger.isVisible()) ? [burger] : []),
+                ]) {
+                    assert.equal(await coveredBy(part), null);
+                }
+
+                // At 400% zoom there is still room for both.
+                const placeOfToasts = () =>
+                    page
+                        .locator(".Toastify__toast-container")
+                        .evaluate((node) => getComputedStyle(node).bottom);
+                if (viewport.width < 560) {
+                    assert.notEqual(await placeOfToasts(), toastPlace);
+                    await page.setViewportSize({ width: 320, height: 256 });
+                    const above = await toast.boundingBox();
+                    assert.ok(above.y >= 0, JSON.stringify(above));
+                    assert.ok(apart(above, await error.boundingBox()));
+                    await page.setViewportSize(viewport);
+                }
+
+                // This message is short. The end of the page also clears the
+                // tallest error there can be, 35% of the window and its gap.
+                const last = await page.evaluate(() => {
+                    scrollTo(0, document.documentElement.scrollHeight);
+                    return document
+                        .querySelector(".vinunft-footer__inner")
+                        .getBoundingClientRect().bottom;
+                });
+                assert.ok(
+                    last <= viewport.height * 0.65 - 12,
+                    `the page ends at ${last}`
+                );
+
+                // With an error or without, more than one toast reaches the
+                // buttons of a dialog on a phone.
+                let shown = toasts;
+                while (viewport.width < 560 && shown > 1) {
+                    await dismissToast.click();
+                    await countToasts(--shown);
+                }
+                // Pressed between the header and the toast. Playwright's own
+                // click can scroll it under either.
+                if (viewport.width < 560) {
+                    const middle =
+                        (header.height + (await toast.boundingBox()).y) / 2;
+                    await mint.evaluate((node, to) => {
+                        const { top, height } = node.getBoundingClientRect();
+                        scrollBy(0, top + height / 2 - to);
+                    }, middle);
+                    assert.equal(await coveredBy(mint), null);
+                    const { x, width } = await mint.boundingBox();
+                    await page.mouse.click(x + width / 2, middle);
+                } else {
+                    await mint.click();
+                }
+                await yes.waitFor();
+                assert.ok(
+                    // Whatever a toast covers there.
+                    await error.evaluate((node) => {
+                        // A page made inert behind a dialog is in no hit test.
+                        const inert = node.closest("[inert]");
+                        if (inert) inert.inert = false;
+                        const { left, top, width, height } =
+                            node.getBoundingClientRect();
+                        const layers = document.elementsFromPoint(
+                            left + width / 2,
+                            top + height / 2
+                        );
+                        if (inert) inert.inert = true;
+                        const dialog = layers.findIndex((n) =>
+                            n.closest(".modal")
+                        );
+                        return (
+                            dialog >= 0 &&
+                            dialog < layers.findIndex((n) => node.contains(n))
+                        );
+                    }),
+                    "the dialog is not on top of the error"
+                );
+                for (const name of ["Yes", "No"]) {
+                    const button = page.locator(".modal button", {
+                        hasText: name,
+                    });
+                    assert.equal(await coveredBy(button), null, name);
+                    const place = await button.boundingBox();
+                    for (const one of await allToasts.all()) {
+                        const box = await one.boundingBox();
+                        assert.ok(
+                            apart(place, box),
+                            `a toast lies on ${name}: ${JSON.stringify([
+                                place,
+                                box,
+                            ])}`
+                        );
+                    }
+                }
+
+                // The wallet picker is above both.
+                await page.locator(".modal button", { hasText: "No" }).click();
+                // Further down, the page's end pushes a header this tall away.
+                await page.evaluate(() => scrollTo(0, 0));
+                const inMenu = await burger.isVisible();
+                if (viewport.height < 600 && viewport.width < 560) {
+                    // The menu reaches the corner of a window this short, so a
+                    // toast lies on its last links. It does without an error.
+                    await dismissToast.click();
+                    await countToasts(--shown);
+                }
+                if (inMenu) await burger.click();
+                if (viewport.width < 560) await menuLinksInReach(page);
+                await page
+                    .locator("button", { hasText: "Change Wallet" })
+                    .first()
+                    .click();
+                const wallets = await walletsInReach(page);
+                await page.mouse.click(5, viewport.height - 5);
+                await wallets.first().waitFor({ state: "hidden" });
+                if (inMenu) await burger.click();
+
+                // Each can be dismissed, and the toasts go back to their place.
+                await error.locator(".delete").click();
+                await error.waitFor({ state: "detached" });
+                assert.deepEqual(await places(), settled, "it closed");
+                if (shown > 0) {
+                    assert.equal(await placeOfToasts(), toastPlace);
+                }
+                for (let left = shown - 1; left >= 0; left--) {
+                    await dismissToast.click();
+                    await countToasts(left);
+                }
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}

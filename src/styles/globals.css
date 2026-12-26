@@ -67,9 +67,18 @@ html:not([data-hydrated]) label.file-label {
 
 .vinunft-header-shell {
     background: #070a09;
-    position: sticky;
-    top: 0;
+    position: relative;
     z-index: 30;
+}
+
+/* The header is about 80px high, or 181 to 182px with the network alert.
+ * A sticky header would take up too much space in a short window, such as
+ * a phone on its side or a page at 400% zoom. */
+@media (min-height: 540px) {
+    .vinunft-header-shell {
+        position: sticky;
+        top: 0;
+    }
 }
 
 .vinunft-header {
@@ -1153,8 +1162,7 @@ body .help {
 /* Bulma's danger red gives white text 3.61:1, under the 4.5:1 AA floor. Error
  * text is the text a user most needs to be able to read. This shade keeps the
  * same signal while clearing AA. */
-.notification.is-danger,
-.message.is-danger .message-body {
+.notification.is-danger {
     background-color: #c8203f;
 }
 
@@ -1173,10 +1181,247 @@ input[type="radio"] {
     min-height: 24px;
 }
 
-/* Bulma's .message-header carries the same danger red as the body did, so the
-   word "Error" itself sat at 3.61:1 while the message under it was readable. */
-.message.is-danger .message-header {
-    background-color: #c8203f;
+/* The page-level error (StandardErrorDisplay). It opens at any moment, often
+ * when a chain read is refused, so it lies over the bottom of the window
+ * instead of pushing the page down.
+ *
+ * It is a strip of up to four lines. Opened, a longer message takes up to 35%
+ * of the window, with a 24px minimum for the buttons. In the shortest
+ * window with a sticky header, 540px, that leaves
+ * room for the mint form's text box between the two. `svh` measures a phone's
+ * window with the browser's own bars showing, which `vh` leaves out. */
+:root {
+    --window-height: 100vh;
+    --page-error-open: max(24px, calc(var(--window-height) * 0.35));
+    --page-error-height: min(6.5rem, var(--page-error-open));
+    --sticky-header-height: 0rem;
+}
+
+@supports (height: 1svh) {
+    :root {
+        --window-height: 100svh;
+    }
+}
+
+:root:has(.message.is-danger.is-open) {
+    --page-error-height: var(--page-error-open);
+}
+
+@media (min-height: 540px) {
+    :root {
+        --sticky-header-height: 5rem;
+    }
+
+    :root:has(.vinunft-header__network-alert) {
+        --sticky-header-height: 11.5rem;
+    }
+}
+
+/* Firefox can restore its own scroll after Shift+Tab to the mint text box.
+ * Allow 1rem for the caret inside the box and 0.5rem for the focus outline.
+ * Leave the same space above the error (itself 0.75rem from the bottom).
+ * When the box is taller than the padded area, Firefox then centres it
+ * between the two edges. Limit this to the box so the header's own buttons
+ * never scroll the page behind them. */
+:root:has(textarea.textarea:focus) {
+    scroll-padding-top: calc(var(--sticky-header-height) + 1.5rem);
+}
+
+:root:has(textarea.textarea:focus):has(.message.is-danger) {
+    scroll-padding-bottom: calc(var(--page-error-height) + 0.75rem + 1.5rem);
+}
+
+/* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
+ * error (25, or 31 in a very short window), the header with its menu (30),
+ * dialogs (40), tooltips (999), toasts (9999), the buy dialog (10000,
+ * BuyModal.js) and, while an error is open, the wallet picker (10000), the
+ * Markdown editor when it fills the screen (99999). `body` makes these outrank
+ * Bulma's own rules in any order. White is 5.6:1 on this red. */
+body .message.is-danger {
+    /* In very short windows, give up padding before cutting into the
+     * buttons or the first line of text. */
+    --pad: min(0.75rem, calc((var(--page-error-open) - 24px) / 2));
+    align-items: flex-end;
+    background: #c8203f;
+    bottom: 0.75rem;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.35);
+    color: #fff;
+    display: flex;
+    font-size: 0.875rem;
+    gap: 0.5rem;
+    left: 0.75rem;
+    line-height: 1.25rem;
+    margin: 0;
+    max-width: 48rem;
+    padding: var(--pad) 0.75rem;
+    position: fixed;
+    right: 0.75rem;
+    z-index: 25;
+}
+
+body .message.is-danger .message-body {
+    align-self: center;
+    border: 0;
+    color: inherit;
+    flex: 1;
+    max-height: min(5rem, calc(var(--page-error-open) - 2 * var(--pad)));
+    min-width: 0;
+    overflow: hidden;
+    padding: 0;
+}
+
+body .message.is-danger.is-open .message-body {
+    max-height: calc(var(--page-error-open) - 2 * var(--pad));
+    overflow-y: auto;
+}
+
+/* At the bottom, so the button that opens the error stays under the pointer.
+ * One column, so the message is as wide with that button as without it. */
+.page-error__buttons {
+    display: grid;
+    flex: none;
+    gap: 0.5rem;
+}
+
+/* WCAG 2.5.8 again: Bulma fixes .delete at 20px. */
+body .page-error__buttons button {
+    border-radius: 50%;
+    height: 24px;
+    max-height: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    min-width: 24px;
+    padding: 0;
+    width: 24px;
+}
+
+/* A header with the network alert would reach the error in a window this short.
+ * It scrolls with the page there, so the error goes over it. The buttons sit
+ * side by side, as one above the other they would take too much of the window. */
+@media (max-height: 299.98px) {
+    body .message.is-danger {
+        z-index: 31;
+    }
+
+    .page-error__buttons {
+        grid-template-columns: repeat(2, 24px);
+    }
+
+    .page-error__buttons .delete {
+        grid-column: 2;
+    }
+}
+
+.page-error__toggle {
+    background: rgba(10, 10, 10, 0.2);
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+    position: relative;
+}
+
+.page-error__toggle::before {
+    border: solid;
+    border-width: 2px 0 0 2px;
+    content: "";
+    height: 8px;
+    left: 8px;
+    position: absolute;
+    top: 10px;
+    transform: rotate(45deg);
+    width: 8px;
+}
+
+.page-error__toggle[aria-expanded="true"]::before {
+    top: 6px;
+    transform: rotate(225deg);
+}
+
+body .message.is-danger :focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+}
+
+/* By itself the wallet picker sits at 2, under the error. A transaction that
+ * fails opens a toast as well, which can lie where the wallets are listed. */
+body:has(.standard-error-body) .web3modal-modal-lightbox {
+    z-index: 10000;
+}
+
+/* Room below the footer for the end of the page to scroll clear of the error,
+ * opened or not. The delay keeps it once the error closes: taking it away would
+ * move a page that is scrolled to its end. It hangs from the page's own root,
+ * the header's parent, and not from the footer, which stays when the visitor
+ * goes to another page: this way the room leaves with the page. */
+div:has(> .vinunft-footer) {
+    position: relative;
+}
+
+div:has(> .vinunft-header-shell)::after {
+    background: #070a09;
+    content: "";
+    height: 0;
+    left: 0;
+    position: absolute;
+    right: 0;
+    top: 100%;
+    transition: height 0s 99999s;
+}
+
+div:has(> .message.is-danger)::after {
+    height: calc(var(--page-error-open) + 1.5rem);
+    transition: none;
+}
+
+/* Transaction toasts use the bottom right corner, 21rem of it with their gap.
+ * The error stays beside them. */
+@media (min-width: 560px) {
+    body .message.is-danger {
+        right: 22rem;
+    }
+}
+
+/* Too narrow for that: the toasts move above the error, but not onto the
+ * buttons of an open dialog or the links of the open menu. They scroll rather
+ * than reach a sticky header. */
+@media (max-width: 559.98px) {
+    body:has(.standard-error-body):not(:has(.modal.is-active, .vinunft-header__menu.is-active))
+        .Toastify__toast-container {
+        /* Give up the gaps above and below the toast before clipping its
+         * dismiss button. At 60px there is just room for 24px over the strip. */
+        --gap: clamp(0px, calc((var(--window-height) - var(--page-error-height) - 0.75rem - 24px) / 2), 0.75rem);
+        bottom: calc(var(--page-error-height) + 0.75rem + var(--gap));
+        max-height: calc(
+            var(--window-height) - var(--page-error-height) -
+                var(--sticky-header-height) - 0.75rem - 2 * var(--gap)
+        );
+        overflow-x: hidden;
+        overflow-y: auto;
+    }
+}
+
+/* On paper a fixed box is repeated over every page. Browsers leave out the
+ * background there, so the text is dark. */
+@media print {
+    body .message.is-danger {
+        background: none;
+        color: #000;
+        position: static;
+    }
+
+    .page-error__buttons {
+        display: none;
+    }
+
+    body .message.is-danger .message-body,
+    body .message.is-danger.is-open .message-body {
+        max-height: none;
+        overflow: visible;
+    }
+
+    div:has(> .vinunft-header-shell)::after {
+        display: none;
+    }
 }
 
 /* Replaces Bulma's .has-text-grey (#7a7a7a), which measured 4.29:1 against the

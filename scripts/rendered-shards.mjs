@@ -23,8 +23,8 @@ import { fileURLToPath } from "node:url";
  * marketplacePage is from run 51891819248, marketplaceIndex from 51892435379.
  */
 export const WEIGHTS = {
+    "test/rendered.test.mjs": 201, // 200.7 s in run 51895775765.
     "test/journeys.buy.test.mjs": 193,
-    "test/rendered.test.mjs": 88,
     "test/wallet.test.mjs": 72,
     "test/marketplaceIndex.test.mjs": 70,
     "test/perf.test.mjs": 65,
