@@ -1,4 +1,4 @@
-name: Repeat text NFT presses
+name: Error strip review round 8
 
 on:
   push:
@@ -8,72 +8,80 @@ permissions:
   contents: read
 
 jobs:
-  repeat:
-    name: Repeat frame entry (${{ matrix.variant }})
+  before:
+    name: Check failures (${{ matrix.variant }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        variant: [guarded, current]
+        variant: [prior, body]
     env:
-      ONLY: hears-each-press
       VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
       - uses: ./.github/actions/setup
-      - name: Check formatting
-        run: node node_modules/prettier/bin-prettier.js --check test/rendered.test.mjs
-      - name: Restore only the earlier guard
-        if: matrix.variant == 'guarded'
+      - name: Restore previous source or remove just the body guard
         run: |
-          test "$ONLY" = hears-each-press
-          node <<'JS'
-          const fs = require("node:fs");
-          const file = "src/components/Header.js";
-          const from = "if (node?.contentDocument) {";
-          const text = fs.readFileSync(file, "utf8");
-          if (text.split(from).length !== 2) throw Error("guard target count");
-          fs.writeFileSync(file, text.replace(from, "if (node !== last && node?.contentDocument) {"));
-          JS
-          git diff -- src
+          if [ "$VARIANT" = prior ]; then
+            git restore --source=HEAD^ -- src
+            git diff --exit-code HEAD^ -- src
+            sed -i '/^    top >= to ||$/d' test/rendered.test.mjs
+            git diff -- test/rendered.test.mjs
+          else
+            sed -i 's/ || node === document.body//' src/common/keepInView.js
+            git diff -- src
+          fi
       - run: timeout 600 yarn build
-      - run: npx playwright install --with-deps chromium webkit firefox
-      - name: Compare page clicks and focus changes
-        shell: bash
+      - run: npx playwright install --with-deps chromium
+      - name: Require the exact failures
         run: |
-          set -euo pipefail
-          sed -i 's/const { chromium } = await import("playwright");/const chromium = (await import("playwright"))[process.env.BROWSER];/' test/helpers/browserHarness.mjs
-          grep -F 'const chromium = (await import("playwright"))[process.env.BROWSER];' test/helpers/browserHarness.mjs
-          cat > "$RUNNER_TEMP/check.cjs" <<'JS'
-          const { spawnSync } = require("node:child_process");
-          const { BROWSER, VARIANT, ONLY } = process.env;
-          if (ONLY !== "hears-each-press") throw Error("wrong step");
-          const guarded = VARIANT === "guarded" && BROWSER !== "firefox";
-          for (let i = 1; i <= (BROWSER === "firefox" ? 2 : 5); ++i) {
-            const result = spawnSync(process.execPath, ["--import", "tsx", "--test", "--test-reporter=tap", "--test-timeout=90000", "--test-name-pattern=plain text again", "test/rendered.test.mjs"], {encoding:"utf8", timeout:120000});
-            const log = result.stdout;
-            const cases = log.split("\n").filter(line => /^(not )?ok /.test(line) && !line.includes("# SKIP"));
-            const errors = log.split("\n").filter(line => /^  error:/.test(line));
-            console.log(BROWSER, VARIANT, i, cases, errors);
-            const shown = log.match(/\{"shown":\{[^\n{}]+\},"strip":[\d.]+\}/);
-            const measurement = shown && JSON.parse(shown[0]);
-            if (measurement) console.log(measurement);
-            const covered = measurement && measurement.shown.hasFocus === true && measurement.shown.y + measurement.shown.height > measurement.strip;
-            const pass = result.status === Number(guarded) && cases.length === 2 &&
-              /^ok \d+ - Tab .*plain text again in a text NFT/.test(cases[0]) &&
-              cases[1].startsWith(guarded ? "not ok " : "ok ") &&
-              cases[1].includes("plain text again after a focus change in a text NFT") &&
-              errors.length === Number(guarded) && (!guarded || covered);
-            if (!pass) {
-              console.log(log.split("\n").filter(line => !line.includes("# SKIP")).join("\n").match(/not ok [\s\S]{0,1200}/)?.[0]);
-              process.exitCode = 1;
-            }
+          node <<'JS'
+          const {spawnSync} = require('node:child_process');
+          const expected = process.env.VARIANT === "prior" ? [
+            ["a tall control reached by keyboard", /false !== true/],
+            ["open error: press first", /menu closed during press/],
+            ["open error: Tab repeats", /menu after release/],
+            ["an open error keeps its buttons", /48px/],
+            ["a mouse press as an open error closes", /scroll after dismissal during press/]
+          ] : [["Tab out of the page", /scroll after leaving the last link/]];
+          const pattern = expected.map(([name]) => name).join("|");
+          const result = spawnSync(process.execPath, ["--import","tsx","--test","--test-reporter=tap","--test-timeout=90000","--test-name-pattern="+pattern,"test/rendered.test.mjs"],{encoding:"utf8",timeout:160000});
+          const cases = result.stdout.split(/(?=^# Subtest: )/m).filter(s => /^(not )?ok \d+ - /m.test(s) && !s.includes("# SKIP"));
+          console.log(cases.join("\n"),result.stderr.slice(-1200));
+          if(result.status !== 1 || cases.length !== expected.length) throw Error("wrong failure count or status");
+          for(const [name,why] of expected){
+            const match = cases.filter(c => c.split("\n")[0].includes(name) && /^not ok /m.test(c) && why.test(c));
+            if(match.length !== 1) throw Error("missing expected failure for "+name);
+            console.log("As expected:",name,why);
           }
           JS
-          status=0
-          BROWSER=chromium node "$RUNNER_TEMP/check.cjs" || status=1
-          BROWSER=firefox node "$RUNNER_TEMP/check.cjs" || status=1
+
+  browsers:
+    name: All 59 checks (${{ matrix.browser }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: public
+          path: public
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Launch the selected browser
+        run: |
+          sed -i 's/const { chromium } = await import("playwright");/const { ${{ matrix.browser }}: chromium } = await import("playwright");/' test/helpers/browserHarness.mjs
+          grep -F '${{ matrix.browser }}: chromium' test/helpers/browserHarness.mjs
+      - if: matrix.browser == 'webkit'
+        run: |
           sed -i 's/^\( *\)await routeOffline(page, origin/\1await noTouch(page);\n&/' test/rendered.test.mjs
           cat >> test/rendered.test.mjs <<'JS'
           function noTouch(page) {
@@ -87,8 +95,30 @@ jobs:
           }
           JS
           grep -c "await noTouch(page);" test/rendered.test.mjs
-          BROWSER=webkit node "$RUNNER_TEMP/check.cjs" || status=1
-          exit "$status"
+      - name: Run every error case
+        run: |
+          set -o pipefail
+          node --import tsx --test --test-reporter=tap --test-timeout=600000 --test-name-pattern='an error on|open error|header stays|reached by keyboard|^Tab ' test/rendered.test.mjs | tee cases.tap
+          grep -q '^# pass 59$' cases.tap
+      - name: Confirm timeout with no frames
+        if: always()
+        run: |
+          cat >> test/rendered.test.mjs <<'JS'
+          test("timeout without frames", {timeout:12000}, async () => {
+            const page = await browser.newPage();
+            try {
+              await page.evaluate(() => {window.requestAnimationFrame = () => 1;});
+              const start = Date.now();
+              await assert.rejects(scrolledTo(page), /scroll did not settle/);
+              const elapsed = Date.now()-start;
+              console.log("Timeout ms",elapsed);
+              assert.ok(elapsed>=4900 && elapsed<8000);
+            } finally {await page.close();}
+          });
+          JS
+          node --import tsx --test --test-reporter=tap --test-name-pattern='^timeout without frames' test/rendered.test.mjs > timing.tap || { tail -60 timing.tap; exit 1; }
+          tail -20 timing.tap
+          grep -q '^# pass 1$' timing.tap
 
   checks:
     name: Lint, unit tests, audit and deployed truth

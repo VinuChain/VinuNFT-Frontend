@@ -2030,13 +2030,21 @@ test("an open error prints once, in full", { skip: !hasBuild }, async () => {
                     const body = node.querySelector(".message-body");
                     const text = node.querySelector(".standard-error-body");
                     return {
+                        buttons: getComputedStyle(
+                            node.querySelector(".page-error__buttons")
+                        ).display,
                         position: getComputedStyle(node).position,
                         cut: body.scrollHeight - body.clientHeight,
                         // Browsers do not print the red under it.
                         color: getComputedStyle(text).color,
                     };
                 }),
-                { position: "static", cut: 0, color: "rgb(0, 0, 0)" },
+                {
+                    buttons: "none",
+                    position: "static",
+                    cut: 0,
+                    color: "rgb(0, 0, 0)",
+                },
                 isOpen ? "opened" : "closed"
             );
             assert.equal(await roomBelow(page), 0);
@@ -2162,6 +2170,37 @@ async function openMint({ network, reason, fails = true, ...viewport }) {
     return { page, context, mint, error };
 }
 
+/** Wait past keepInView's 200 ms and for WebKit's later scroll to settle.
+ * The timer also fires if the browser stops sending frames. */
+const scrolledTo = (page) =>
+    page.evaluate(
+        () =>
+            new Promise((resolve, reject) => {
+                const began = performance.now();
+                const places = [];
+                const timeout = setTimeout(() => {
+                    cancelAnimationFrame(frame);
+                    reject(
+                        new Error(`scroll did not settle: ${places.slice(-10)}`)
+                    );
+                }, 5000);
+                const sample = () => {
+                    places.push(scrollY);
+                    if (
+                        performance.now() - began >= 250 &&
+                        places.length >= 5 &&
+                        new Set(places.slice(-5)).size === 1
+                    ) {
+                        clearTimeout(timeout);
+                        resolve(scrollY);
+                    } else {
+                        frame = requestAnimationFrame(sample);
+                    }
+                };
+                let frame = requestAnimationFrame(sample);
+            })
+    );
+
 /**
  * Press `key` until the last node for the selector `last` has the focus, and
  * say where each control on the way was. In a frame, that is the link in it.
@@ -2170,21 +2209,9 @@ async function walkTo(page, key, last) {
     const stops = [];
     do {
         await page.keyboard.press(key);
+        await scrolledTo(page);
         stops.push(
-            await page.evaluate(async (last) => {
-                // Once the page is still, and keepInView no longer looks:
-                // WebKit scrolls to a text field a moment later.
-                const began = performance.now();
-                const places = [];
-                const isStill = () =>
-                    new Set(places.slice(-5)).size === 1 && places.length > 4;
-                while (performance.now() - began < 250 || !isStill()) {
-                    if (performance.now() - began > 5000) {
-                        throw new Error(`it scrolls on: ${places.slice(-10)}`);
-                    }
-                    await new Promise(requestAnimationFrame);
-                    places.push(scrollY);
-                }
+            await page.evaluate((last) => {
                 const node = document.activeElement;
                 const frame = node.contentDocument;
                 const control = frame?.activeElement ?? node;
@@ -2233,8 +2260,15 @@ async function walkTo(page, key, last) {
 /** Whether a stop is under the header or the error, or out of the window. */
 const isUnder = ({ top, bottom, from, to }) =>
     top < from ||
+    top >= to ||
     // The top of a taller one is what counts.
     (bottom > to && bottom - top + 16 < to - from);
+
+test("a tall control reached by keyboard must start in the visible area", () => {
+    const area = { from: 80, to: 200 };
+    assert.equal(isUnder({ ...area, top: 80, bottom: 300 }), false);
+    assert.equal(isUnder({ ...area, top: 200, bottom: 420 }), true);
+});
 
 // The header lies over the top of the window from 540px high. It is about
 // 80px high, or 181 to 182px with the network alert, and taller with the
@@ -2633,52 +2667,66 @@ for (const [what, selector, index, again] of [
     );
 }
 
-test(
-    "a mouse press while Tab is still down moves nothing under an open error",
-    { skip: !hasBuild },
-    async () => {
-        const { page, context } = await openMint({ width: 414, height: 896 });
-        const menu = page.locator(".vinunft-header__menu.is-active");
-        const field = page.locator('input[name="title"]');
-        try {
-            const burger = page.locator(".vinunft-header__burger");
-            await burger.click();
-            await burger.focus();
-            await page.keyboard.down("Tab");
-            await scrolledTo(page);
-            // Under the open menu, and above the error.
-            await field.evaluate((node) =>
-                scrollBy(0, node.getBoundingClientRect().top - 680)
-            );
-            const before = await scrolledTo(page);
-            assert.equal(await coveredBy(field), null);
-            const { x, y } = await field.boundingBox();
-            await page.mouse.move(x + 20, y + 10);
-            await page.mouse.down();
-            assert.ok(
-                await field.evaluate((node) => node === document.activeElement)
-            );
-            // Held down, the key repeats.
-            await page.keyboard.down("Tab");
-            await page.keyboard.up("Tab");
-            assert.equal(await scrolledTo(page), before);
-            assert.equal(await menu.count(), 1, "the menu closed");
-            await page.mouse.up();
-
-            // The mouse is let go first.
-            await burger.focus();
-            await page.keyboard.down("Tab");
-            await scrolledTo(page);
-            await page.mouse.down();
-            await page.mouse.up();
-            await page.keyboard.up("Tab");
-            assert.equal(await scrolledTo(page), before);
-            assert.equal(await menu.count(), 1, "the menu closed");
-        } finally {
-            await context.close();
+for (const order of ["press first", "Tab repeats", "mouse up before Tab up"]) {
+    test(
+        `a mouse press with Tab under an open error: ${order}`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openMint({
+                width: 414,
+                height: 896,
+            });
+            const menu = page.locator(".vinunft-header__menu.is-active");
+            const field = page.locator('input[name="title"]');
+            try {
+                const burger = page.locator(".vinunft-header__burger");
+                await burger.click();
+                await burger.focus();
+                if (order !== "press first") {
+                    await page.keyboard.down("Tab");
+                    await scrolledTo(page);
+                }
+                // Under the open menu, and above the error.
+                await field.evaluate((node) =>
+                    scrollBy(0, node.getBoundingClientRect().top - 680)
+                );
+                const before = await scrolledTo(page);
+                assert.equal(await coveredBy(field), null);
+                const { x, y } = await field.boundingBox();
+                await page.mouse.move(x + 20, y + 10);
+                await page.mouse.down();
+                assert.ok(
+                    await field.evaluate(
+                        (node) => node === document.activeElement
+                    )
+                );
+                // Only a keydown during the press moves focus past the title.
+                const tabbed = order !== "mouse up before Tab up";
+                if (tabbed) {
+                    await page.keyboard.press("Tab");
+                    assert.equal(
+                        await page.evaluate(() => document.activeElement.name),
+                        "description"
+                    );
+                }
+                const held = await scrolledTo(page);
+                assert.equal(await menu.count(), 1, "menu closed during press");
+                assert.equal(held, before, "page moved during press");
+                await page.mouse.up();
+                if (!tabbed) await page.keyboard.up("Tab");
+                const released = await scrolledTo(page);
+                assert.equal(
+                    await menu.count(),
+                    tabbed ? 0 : 1,
+                    "menu after release"
+                );
+                if (!tabbed) assert.equal(released, before);
+            } finally {
+                await context.close();
+            }
         }
-    }
-);
+    );
+}
 
 test(
     "a mouse press right after Tab moves nothing under an open error",
@@ -2739,7 +2787,11 @@ test(
             for (const [height, isOpen] of [
                 [180, false],
                 [180, true],
+                [100, true],
+                [100, false],
                 [120, true],
+                [60, false],
+                [60, true],
             ]) {
                 await page.setViewportSize({ width: 375, height });
                 if (
@@ -2748,6 +2800,11 @@ test(
                     await toggle.click();
                 const strip = await error.boundingBox();
                 assert.ok(strip.height <= height * 0.4, `${strip.height}px`);
+                assert.ok(
+                    (await error.locator(".message-body").boundingBox())
+                        .height >= 20,
+                    "one line of text"
+                );
                 for (const button of [toggle, error.locator(".delete")]) {
                     assert.equal(await coveredBy(button), null);
                     const { width, height } = await button.boundingBox();
@@ -2759,16 +2816,6 @@ test(
         }
     }
 );
-
-/** How far the page is scrolled, once a key has had time to move it. */
-const scrolledTo = (page) =>
-    page.evaluate(async () => {
-        const start = performance.now();
-        while (performance.now() - start < 250) {
-            await new Promise(requestAnimationFrame);
-        }
-        return scrollY;
-    });
 
 test(
     "Tab from the browser's own bar brings a control into view, and switching browser tabs moves nothing",
@@ -2843,6 +2890,53 @@ test(
             );
             const { y } = await field.boundingBox();
             assert.ok(y >= 80, `the field is at ${y}`);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a mouse press as an open error closes by keyboard keeps the page still",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, error } = await openMint({
+            width: 375,
+            height: 540,
+        });
+        try {
+            await page.locator('input[name="title"]').focus();
+            await error.locator(".delete").focus();
+            // In the same event turn as Enter's click, before the next frame.
+            // Press the restored control itself so a focus check alone won't do.
+            await page.evaluate(() => {
+                document.addEventListener(
+                    "click",
+                    () => {
+                        const field = document.activeElement;
+                        scrollBy(0, field.getBoundingClientRect().top - 70);
+                        field.dispatchEvent(
+                            new PointerEvent("pointerdown", {
+                                bubbles: true,
+                                buttons: 1,
+                            })
+                        );
+                        field.dataset.pressedAt = scrollY;
+                    },
+                    { once: true }
+                );
+            });
+            await page.keyboard.press("Enter");
+            await error.waitFor({ state: "detached" });
+            const before = await page
+                .locator('input[name="title"]')
+                .evaluate((field) => Number(field.dataset.pressedAt));
+            assert.ok(before > 0, "press missed the restored field");
+            assert.equal(
+                await scrolledTo(page),
+                before,
+                "scroll after dismissal during press"
+            );
         } finally {
             await context.close();
         }
@@ -2978,10 +3072,19 @@ test(
             fails: false,
         });
         try {
-            await page.locator(".vinunft-footer a").last().focus();
+            const last = page.locator(".vinunft-footer a").last();
+            await last.focus();
+            assert.ok(
+                await last.evaluate((node) => node === document.activeElement)
+            );
             const before = await scrolledTo(page);
             await page.keyboard.press("Tab");
-            assert.equal(await scrolledTo(page), before);
+            const after = await scrolledTo(page);
+            assert.ok(
+                await last.evaluate((node) => node !== document.activeElement),
+                "focus stayed on the last link"
+            );
+            assert.equal(after, before, "scroll after leaving the last link");
         } finally {
             await context.close();
         }
