@@ -2888,7 +2888,7 @@ const installFrameWait = (page) =>
             });
     });
 
-for (const action of ["a mouse press", "a wheel scroll"])
+for (const action of ["a mouse press", "a wheel scroll", "Page Down"])
     test(
         `${action} right after Tab moves nothing under an open error`,
         { skip: !hasBuild },
@@ -2927,6 +2927,8 @@ for (const action of ["a mouse press", "a wheel scroll"])
                                 send(PointerEvent, "pointerdown", {
                                     buttons: 1,
                                 });
+                            else if (action === "Page Down")
+                                send(KeyboardEvent, "keydown", { key: "PageDown" });
                             else send(WheelEvent, "wheel", { deltaY: 48 });
                             hide();
                             const before = scrollY;
