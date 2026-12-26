@@ -134,14 +134,15 @@ identical data.
 `src/common/indexCache.js` keeps the serialized state in this browser after each
 scan, in IndexedDB. If that fails, the index lives only in the tab's memory. A
 store that does not answer within 2 s is not asked again until the page is
-reloaded, and an answer that comes later changes nothing. The next load folds the last 128 blocks and everything since
-on top of it. There is still no shared server-side store and no ingestion
-independent of a page load.
+reloaded, and an answer that comes later changes nothing. The next load folds the
+last 128 blocks and everything since on top of it. There is still no shared
+server-side store and no ingestion independent of a page load.
 
 **It is deleted, and the chain scanned again, if anything about it is doubtful:**
 another schema version, chain, contract address or first block; text that is
-damaged or does not match its digest; a part or a field that is missing; a contract that was not scanned from its
-first block to the last one; or a last block more than 128 past the chain's head.
+damaged or does not match its digest; a part or a field that is missing; a contract
+that was not scanned from its first block to the last one; or a last block more than
+128 past the chain's head.
 Up to 128 past the head, the node that answered is behind the one that was
 scanned: the index is shown as it is, with no scan.
 
@@ -162,7 +163,10 @@ blocks win, and at the same block the later scan wins, because a reorg can chang
 what a block holds. Each copy carries the time of its scan, which is always later
 than that of the copy it started from, even if the clock is put back. Reading,
 comparing and writing are one transaction, so tabs cannot undo each other's work. If
-a newer copy cannot be stored, the older one is deleted.
+a newer copy cannot be stored, the older one is deleted. One case is left: if two
+tabs scan at once from the same copy to the same block, a reorg falls between their
+reads and the clock is put back before the later one ends, the earlier scan wins
+until the next load reads the last 128 blocks again.
 
 **A warm index can know more than a new scan.** A fee split that was read is kept,
 although the RPC may no longer answer for the block of that sale. A scan from the

@@ -1388,6 +1388,44 @@ test("a wallet's load that ends after ours does not replace this tab's index", a
     assert.equal(own.counts.getLogs, RANGES + 1);
 });
 
+test("a format that a replaced wallet's load reads does not get into our index", async (t) => {
+    withStorage(t);
+    const textUriCall = textIface.getSighash("textURI");
+    const onTextUri = (provider, before) => {
+        const { call } = provider;
+        provider.call = async (tx, ...rest) => {
+            if ((await tx.data).startsWith(textUriCall)) await before();
+            return call(tx, ...rest);
+        };
+    };
+    const own = ownRpc();
+    const wallet = fakeProvider({ textUri: "data:text/html,<p>hi</p>" });
+    let answerHead;
+    wallet.getBlockNumber = () =>
+        new Promise((resolve) => (answerHead = resolve));
+
+    // Our index is kept, but its formats are still being read. Only now does the
+    // wallet's node answer. It is behind, so its load starts from that index.
+    let walletReads;
+    const walletRead = new Promise((resolve) => (walletReads = resolve));
+    onTextUri(own, () => {
+        answerHead(HEAD - 1);
+        return walletRead;
+    });
+    let ours;
+    onTextUri(wallet, () => {
+        walletReads();
+        return ours;
+    });
+    const through = loadIndex(wallet);
+    ours = loadIndex(own);
+    await ours;
+    assert.equal((await through).formats["text:1"], "text/html");
+
+    const { formats } = await loadIndex(own);
+    assert.equal(formats["text:1"], "text/markdown");
+});
+
 test("a wallet's load that ends during ours does not let a second scan start", async (t) => {
     withStorage(t);
     const own = ownRpc();

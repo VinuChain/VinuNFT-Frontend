@@ -211,7 +211,10 @@ async function startingPoint(headBlock, ownRpc) {
  * tab has taken over the scan.
  */
 async function extend(start, headBlock, readProvider, keep, progress) {
-    let { state: next, scannedAt, formats } = start;
+    let { state: next, scannedAt } = start;
+    // A copy, because `resolveFormats` adds to it: `start` can be the index of a
+    // load through our own RPC, and this one may use a wallet's.
+    let formats = { ...start.formats };
     // A node behind the one that was scanned has nothing to add, and folding to
     // its head would take away what is already known.
     const behind = next.lastIndexedBlock > headBlock;

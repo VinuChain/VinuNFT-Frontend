@@ -141,10 +141,11 @@ The legacy PHP social-preview route was removed because it fetched user-controll
   event history starting at each contract's verified first block. It is not a
   bounded recent-token window. There is no shared server-side index: the first
   visit scans the chain (one `eth_getLogs` per 100,001 blocks), and the browser
-  keeps the result. A later visit reads the new blocks and the last 128
-  before them, which is 1 `eth_getLogs` within about 10 days. Tabs opened together share one scan. The
-  page states the block it is indexed through and how far behind the head that is,
-  and reports a failed scan rather than rendering an empty marketplace.
+  keeps the result. A later visit reads the new blocks and the last 128 before
+  them, which is 1 `eth_getLogs` within about 10 days. Tabs opened together share
+  one scan. The page states the block it is indexed through and how far behind the
+  head that is, and reports a failed scan rather than rendering an empty
+  marketplace.
 - `/address?address=0x...` shows owned, created, listed, bought and sold from the
   same index, and an explicit explorer link. Each section renders a bounded page
   of cards and states how many it is holding back: every card reads its own URI
