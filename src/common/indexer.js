@@ -580,7 +580,9 @@ export function annotateSale(state, saleEventId, inputs) {
         throw new Error(`annotateSale: ${saleEventId} is not an indexed sale`);
     }
 
-    const total = ethers.BigNumber.from(record.price).mul(record.amount);
+    const total = ethers.BigNumber.from(record.price).mul(
+        String(record.amount)
+    );
     const derived = settlementBreakdown({
         total,
         platformFeeBps,

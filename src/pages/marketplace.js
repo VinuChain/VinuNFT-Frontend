@@ -137,7 +137,7 @@ function Metrics({ metrics, coverage }) {
                             <Count label="Sales" value={bucket.salesCount} />
                             <Count
                                 label="Units sold"
-                                value={bucket.unitsSold}
+                                value={String(bucket.unitsSold)}
                             />
                             {covered > 0 ? (
                                 <>
@@ -530,7 +530,7 @@ function Listing({ listing }) {
                             Total for {String(listing.amount)}:{" "}
                             {amount(
                                 ethers.BigNumber.from(listing.priceRaw).mul(
-                                    listing.amount
+                                    String(listing.amount)
                                 ),
                                 listing.paymentToken
                             )}

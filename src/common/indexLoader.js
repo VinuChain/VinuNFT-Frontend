@@ -206,7 +206,9 @@ async function resolveSettlements(state, readProvider) {
             const platformFeeBps = await marketplace.platformFeePercentage({
                 blockTag,
             });
-            const total = ethers.BigNumber.from(sale.price).mul(sale.amount);
+            const total = ethers.BigNumber.from(sale.price).mul(
+                String(sale.amount)
+            );
             const remainder = total.sub(total.mul(platformFeeBps).div(10000));
             const [royaltyReceiver, royaltyAmount] = await nftContract(
                 sale.nftAddress,
