@@ -23,6 +23,8 @@ import {
     chainMisses,
     chainReceipt,
     answerCall,
+    answerLogs,
+    rawLog,
     nftPageAnswers,
     appConfig as config,
     TEST_ACCOUNT,
@@ -637,49 +639,13 @@ test(
     "the owners and history tabs show a mint of more than 2^53 exactly",
     { skip: !hasBuild },
     async () => {
-        const iface = new ethers.utils.Interface([
-            "event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 value)",
-        ]);
-        const mint = {
-            address: NFT,
-            ...iface.encodeEventLog(iface.getEvent("TransferSingle"), [
-                TEST_ACCOUNT,
-                ethers.constants.AddressZero,
-                TEST_ACCOUNT,
-                1,
-                LARGE,
-            ]),
-            blockNumber: "0x2218e8",
-            blockHash: `0x${"1".repeat(64)}`,
-            transactionHash: `0x${"2".repeat(64)}`,
-            transactionIndex: "0x0",
-            logIndex: "0x0",
-            removed: false,
-        };
-        // A node returns only what the filter asked for. Answering every query
-        // with this log would count the mint once per query.
-        const getLogs = ({ params: [filter] }) => {
-            const wanted = (filter.topics ?? []).every(
-                (topic, i) =>
-                    topic === null ||
-                    [topic]
-                        .flat()
-                        .some(
-                            (t) =>
-                                t.toLowerCase() ===
-                                mint.topics[i]?.toLowerCase()
-                        )
-            );
-            const inRange =
-                Number(filter.fromBlock) <= Number(mint.blockNumber) &&
-                Number(mint.blockNumber) <= Number(filter.toBlock);
-            return filter.address.toLowerCase() === NFT.toLowerCase() &&
-                wanted &&
-                inRange
-                ? [mint]
-                : [];
-        };
-
+        const mint = rawLog(
+            "text",
+            NFT,
+            "TransferSingle",
+            [TEST_ACCOUNT, ethers.constants.AddressZero, TEST_ACCOUNT, 1, LARGE],
+            Number(BLOCK) - 1
+        );
         const answers = nftPageAnswers({ totalSupply: LARGE });
         const context = await browser.newContext();
         const page = await context.newPage();
@@ -689,7 +655,7 @@ test(
             await routeOffline(page, origin, {
                 rpc: {
                     eth_blockNumber: BLOCK,
-                    eth_getLogs: getLogs,
+                    eth_getLogs: (body) => answerLogs([mint], body),
                     eth_call: (body) => answerCall(answers, body),
                 },
             });
