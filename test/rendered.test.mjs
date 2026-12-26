@@ -2754,7 +2754,15 @@ test(
             return scrolledTo(page);
         };
         try {
-            // The page gets only the end of the key.
+            // The page gets only the end of the key. A context menu can keep
+            // the end of a press from it, before the focus goes to the bar.
+            await page.evaluate(() => {
+                document.body.dispatchEvent(
+                    new PointerEvent("pointerdown", { bubbles: true })
+                );
+                window.dispatchEvent(new Event("blur"));
+            });
+            await scrolledTo(page);
             const before = await hide("title");
             await page.keyboard.up("Tab");
             assert.notEqual(await scrolledTo(page), before);

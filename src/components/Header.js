@@ -87,7 +87,7 @@ export default function Header() {
             if (key !== "Tab") return;
             if (type === "keydown") {
                 last = target;
-                // In case a menu or a drag kept the end of a press.
+                // In case the end of a press never came.
                 if (!repeat) isPressed = false;
             }
             requestAnimationFrame(afterTab);
@@ -112,6 +112,7 @@ export default function Header() {
                 if (node?.contentDocument) {
                     keepInView(node, node.contentDocument.activeElement);
                 }
+                isPressed = false;
                 last = node;
             });
         // Early, as the Markdown editor keeps the event to itself.

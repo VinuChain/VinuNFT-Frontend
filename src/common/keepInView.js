@@ -41,7 +41,7 @@ export function keepInView(node, seen) {
     }
 }
 
-/** A mouse press must find the page still. */
+/** A press must find the page still. */
 export function holdStill() {
     until = 0;
 }
