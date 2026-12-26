@@ -30,7 +30,7 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
-    # Every step below the setup has its own limit, except the two cache steps,
+    # Every step below the setup has its own limit, except the four cache steps,
     # so one that hangs fails by itself and the rest still run. Those limits add
     # up to 44 minutes, so this one leaves 6 for the checkout, the setup and the
     # cache steps.
@@ -80,8 +80,8 @@ jobs:
             echo "::error::public/index.html is missing after the build"
             exit 1
           fi
-      - name: Read the Playwright version
-        id: playwright
+      - name: Read the Playwright and runner image versions
+        id: versions
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 1
         run: |
@@ -90,28 +90,43 @@ jobs:
             echo "::error::no Playwright version found, got '$version'"
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      # Only with a version in the key, so a browser is never cached without one.
+          if ! [[ $ImageOS-$ImageVersion =~ ^[a-z]+[0-9]+-[0-9]{8}\. ]]; then
+            echo "::error::no runner image version found, got '$ImageOS-$ImageVersion'"
+            exit 1
+          fi
+          echo "playwright=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      # Only with the versions in the keys, so nothing is cached without them.
       - uses: actions/cache/restore@v6
         id: browsers
-        if: ${{ !cancelled() && steps.playwright.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.versions.outcome == 'success' }}
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
-      # System libraries always come from apt; the browser download is skipped
-      # when the cache already holds this Playwright version's Chromium.
-      # It normally takes under 30 seconds, but a slow apt mirror has taken 6.5
-      # minutes and still finished (#150).
+          key: playwright-${{ runner.os }}-${{ steps.versions.outputs.playwright }}-chromium
+      # Per runner image, because the packages have to match its own libraries.
+      - uses: actions/cache/restore@v6
+        id: packages
+        if: ${{ !cancelled() && steps.versions.outcome == 'success' }}
+        with:
+          path: ~/.cache/chromium-packages
+          key: chromium-packages-${{ steps.versions.outputs.image }}-playwright-${{ steps.versions.outputs.playwright }}-${{ hashFiles('scripts/install-chromium.sh') }}
+      # Takes seconds, but a slow package mirror once made it 6.5 minutes and it
+      # still finished. With both caches filled it needs no network (#150).
       - name: Install Chromium for rendered checks
         id: chromium
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
-        run: npx playwright install --with-deps chromium
+        run: bash scripts/install-chromium.sh
       - if: ${{ !cancelled() && steps.chromium.outcome == 'success' && steps.browsers.outputs.cache-primary-key != '' && steps.browsers.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.browsers.outputs.cache-primary-key }}
+      - if: ${{ !cancelled() && steps.chromium.outcome == 'success' && steps.packages.outputs.cache-primary-key != '' && steps.packages.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/chromium-packages
+          key: ${{ steps.packages.outputs.cache-primary-key }}
       # Four shards side by side, one per CPU of the runner. Every shard runs to
       # its end even if another fails, and any failure fails the step. On a cancel
       # or a timeout the runner signals only this script and kills it 10 seconds
