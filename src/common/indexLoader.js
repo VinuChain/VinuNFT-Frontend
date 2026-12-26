@@ -145,20 +145,15 @@ async function refresh(readProvider, keep) {
 }
 
 async function currentIndex(readProvider, keep) {
-    const readHead = () =>
-        readWithRetry(readProvider, () => readProvider.getBlockNumber());
-
-    const ownRpc = retriesItself(readProvider);
-    const headBlock = await readHead();
-    const start = await startingPoint(headBlock, ownRpc);
+    const start = await startingPoint(readProvider);
     // Turns keep tabs off one RPC limit and end in a stored index. A wallet's
     // RPC has neither: its limit is its own, and its answers are not stored.
     const ranges = Math.ceil(
-        (headBlock + 1 - Math.max(FIRST_BLOCK, resumeFrom(start.state))) /
+        (start.headBlock + 1 - Math.max(FIRST_BLOCK, resumeFrom(start.state))) /
             (MAX_LOG_BLOCK_RANGE + 1)
     );
-    if (!ownRpc || ranges <= RANGES_WITHOUT_A_TURN) {
-        return bringUpToDate(start, headBlock, readProvider, keep, () => {});
+    if (!retriesItself(readProvider) || ranges <= RANGES_WITHOUT_A_TURN) {
+        return bringUpToDate(start, readProvider, keep, () => {});
     }
 
     let turns = 0;
@@ -172,10 +167,8 @@ async function currentIndex(readProvider, keep) {
             checkRunningScans();
         }
         // Both can have moved on while this tab waited.
-        const head = await readHead();
-        progress();
-        const latest = await startingPoint(head, ownRpc);
-        return bringUpToDate(latest, head, readProvider, keep, progress);
+        const latest = await startingPoint(readProvider, progress);
+        return bringUpToDate(latest, readProvider, keep, progress);
     });
 }
 
@@ -186,29 +179,53 @@ const resumeFrom = (state) =>
         : state.lastIndexedBlock + 1 - REORG_RESCAN_DEPTH;
 
 /**
- * What a scan starts from: this tab's own index while the stored one is the same
- * copy, or the one it was made from, or there is none. Any other stored copy was
- * made by another tab later, maybe after a reorg this tab did not see, so nothing
- * this tab knew is carried over.
+ * What a scan starts from, and the head it goes to: { state, storedId, formats,
+ * headBlock }.
+ *
+ * That is this tab's own index while the stored one is the same copy, or the one
+ * it was made from, or there is none. Any other stored copy was made by another
+ * tab later, maybe after a reorg this tab did not see, so nothing this tab knew
+ * is carried over.
+ *
+ * An index a little past the head is good: the node that answered is behind the
+ * one that was scanned. Further past it than a reorg reaches, it is another
+ * chain's, or bad data. The head is read after the index, because in a tab that
+ * was suspended between the two an older head would make a good index look so.
  */
-async function startingPoint(headBlock, ownRpc) {
-    const stored = await readStoredIndex(headBlock, ownRpc);
+async function startingPoint(readProvider, progress = () => {}) {
+    const ownRpc = retriesItself(readProvider);
+    let stored = await readStoredIndex(ownRpc);
+    let headBlock;
+    const isTooFar = ({ state }) =>
+        state?.lastIndexedBlock > headBlock + REORG_RESCAN_DEPTH;
+    for (;;) {
+        headBlock = await readWithRetry(readProvider, () =>
+            readProvider.getBlockNumber()
+        );
+        progress();
+        if (!isTooFar(stored)) {
+            break;
+        }
+        // Another tab may have replaced it by now, so look again.
+        stored = ownRpc
+            ? await readStoredIndex(ownRpc, stored.id)
+            : { state: null, id: null };
+    }
 
     let own = index;
-    if (own && own.state.lastIndexedBlock > headBlock + REORG_RESCAN_DEPTH) {
-        // Further past the head than a reorg reaches: another chain, or bad
-        // data. What eventScan read then is no better.
+    if (own && isTooFar(own)) {
         own = null;
+        // What eventScan read then is no better.
         _resetLogCache();
     }
     if (ownRpc && own?.fromWallet) {
         own = null;
     }
-    const storedId = stored?.id ?? null;
-    if (own && (!stored || own.storedId === storedId)) {
-        return { ...own, storedId };
-    }
-    return { state: stored?.state ?? emptyState(), storedId, formats: {} };
+    const start =
+        own && (!stored.state || own.storedId === stored.id)
+            ? own
+            : { state: stored.state ?? emptyState(), formats: {} };
+    return { ...start, storedId: stored.id, headBlock };
 }
 
 /**
@@ -217,11 +234,10 @@ async function startingPoint(headBlock, ownRpc) {
  * copy before it was stored, so an answer that arrives late cannot undo what
  * another tab corrected.
  */
-async function bringUpToDate(start, headBlock, readProvider, keep, progress) {
+async function bringUpToDate(start, readProvider, keep, progress) {
     for (let scans = 1; ; scans += 1) {
         const { overtaken, ...result } = await extend(
             start,
-            headBlock,
             readProvider,
             keep,
             progress
@@ -231,18 +247,19 @@ async function bringUpToDate(start, headBlock, readProvider, keep, progress) {
         if (!overtaken || scans === MAX_SCANS) {
             return result;
         }
-        start = await startingPoint(headBlock, retriesItself(readProvider));
+        start = await startingPoint(readProvider, progress);
     }
 }
 
 /**
- * Bring `start` up to `headBlock` and keep it. Only what was scanned here is
+ * Bring `start` up to its `headBlock` and keep it. Only what was scanned here is
  * stored: a tab whose node is behind cannot tell whether what it holds is still
  * on the chain. `progress` is called as answers arrive, and throws once another
  * tab has taken over the scan. `overtaken` says whether another tab has stored an
  * index since `start` was read.
  */
-async function extend(start, headBlock, readProvider, keep, progress) {
+async function extend(start, readProvider, keep, progress) {
+    const { headBlock } = start;
     let { state: next } = start;
     // A copy, because `resolveFormats` adds to it: `start` can be the index of a
     // load through our own RPC, and this one may use a wallet's.
@@ -252,7 +269,7 @@ async function extend(start, headBlock, readProvider, keep, progress) {
     const behind = next.lastIndexedBlock > headBlock;
     if (!behind) {
         next = await foldTo(headBlock, next, readProvider, progress);
-        // A format is a `textURI` READ, cached per token for the tab's lifetime.
+        // A format is a `textURI` READ, cached per token by this tab.
         // Like a creator, it holds while the token exists: before the blocks
         // that were scanned again, where the canonical chain can put different
         // content behind the id, and after them.
@@ -267,8 +284,8 @@ async function extend(start, headBlock, readProvider, keep, progress) {
     // Creator is `authorOf`, a contract read: neither NFT ABI declares an event
     // that carries one, so no fold can produce it.
     //
-    // ponytail: one call per token ever sighted, resolved once and kept on the
-    // state so a revisit costs nothing. Three tokens exist on chain 207; past a
+    // ponytail: one call per token ever sighted, kept on the state once its mint
+    // is out of reach of a reorg, so a revisit costs nothing. Three tokens exist on chain 207; past a
     // few thousand this wants a multicall rather than a call each.
     next = await resolveCreators(next, {
         authorOf: (nftAddress, tokenId) => {

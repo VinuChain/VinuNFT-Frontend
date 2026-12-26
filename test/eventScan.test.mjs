@@ -694,6 +694,43 @@ test("scanContracts: finished scans are let go of, except the one that starts fi
     assert.equal(c.asked.length, 1);
 });
 
+test("scanContracts: only finished scans of the same contract are let go of", async () => {
+    _resetLogCache();
+    const [a, b] = ["0xaa", "0xbb"].map((address) =>
+        fakeContract(HEAD_AT_AUDIT + 100, [], address)
+    );
+    const from = HEAD_AT_AUDIT - 1000;
+    const scan = (contract, fromBlock) =>
+        scanContracts([{ contract, fromBlock }], HEAD_AT_AUDIT);
+    const asks = async (contract, fromBlock) => {
+        contract.asked.length = 0;
+        await queryFilterChunked(contract, {}, fromBlock, HEAD_AT_AUDIT);
+        return contract.asked.length;
+    };
+    await scan(a, 0);
+    // A scan of another contract, and a read of history in the same one.
+    await scan(b, from);
+    await queryFilterChunked(a, {}, from + 1, HEAD_AT_AUDIT);
+    // A scan that is still running.
+    const { getLogs } = a.provider;
+    let answer;
+    const held = new Promise((resolve) => (answer = resolve));
+    a.provider.getLogs = async (params) => {
+        await held;
+        return getLogs(params);
+    };
+    const running = scan(a, from + 2);
+    const last = scan(a, from + 3);
+    a.provider.getLogs = getLogs;
+    a.asked.length = 0;
+    const joined = queryFilterChunked(a, {}, from + 2, HEAD_AT_AUDIT);
+    answer();
+    await Promise.all([running, last, joined]);
+    assert.equal(a.asked.length, 2, "the two scans' own");
+    assert.equal(await asks(b, from), 0, "the other contract's");
+    assert.equal(await asks(a, from + 1), 0, "the read of history");
+});
+
 // If the read did wait, nothing would release the call that hangs.
 test("a read that starts after a scan was stopped does not wait for it", { timeout: 20000 }, async () => {
     const later = {

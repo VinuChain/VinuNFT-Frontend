@@ -1145,6 +1145,14 @@ test("a tab that is a block behind does not bring back what another tab correcte
     assert.equal(data.get(STORED), corrected);
 });
 
+/** What the store holds. */
+function kindOf(data) {
+    const text = data.get(STORED);
+    if (text === undefined) return "nothing";
+    if (text === "broken") return text;
+    return "index" in JSON.parse(text) ? "index" : "mark";
+}
+
 test("a tab that is behind stores nothing", async (t) => {
     const data = withStorage(t);
     const provider = ownRpc();
@@ -1152,7 +1160,7 @@ test("a tab that is behind stores nothing", async (t) => {
     data.clear();
     provider.head = HEAD - 1;
     assert.equal((await loadIndex(provider)).state.lastIndexedBlock, HEAD);
-    assert.equal(data.size, 0);
+    assert.equal(kindOf(data), "mark");
 
     // So a stored index never gives way to one of fewer blocks.
     provider.head = HEAD;
@@ -1187,6 +1195,193 @@ async function race(t, { logs, head, during }) {
     provider.getLogs = getLogs;
     return { data, provider, state, reads };
 }
+
+/**
+ * The table in docs/marketplace-discovery.md. Three indexes that differ in a
+ * listing 1,000 blocks ago tell which one a load started from: this tab's own
+ * (81), another tab's (82) and one too far past the head (83).
+ */
+const withListing = (id, head = HEAD) =>
+    ownRpc({ logs: [...ALL_LOGS, listedAt(HEAD - 1000, id)], head });
+const MARK = JSON.stringify({ id: `0x${"1".repeat(32)}` });
+const OTHER_MARK = JSON.stringify({ id: `0x${"2".repeat(32)}` });
+
+async function textOf(t, provider) {
+    const data = withStorage(t);
+    await loadIndex(provider);
+    return data.get(STORED);
+}
+const sourceOf = (state) =>
+    [81, 82, 83].find((id) => `text:1:${id}` in state.listings) ?? "chain";
+
+const LOADS = [
+    ["nothing", true, 81, "a new mark"],
+    ["nothing", false, "chain", "a new mark"],
+    ["mark", true, 81, "the same"],
+    ["mark", false, "chain", "the same"],
+    ["same", true, 81, "the same"],
+    ["same", false, 81, "the same"],
+    ["another", true, 82, "the same"],
+    ["another", false, 82, "the same"],
+    ["too far", true, 81, "a new mark"],
+    ["too far", false, "chain", "a new mark"],
+    ["broken", true, 81, "a new mark"],
+    ["broken", false, "chain", "a new mark"],
+];
+
+/** This tab's index is (81), and the store holds what `holds` names. */
+async function stage(t, holds, own) {
+    const another = await textOf(t, withListing(82));
+    const tooFar = await textOf(t, withListing(83, HEAD + 500));
+    const same = await textOf(t, withListing(81));
+    const { data } = globalThis.indexedDB;
+    const texts = { mark: MARK, same, another, "too far": tooFar, broken: "broken" };
+    data.clear();
+    if (holds !== "nothing") data.set(STORED, texts[holds]);
+    if (!own) reset();
+    return { data, before: texts[holds] };
+}
+
+for (const [holds, own, startsFrom, leaves] of LOADS) {
+    test(`a load that finds "${holds}" stored, ${own ? "with" : "without"} an index of its own`, async (t) => {
+        const { data, before } = await stage(t, holds, own);
+        const provider = ownRpc();
+        const { getLogs } = provider;
+        const left = [];
+        provider.getLogs = async (filter) => {
+            left.push([kindOf(data), data.get(STORED) === before]);
+            return getLogs(filter);
+        };
+        const { state } = await loadIndex(provider);
+        assert.equal(sourceOf(state), startsFrom);
+        assert.deepEqual(
+            left[0],
+            leaves === "the same"
+                ? [holds === "mark" ? "mark" : "index", true]
+                : ["mark", false]
+        );
+        assert.equal(provider.counts.getLogs, startsFrom === "chain" ? RANGES : 1);
+        // The scan has started from what is stored now, so it replaces that.
+        assert.equal(kindOf(data), "index");
+        assert.notEqual(data.get(STORED), before);
+
+        // A node that is behind: shown as it is, and nothing is stored.
+        const stored = data.get(STORED);
+        provider.head = HEAD - 1;
+        const later = await loadIndex(provider);
+        assert.equal(sourceOf(later.state), startsFrom);
+        assert.equal(data.get(STORED), stored);
+    });
+
+    test(`a wallet's load that finds "${holds}" stored, ${own ? "with" : "without"} an index of its own`, async (t) => {
+        const { data, before } = await stage(t, holds, own);
+        const wallet = fakeProvider();
+        const { getLogs } = wallet;
+        wallet.getLogs = async (filter) => {
+            assert.equal(data.get(STORED), before);
+            return getLogs(filter);
+        };
+        const { state } = await loadIndex(wallet);
+        assert.equal(sourceOf(state), startsFrom);
+        assert.equal(data.get(STORED), before);
+    });
+}
+
+for (const [holds, scans, shows] of [
+    ["nothing", 1, 81],
+    ["another mark", 1, 81],
+    ["another", 2, 82],
+    ["broken", 1, 81],
+]) {
+    test(`a scan that ends when "${holds}" has come into the store`, async (t) => {
+        const another = await textOf(t, withListing(82));
+        await textOf(t, withListing(81));
+        const { data } = globalThis.indexedDB;
+        const texts = { "another mark": OTHER_MARK, another, broken: "broken" };
+        const provider = ownRpc();
+        const { getLogs } = provider;
+        provider.getLogs = async (filter) => {
+            const answer = await getLogs(filter);
+            if (provider.counts.getLogs === 1) {
+                data.clear();
+                if (holds !== "nothing") data.set(STORED, texts[holds]);
+            }
+            return answer;
+        };
+        const { state } = await loadIndex(provider);
+        assert.equal(provider.counts.getLogs, scans);
+        assert.equal(sourceOf(state), shows);
+        if (holds === "another") {
+            assert.equal(kindOf(data), "index");
+            assert.notEqual(data.get(STORED), another);
+            return;
+        }
+        assert.equal(data.get(STORED), texts[holds]);
+        // The tab goes on with its own index, and the next load stores one.
+        const next = await loadIndex(provider);
+        assert.equal(sourceOf(next.state), 81);
+        assert.equal(provider.counts.getLogs, 2);
+        assert.equal(kindOf(data), "index");
+    });
+}
+
+test("two first visits at once: the scan that ends first is stored, and the other goes on from it", async (t) => {
+    const data = withStorage(t);
+    const other = await openTab();
+    const [first, second] = [ownRpc(), ownRpc()];
+    let ended;
+    const { getLogs } = second;
+    second.getLogs = async (filter) => {
+        const answer = await getLogs(filter);
+        await ended;
+        return answer;
+    };
+    const late = loadIndex(second);
+    let stored;
+    ended = other(first).then(() => (stored = data.get(STORED)));
+    await ended;
+    assert.equal(kindOf(data), "index");
+    await late;
+    assert.equal(first.counts.getLogs, RANGES);
+    assert.equal(second.counts.getLogs, RANGES + 1);
+    assert.notEqual(data.get(STORED), stored);
+});
+
+test("a tab that was suspended judges a stored index by a new head", async (t) => {
+    // Before its first scan, between the head and the store, or in its scan.
+    for (const suspended of ["head", "scan"]) {
+        const data = withStorage(t);
+        await loadIndex(ownRpc());
+        reset();
+        const other = await openTab();
+        const provider = ownRpc();
+        const late = listedAt(HEAD + 129, 98);
+        const logs = [...ALL_LOGS, late];
+        const newer = ownRpc({ logs, head: HEAD + 129 });
+        let done = false;
+        const wake = async () => {
+            if (done) return;
+            done = true;
+            await other(newer);
+            provider.head = HEAD + 129;
+            provider.getLogs = newer.getLogs;
+        };
+        const { getLogs, getBlockNumber } = provider;
+        provider.getBlockNumber = async () => {
+            const head = await getBlockNumber();
+            if (suspended === "head") await wake();
+            return head;
+        };
+        provider.getLogs = async (filter) => {
+            const answer = await getLogs(filter);
+            if (suspended === "scan") await wake();
+            return answer;
+        };
+        const { state } = await loadIndex(provider);
+        assert.ok(state.listings["text:1:98"], suspended);
+        assert.equal(storedBlock(data), HEAD + 129, suspended);
+    }
+});
 
 test("an answer that arrives late does not bring back what another tab corrected", async (t) => {
     const orphan = listedAt(HEAD, 99);
@@ -1264,7 +1459,7 @@ test("an index that was deleted during a scan is not stored by it", async (t) =>
     });
     assert.equal(reads, 1);
     assert.equal(state.lastIndexedBlock, HEAD);
-    assert.equal(data.size, 0);
+    assert.equal(kindOf(data), "nothing");
 });
 
 test("an index that can be neither stored nor deleted leaves this tab its own", async (t) => {
@@ -1374,6 +1569,39 @@ test("a format is read again when the mint is replaced, although an older event 
     const second = await loadIndex(provider);
     assert.equal(second.formats["text:12"], "text/markdown");
     assert.equal(second.formats["text:1"], "text/plain", "read once and kept");
+});
+
+test("the format of a listed token goes when its last copy is burnt", async (t) => {
+    withStorage(t);
+    const listed = rawLog(
+        marketplaceIface,
+        MARKETPLACE,
+        "TokenListed",
+        [TEXT, 12, ALICE, 91, 1, WVC, ethers.utils.parseUnits("1", 18)],
+        HEAD - 400
+    );
+    const logs = [...ALL_LOGS, moved(ZERO, ALICE, 12, 1, HEAD - 500), listed];
+    const provider = ownRpc({ logs });
+    const { call } = provider;
+    let burnt = false;
+    provider.call = async (tx, ...rest) => {
+        const data = await tx.data;
+        if (burnt && data.startsWith(textIface.getSighash("textURI"))) {
+            const [id] = textIface.decodeFunctionData("textURI", data);
+            if (id.eq(12)) throw new Error("URI query for nonexistent token");
+        }
+        return call(tx, ...rest);
+    };
+    const first = await loadIndex(provider);
+    assert.equal(first.formats["text:12"], "text/markdown");
+
+    logs.push(moved(ALICE, ZERO, 12, 1, HEAD));
+    burnt = true;
+    const warm = await loadIndex(provider);
+    assert.equal(warm.formats["text:12"], null);
+    assert.equal(warm.formats["text:1"], "text/markdown");
+    withStorage(t);
+    assert.deepEqual((await loadIndex(provider)).formats, warm.formats);
 });
 
 test("the index is never kept in localStorage, which could hold a second copy", async (t) => {

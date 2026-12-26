@@ -213,15 +213,19 @@ const storedId = () => {
         return null;
     }
 };
-const store = (state, basedOn = storedId()) => storeIndex(state, basedOn);
-const read = async (headBlock, ownRpc) =>
-    (await readStoredIndex(headBlock, ownRpc))?.state ?? null;
+/** Store `state` as a load does that has just started. */
+const store = async (state) =>
+    storeIndex(state, (await readStoredIndex(true)).id);
+const read = async () => (await readStoredIndex(true)).state;
+const isMark = () =>
+    /^\{"id":"0x[0-9a-f]{32}"\}$/.test(idb.data.get(NAME)) &&
+    idb.data.size === 1;
 
 test("a stored index comes back exactly as it was", async () => {
     const state = indexAt(HEAD);
     await store(state);
     assert.equal(Object.keys(state.events).length, 15);
-    assert.deepEqual(await read(HEAD, true), state);
+    assert.deepEqual(await read(), state);
     assert.equal(idb.data.size, 1);
 });
 
@@ -237,24 +241,25 @@ test("an IndexedDB that never answers is given up on after 2 s", async (t) => {
     t.mock.timers.tick(1);
     await stored;
     // The clock stands still now, so this ends only if nothing waits again.
-    assert.equal(await read(HEAD, true), null);
+    assert.equal(await read(), null);
 });
 
 for (const step of ["open", "transaction"]) {
     test(`an answer to ${step} that comes after the 2 s changes nothing`, async (t) => {
         await store(indexAt(HEAD));
         t.mock.timers.enable({ apis: ["setTimeout"] });
-        // To this head, the index stored meanwhile would look impossible.
+        const before = idb.data.get(NAME);
         const release = idb.hold(step);
-        const reading = read(HEAD - 1000, true);
+        // It would put a mark in place of the index.
+        const reading = readStoredIndex(true, storedId());
         await settle();
         t.mock.timers.tick(2000);
-        assert.equal(await reading, null);
+        assert.deepEqual(await reading, { state: null, id: null });
         release();
         await settle();
-        assert.equal(idb.data.size, 1);
+        assert.equal(idb.data.get(NAME), before);
         _resetStore();
-        assert.ok(await read(HEAD, true));
+        assert.ok(await read());
     });
 }
 
@@ -262,11 +267,11 @@ test("with a store that is full or blocked, nothing throws and nothing is found"
     for (const fail of ["put", "open"]) {
         idb.fail = fail;
         await store(indexAt(HEAD));
-        assert.equal(await read(HEAD, true), null, fail);
+        assert.equal(await read(), null, fail);
     }
     delete globalThis.indexedDB;
     await store(indexAt(HEAD));
-    assert.equal(await read(HEAD, true), null);
+    assert.equal(await read(), null);
 });
 
 const isSale = ({ event }) => event === "TokenPurchased";
@@ -288,7 +293,7 @@ test("a corrected index that cannot be stored does not leave the old one", async
     idb.fail = "put";
     await store(indexAt(HEAD, (log) => !isSale(log)));
     idb.fail = null;
-    assert.equal(await read(HEAD - 1, true), null);
+    assert.equal(await read(), null);
 
     // One that another tab stored stays.
     await store(indexAt(HEAD));
@@ -305,9 +310,9 @@ test("an index that fits only once the old one is gone is stored", async () => {
     await store(indexAt(HEAD - 10));
     idb.room = 1.5 * idb.data.get(NAME).length;
     const before = idb.opened;
-    const { storedId: id } = await store(indexAt(HEAD));
-    assert.equal(idb.opened - before, 3, "refused, deleted, then stored");
-    assert.equal((await read(HEAD, true)).lastIndexedBlock, HEAD);
+    const { storedId: id } = await storeIndex(indexAt(HEAD), storedId());
+    assert.equal(idb.opened - before, 3, "refused, a mark, then stored");
+    assert.equal((await read()).lastIndexedBlock, HEAD);
     assert.equal(id, storedId());
 });
 
@@ -315,25 +320,24 @@ test("an index that another tab stores into the room just made stays", async () 
     await store(indexAt(HEAD));
     const other = idb.data.get(NAME);
     await store(indexAt(HEAD - 10));
-    idb.fail = "put";
+    idb.room = 1.5 * other.length;
     const last = idb.opened + 3;
     const { open } = idb;
     idb.open = () => {
         const request = open();
         if (idb.opened === last) {
-            idb.fail = null;
             idb.data.set(NAME, other);
         }
         return request;
     };
-    const { overtaken } = await store(indexAt(HEAD - 5));
+    const { overtaken } = await storeIndex(indexAt(HEAD - 5), storedId());
     assert.equal(idb.opened, last);
     assert.equal(overtaken, true);
     assert.equal(idb.data.get(NAME), other);
 });
 
 test("only a scan that started from the stored index replaces it", async () => {
-    const { storedId: first, overtaken } = await store(indexAt(HEAD), null);
+    const { storedId: first, overtaken } = await store(indexAt(HEAD));
     assert.equal(overtaken, false);
     assert.equal(first, storedId());
 
@@ -341,7 +345,7 @@ test("only a scan that started from the stored index replaces it", async () => {
     const corrected = indexAt(HEAD, (log) => !isSale(log));
     const { storedId: second } = await storeIndex(corrected, first);
     assert.notEqual(second, first);
-    for (const basedOn of [first, null]) {
+    for (const basedOn of [first, null, "0x00"]) {
         for (const block of [HEAD, HEAD + 10]) {
             assert.deepEqual(await storeIndex(indexAt(block), basedOn), {
                 storedId: basedOn,
@@ -350,7 +354,7 @@ test("only a scan that started from the stored index replaces it", async () => {
         }
     }
     assert.equal(storedId(), second);
-    assert.equal((await read(HEAD, true)).sales.length, 0);
+    assert.equal((await read()).sales.length, 0);
 
     // The next copy starts from the correction, and gets an id of its own even
     // if nothing in it is new.
@@ -371,8 +375,8 @@ test("an index that was deleted during the scan is not stored again", async () =
 test("an index takes the place of one that cannot be read", async () => {
     await store(indexAt(HEAD));
     idb.data.set(NAME, idb.data.get(NAME).slice(0, -1));
-    await storeIndex(indexAt(HEAD), null);
-    assert.equal((await read(HEAD, true)).lastIndexedBlock, HEAD);
+    await store(indexAt(HEAD));
+    assert.equal((await read()).lastIndexedBlock, HEAD);
 });
 
 /** Rewrite the stored index as a consistent one, so only `edit` is wrong. */
@@ -534,30 +538,70 @@ for (const [what, damage] of Object.entries(DOUBTFUL)) {
     test(`a stored index with ${what} is deleted, not used`, async () => {
         await store(indexAt(HEAD));
         damage();
-        assert.equal(await read(HEAD, true), null);
-        assert.equal(idb.data.size, 0);
+        assert.equal(await read(), null);
+        assert.ok(isMark());
     });
 }
 
 test("rewriting the stored index unchanged keeps it valid", async () => {
     await store(indexAt(HEAD));
     tamper(() => {});
-    assert.deepEqual(await read(HEAD, true), indexAt(HEAD));
+    assert.deepEqual(await read(), indexAt(HEAD));
 });
 
-test("an index up to 128 blocks past the head is kept, further it is deleted", async () => {
-    await store(indexAt(HEAD));
-    const found = await read(HEAD - 128, true);
-    assert.equal(found.lastIndexedBlock, HEAD);
-    assert.equal(await read(HEAD - 129, true), null);
+test("a wallet's RPC changes nothing that is stored", async () => {
+    const nothing = { state: null, id: null };
+    assert.deepEqual(await readStoredIndex(false), nothing);
     assert.equal(idb.data.size, 0);
+    await store(indexAt(HEAD));
+    assert.ok((await readStoredIndex(false)).state);
+    for (const text of [idb.data.get(NAME), "broken"]) {
+        idb.data.set(NAME, text);
+        const { state } = await readStoredIndex(false, storedId());
+        assert.equal(state, null);
+        assert.equal(idb.data.get(NAME), text);
+    }
 });
 
-test("what a wallet's RPC says never deletes the stored index", async () => {
-    await store(indexAt(HEAD));
-    assert.equal(await read(1000, false), null);
-    assert.equal(idb.data.size, 1);
-    assert.ok(await read(HEAD, false));
+test("a rejected index gives way to a mark, but not one stored in its place", async () => {
+    const { storedId: rejected } = await store(indexAt(HEAD));
+    const { storedId: other } = await store(indexAt(HEAD + 200));
+    const kept = await readStoredIndex(true, rejected);
+    assert.equal(kept.id, other);
+    assert.equal(kept.state.lastIndexedBlock, HEAD + 200);
+
+    const { state, id } = await readStoredIndex(true, other);
+    assert.equal(state, null);
+    assert.equal(id, storedId());
+    assert.ok(isMark());
+    // The next load goes on from the same mark.
+    assert.deepEqual(await readStoredIndex(true), { state: null, id });
+});
+
+test("without room even for a mark, an index that cannot be used is deleted", async () => {
+    const { storedId: id } = await store(indexAt(HEAD));
+    idb.fail = "put";
+    const found = await readStoredIndex(true, id);
+    assert.equal(found.state, null);
+    assert.equal(idb.data.size, 0);
+    idb.fail = null;
+    await storeIndex(indexAt(HEAD), found.id);
+    assert.equal(idb.data.size, 0, "this load stores nothing");
+});
+
+test("an index that came and went during a scan keeps that scan's from being stored", async () => {
+    const { id } = await readStoredIndex(true);
+    // Another tab stores its correction, and then finds no room for the next.
+    await store(indexAt(HEAD, (log) => !isSale(log)));
+    idb.fail = "put";
+    await store(indexAt(HEAD + 1, (log) => !isSale(log)));
+    idb.fail = null;
+    for (const next of [() => {}, () => readStoredIndex(true)]) {
+        await next();
+        const { overtaken } = await storeIndex(indexAt(HEAD), id);
+        assert.equal(overtaken, false);
+        assert.equal(await read(), null);
+    }
 });
 
 test("an empty creator is not kept", async () => {
@@ -789,7 +833,7 @@ const STORED_SHAPE = {
 test("the shape of the stored index changes only with its version", async () => {
     const small = await smallIndex();
     await store(small);
-    assert.deepEqual(await read(HEAD, true), small);
+    assert.deepEqual(await read(), small);
     const { index } = JSON.parse(idb.data.get(NAME));
     assert.deepEqual(
         JSON.parse(index),
@@ -806,7 +850,8 @@ test("a stored index with any field missing or wrong is deleted, not used", asyn
     const isRefused = async (edit, what) => {
         idb.data.set(NAME, good);
         tamper(({ index }) => edit(index));
-        assert.equal(await read(HEAD, true), null, what);
+        assert.equal(await read(), null, what);
+        assert.ok(isMark(), `${what}, and it is still stored`);
     };
     let checked = 0;
     for (const part of ["events", "settlements", "creators"]) {
@@ -844,9 +889,20 @@ test("a stored index with any field missing or wrong is deleted, not used", asyn
         index.creators["text:1"].creator = ethers.constants.AddressZero;
     }, "a creator with the zero address");
 
+    const { MaxUint256 } = ethers.constants;
+    const setAmount = (amount) => (index) => {
+        index.events["3694276:0:0:0"].amount = amount;
+    };
+    await isRefused(setAmount(MaxUint256.add(1).toString()), "past uint256");
+    await isRefused(setAmount("9".repeat(78)), "78 digits past uint256");
+    await isRefused(setAmount("01"), "a leading zero");
+    await isRefused((index) => {
+        index.creators["text:1"].blockNumber = 2 ** 53;
+    }, "a block that is no safe integer");
+
     idb.data.set(NAME, good);
-    tamper(() => {});
-    assert.ok(await read(HEAD, true));
+    tamper(({ index }) => setAmount(MaxUint256.toString())(index));
+    assert.ok(await read());
 });
 
 // ---------------------------------------------------------------------------
@@ -972,12 +1028,14 @@ test("a visible tab takes over after 10 s also when the clock is put back", asyn
         await advance(t, 500);
     }
     assert.equal(third.runs.length, 0);
+    // Put back again while it scans.
+    t.mock.method(Date, "now", () => now() - 7200000);
+    for (let i = 0; i < 30; i++) {
+        second.runs[0].answer();
+        await advance(t, 500);
+    }
+    assert.equal(third.runs.length, 0);
     second.runs[0].finish("ok");
-    await settle();
-    first.runs.at(-1).fail(new Error("late"));
-    await settle();
-    third.runs[0]?.finish("ok");
-    await advance(t, 500);
 });
 
 test("a visible tab takes over after 10 s without progress, and the other one stops", async (t) => {
@@ -1457,10 +1515,17 @@ for (const [what, remove] of Object.entries({
 test("trying out whether there is room leaves nothing behind", async (t) => {
     await store(indexAt(HEAD));
     const stored = idb.data.get(NAME);
+    const written = [];
+    const { set } = idb.data;
+    idb.data.set = (key, value) => {
+        if (value !== stored) written.push(key);
+        return set.call(idb.data, key, value);
+    };
     mockClock(t);
     const tab = load(openTab());
     await settle();
     tab.runs[0].finish("ok");
     await settle();
     assert.deepEqual([...idb.data], [[NAME, stored]]);
+    assert.deepEqual(written, ["probe"], "the index itself is not written");
 });

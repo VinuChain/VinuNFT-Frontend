@@ -19,11 +19,13 @@ preferentially hid the *newest* live listings.
 - `eth_getLogs` over the marketplace contract: `TokenListed`, `TokenDelisted`,
   `TokenPurchased`.
 - `eth_getLogs` over both NFT contracts: `TransferSingle` and `TransferBatch`.
-- `authorOf(tokenId)` once per token ever sighted. Creator is a contract read,
-  not an event: neither NFT ABI declares an event carrying one.
+- `authorOf(tokenId)` once per token ever sighted, and again by each load while its
+  mint is within the last 128 blocks or no creator was found. Creator is a contract
+  read, not an event: neither NFT ABI declares an event carrying one.
 - `platformFeePercentage()` on the marketplace and `royaltyInfo(tokenId, remainder)`
   on the NFT, **read at each sale's own block**, plus that sale's receipt.
-- `textURI(tokenId)` once per distinct listed text token, for its content type.
+- `textURI(tokenId)` once per distinct listed text token in each tab, for its
+  content type, and again while its mint is within the last 128 blocks.
 
 The fold is not last-writer-wins over `TokenListed`. `editListing` re-emits
 `TokenListed` under the same listing id, a purchase decrements the listed amount
@@ -159,14 +161,43 @@ scanned: the index is shown as it is, with no scan.
   it cannot tell whether that index is still what the chain says.
 
 **Which copy counts.** Each stored copy has a random id, and a scan replaces only the
-copy it started from. If another tab has stored one meanwhile, the scan stores
-nothing and reads the last blocks again on top of that one, at most three times in
-one load. So every stored copy comes from a scan that began after the copy before it
-was stored, and an answer that arrives late cannot undo what another tab corrected.
-A tab uses its own copy while the stored one is the same, or the one it was made
-from, or there is none. Reading, comparing and writing are one transaction. If a
-copy cannot be stored, the one it would have replaced is deleted. A copy that was
-deleted during a scan is not stored by it.
+copy it started from. While there is no index, a small mark with an id of its own is
+stored instead, so a scan can also tell whether an index came and went. If another
+tab has stored an index meanwhile, the scan stores nothing and reads the last blocks
+again on top of that one, at most three times in one load. So every stored copy comes
+from a scan that began after the copy before it was stored, and an answer that
+arrives late cannot undo what another tab corrected. A tab uses its own copy while
+the stored one is the same, or the one it was made from, or there is none. Reading,
+comparing and writing are one transaction. If a copy cannot be stored, the one it
+would have replaced is deleted, as far as the browser still allows that.
+
+A load reads the store first and the chain's head after. "Its own" is the index the
+tab already holds, if that is not more than 128 blocks past the head either. The
+load shows what it starts from plus the blocks it scans:
+
+| The store holds | The load starts from | Left in the store |
+| --- | --- | --- |
+| nothing | its own, else the first block | a new mark |
+| a mark, whatever its id | its own, else the first block | that mark |
+| the copy its own was stored as or made from | its own | that index |
+| another index | the stored one | that index |
+| an index more than 128 past the head | its own, else the first block | a new mark |
+| anything unusable | its own, else the first block | a new mark |
+
+When its scan ends:
+
+| The store now holds | The load shows | Stored |
+| --- | --- | --- |
+| what it started from | its result | its result, under a new id |
+| nothing, another mark or anything unusable | its result | nothing |
+| another index | a new scan on top of that one | the result of the new scan |
+| another index, for the third time | its result | nothing |
+| what it started from, but no room | its result | a mark, then its result if it now fits |
+
+Three kinds of load store nothing at the end: one whose node is behind the index it
+starts from, one through a wallet's RPC, and one whose store does not answer or has
+no room for a mark. A wallet's load starts from the same as any other, but leaves
+the store as it was in every row.
 
 **A warm index can know more than a new scan.** A fee split that was read is kept,
 although the RPC may no longer answer for the block of that sale. A scan from the

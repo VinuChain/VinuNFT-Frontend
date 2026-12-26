@@ -40,6 +40,27 @@ const scope = () =>
         firstBlocks: config.firstBlocks.v1,
     });
 
+const newId = () => ethers.utils.hexlify(ethers.utils.randomBytes(16));
+const isId = (value) => ethers.utils.isHexString(value, 16);
+
+/**
+ * What is stored while there is no index. It has an id of its own each time, so
+ * a scan that began before an index was stored and deleted again can tell.
+ */
+const markOf = (id) => JSON.stringify({ id });
+
+/** The id of the index or the mark in `text`, or null. */
+function idOf(text) {
+    try {
+        const { id } = JSON.parse(text);
+        return isId(id) ? id : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+const isMark = (text) => idOf(text) !== null && text === markOf(idOf(text));
+
 const digestOf = (builtFrom, id, index) =>
     ethers.utils.id(JSON.stringify([builtFrom, id, index]));
 
@@ -57,9 +78,12 @@ function encode({ state, id }) {
 const isRecord = (value) =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 
-const isCount = (value) => Number.isInteger(value) && value >= 0;
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+/** A uint256, written as `BigNumber.toString` does. */
 const isAmount = (value) =>
-    typeof value === "string" && /^(0|[1-9]\d{0,77})$/.test(value);
+    typeof value === "string" &&
+    /^(0|[1-9]\d*)$/.test(value) &&
+    ethers.constants.MaxUint256.gte(value);
 // As `getAddress` writes it: the fold tells owners apart by this text. It throws
 // for anything else, and `decode` then refuses the index.
 const isAddress = (value) => ethers.utils.getAddress(value) === value;
@@ -113,7 +137,10 @@ const fits = (value, shape) =>
     isRecord(value) &&
     Object.entries(shape).every(([field, isValid]) => isValid(value[field]));
 
-/** Whether `index` has every part `serialize` writes, each with valid values. */
+/**
+ * Whether `index` has every part `serialize` writes, each with valid values. It
+ * may also throw, for instance for an event of an unknown kind.
+ */
 function hasEveryPart(index) {
     const { events, settlements, creators, coverage, lastIndexedBlock } = index;
     return (
@@ -121,7 +148,6 @@ function hasEveryPart(index) {
         Object.entries(events).every(
             ([id, record]) =>
                 fits(record, EVERY_EVENT) &&
-                EVENTS.has(record.event) &&
                 fits(record, EVENTS.get(record.event)) &&
                 record.id === id &&
                 eventId(record) === id &&
@@ -159,7 +185,7 @@ function decode(text) {
         if (
             builtFrom !== scope() ||
             digest !== digestOf(builtFrom, id, index) ||
-            !ethers.utils.isHexString(id, 16) ||
+            !isId(id) ||
             !hasEveryPart(JSON.parse(index))
         ) {
             return null;
@@ -238,72 +264,90 @@ async function inStore(use) {
 }
 
 /**
- * The stored index as { state, id }, or null.
+ * What is stored, as { state, id }. Without a usable index, `state` is null and
+ * `id` is that of the mark in its place.
  *
- * One a little past `headBlock` is good: the node that answered is behind the
- * one that was scanned. Further past it than a reorg reaches, it does not fit.
- *
- * An index that does not fit is deleted if `ownRpc`. A wallet's RPC may be on
- * another chain or far behind, so its head is no reason to delete anything.
+ * An index that is not exactly as expected, or has the id `rejectedId`, is not
+ * used. If `ownRpc`, a mark takes its place, and also that of nothing at all. A
+ * wallet's RPC may be on another chain or far behind, so it changes nothing.
  */
-export async function readStoredIndex(headBlock, ownRpc) {
-    let found = null;
-    const done = await inStore((store) => {
-        const read = store.get(NAME);
-        read.onsuccess = () => {
-            const stored = decode(read.result);
-            if (
-                stored &&
-                stored.state.lastIndexedBlock <= headBlock + REORG_RESCAN_DEPTH
-            ) {
-                found = stored;
-            } else if (ownRpc && read.result !== undefined) {
-                store.delete(NAME);
-            }
-        };
-    });
-    return done ? found : null;
-}
-
-/**
- * Store `state` under a new id, in place of the stored copy its scan started
- * from: the one with the id `basedOn`, or none if that is null. If there is
- * another one or none by now, nothing is stored: `state` may hold what another
- * tab found to be gone.
- *
- * If `state` does not fit, the older copy is deleted, which may also make the
- * room: a reorg may have dropped something that is still in it.
- *
- * Returns { storedId, overtaken }: the id under which `state` is stored, or else
- * `basedOn`, and whether another tab has stored a copy since.
- */
-export async function storeIndex(state, basedOn) {
-    const id = ethers.utils.hexlify(ethers.utils.randomBytes(16));
-    const text = encode({ state, id });
-    let written = false;
-    let overtaken = false;
-    /** Whether the transaction was carried out, and `write` was part of it. */
-    const replace = async (expected, write) => {
-        written = false;
+export async function readStoredIndex(ownRpc, rejectedId = null) {
+    const nothing = { state: null, id: null };
+    const id = newId();
+    let found;
+    const look = async (discard) => {
+        found = nothing;
         const done = await inStore((store) => {
             const read = store.get(NAME);
             read.onsuccess = () => {
-                const found = decode(read.result)?.id ?? null;
-                overtaken = found !== null && found !== expected;
-                if (found === expected) {
+                const stored = decode(read.result);
+                if (stored && stored.id !== rejectedId) {
+                    found = stored;
+                } else if (isMark(read.result)) {
+                    found = { state: null, id: idOf(read.result) };
+                } else if (ownRpc) {
+                    discard(store);
+                    found = { state: null, id };
+                }
+            };
+        });
+        if (!done) {
+            found = nothing;
+        }
+        return done;
+    };
+    if (!(await look((store) => store.put(markOf(id), NAME)))) {
+        // There may be no room even for a mark. Then this load stores nothing,
+        // because its id is not there.
+        await look((store) => store.delete(NAME));
+    }
+    return found;
+}
+
+/**
+ * Store `state` under a new id, in place of the index or mark its scan started
+ * from, which has the id `basedOn`. If that is gone, nothing is stored: `state`
+ * may hold what another tab found to be gone.
+ *
+ * If `state` does not fit, a mark takes the place of the older index, or it is
+ * deleted, as far as the browser allows: a reorg may have dropped something that
+ * is still in it. That may also make the room.
+ *
+ * Returns { storedId, overtaken }: the id under which `state` is stored, or else
+ * `basedOn`, and whether another tab has stored an index since.
+ */
+export async function storeIndex(state, basedOn) {
+    const id = newId();
+    const text = encode({ state, id });
+    let overtaken = false;
+    /** Whether `write` was carried out on what has the id `expected`. */
+    const replace = async (expected, write) => {
+        let written = false;
+        const done = await inStore((store) => {
+            const read = store.get(NAME);
+            read.onsuccess = () => {
+                const current = idOf(read.result);
+                written = current !== null && current === expected;
+                overtaken =
+                    !written && current !== null && !isMark(read.result);
+                if (written) {
                     write(store);
-                    written = true;
                 }
             };
         });
         return done && written;
     };
-    const put = (store) => store.put(text, NAME);
-    const stored =
-        (await replace(basedOn, put)) ||
-        (!overtaken &&
-            (await replace(basedOn, (store) => store.delete(NAME))) &&
-            (await replace(null, put)));
+    const put = (value) => (store) => store.put(value, NAME);
+
+    let stored = await replace(basedOn, put(text));
+    if (!stored && !overtaken) {
+        const markId = newId();
+        if (await replace(basedOn, put(markOf(markId)))) {
+            stored = await replace(markId, put(text));
+        } else {
+            await replace(basedOn, (store) => store.delete(NAME));
+        }
+    }
     return { storedId: stored ? id : basedOn, overtaken };
 }
 

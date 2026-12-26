@@ -458,6 +458,16 @@ test("a reverting authorOf yields creator null, not a fabricated address", async
     assert.equal(resolved.tokens["text:1"].creator, null);
 });
 
+test("a creator is kept for a token whose transfers were not scanned", async () => {
+    // Only a scanned burn says that a token is gone.
+    const listed = ingest(emptyState(), decoded("marketplace"));
+    assert.equal(listed.tokens["text:1"].exists, null);
+    const { tokens } = await resolveCreators(listed, {
+        authorOf: async () => ALICE,
+    });
+    assert.equal(tokens["text:1"].creator, ALICE);
+});
+
 test("a failed authorOf is retried, not cached as a resolved null", async () => {
     // A throttled read is not an answer. Caching it as an ordinary null creator
     // makes every later pass skip the token — and an address-scoped hide is
