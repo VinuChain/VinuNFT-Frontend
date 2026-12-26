@@ -13,7 +13,6 @@ import {
     rawLog,
     ifaces,
     appConfig as config,
-    DEFAULT_BLOCK,
     ZERO_WORD,
 } from "./helpers/browserHarness.mjs";
 
@@ -23,7 +22,9 @@ const {
     LISTINGS_PAGE_SIZE: PAGE_SIZE,
 } = await import("../src/common/marketplaceDiscovery.js");
 
-const HEAD = parseInt(DEFAULT_BLOCK, 16);
+// Just above the newest fixture log, so the paced scan is a few ranges and each
+// test doesn't wait 12 s for it. marketplaceIndex.test.mjs keeps the full scan.
+const HEAD = 3100100;
 const TEXT = config.contractAddresses.v1.text;
 const MARKETPLACE = config.contractAddresses.v1.marketplace;
 const WVC = config.tokens.wvc.address;
@@ -240,6 +241,7 @@ async function openMarketplace({ logs = MIXED_LOGS, failLogs = false } = {}) {
     const page = await context.newPage();
     const misses = [];
     const counts = { eth_getLogs: 0 };
+    const served = new Set();
     const chain = { head: HEAD };
 
     await routeOffline(page, origin, {
@@ -250,7 +252,9 @@ async function openMarketplace({ logs = MIXED_LOGS, failLogs = false } = {}) {
                 RECEIPTS[body.params[0]] ?? null,
             eth_getLogs: (body) => {
                 counts.eth_getLogs += 1;
-                return answerLogs(logs, body);
+                const answer = answerLogs(logs, body);
+                answer.forEach((log) => served.add(log));
+                return answer;
             },
         },
     });
@@ -266,6 +270,13 @@ async function openMarketplace({ logs = MIXED_LOGS, failLogs = false } = {}) {
         .locator(".marketplace-listings__count, .notification.is-danger")
         .first()
         .waitFor({ timeout: 60000 });
+    if (!failLogs) {
+        assert.equal(
+            served.size,
+            logs.length,
+            "a fixture log is outside the scanned range"
+        );
+    }
 
     return { page, context, misses, counts, chain };
 }
