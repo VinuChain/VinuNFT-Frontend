@@ -49,6 +49,19 @@ const VC = config.nativeCurrency.symbol;
 const formatVc = (amount) =>
     ethers.utils.formatUnits(amount, config.nativeCurrency.decimals);
 
+// A network fee to two significant digits, for reading only. It is rounded up,
+// so it is never lower than the quote, and it keeps its whole part whatever its
+// size.
+const formatFee = (fee) => {
+    const dropped = Math.min(
+        Math.max(fee.toString().length - 2, 0),
+        config.nativeCurrency.decimals
+    );
+    const unit = ethers.BigNumber.from(10).pow(dropped);
+    const rounded = fee.add(unit).sub(1).div(unit).mul(unit);
+    return formatVc(rounded).replace(/\.0$/, "");
+};
+
 const STATE_LABELS = {
     done: "Done",
     current: "Next",
@@ -708,7 +721,7 @@ export default function BuyModal({
                         <p className="notification is-danger mt-4" role="alert">
                             <b>Error</b>: Insufficient balance.{" "}
                             {plan.needsWrap && quote?.fees
-                                ? `You also need about ${formatVc(
+                                ? `You also need about ${formatFee(
                                       quote.fees.wrap.add(quote.fees.later)
                                   )} ${VC} for the network fees of all the steps. `
                                 : ""}
@@ -748,9 +761,9 @@ export default function BuyModal({
                                     {step.id === "wrap" && plan.needsWrap ? (
                                         <p className="is-size-7">
                                             {quote?.fees
-                                                ? `Network fee: about ${formatVc(
+                                                ? `Network fee: about ${formatFee(
                                                       quote.fees.wrap
-                                                  )} ${VC}. The steps after it cost up to about ${formatVc(
+                                                  )} ${VC}. The steps after it cost up to about ${formatFee(
                                                       quote.fees.later
                                                   )} ${VC} more.`
                                                 : quoteFailed
