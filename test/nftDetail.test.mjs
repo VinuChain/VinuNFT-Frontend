@@ -585,10 +585,6 @@ test(
         // between the page load and the media request.
         const { server, origin } = await startStaticServer();
         const browser = await chromium.launch();
-        const AUTHOR_OF = ethers.utils
-            .id("authorOf(uint256)")
-            .slice(0, 10)
-            .toLowerCase();
         const CID = "QmRaceCanary";
         let releaseAuthor;
         const authorHeld = new Promise((resolve) => {
@@ -681,10 +677,6 @@ test(
         // closed and offers its Retry instead.
         const { server, origin } = await startStaticServer();
         const browser = await chromium.launch();
-        const AUTHOR_OF = ethers.utils
-            .id("authorOf(uint256)")
-            .slice(0, 10)
-            .toLowerCase();
         const CID = "QmUncheckedCreator";
         try {
             const answers = nftPageAnswers({
@@ -885,7 +877,6 @@ test(
     async () => {
         const { server, origin } = await startStaticServer();
         const browser = await chromium.launch();
-        const AUTHOR_OF = ethers.utils.id("authorOf(uint256)").slice(0, 10);
         try {
             const answers = nftPageAnswers({ id: 1 });
             const page = await browser.newPage();
