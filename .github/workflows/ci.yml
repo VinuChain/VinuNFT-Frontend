@@ -30,9 +30,10 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
-    # Every check has its own limit, so one that hangs fails by itself and the
-    # rest still run. This limit is above all of those together (41 minutes) and
-    # only matters if the checkout, the setup or a cache step hangs.
+    # Every step below the setup has its own limit, except the two cache steps,
+    # so one that hangs fails by itself and the rest still run. This limit is
+    # above all of those together (44 minutes) and only matters if the checkout,
+    # the setup or a cache step hangs.
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
@@ -60,7 +61,7 @@ jobs:
       - name: Build (fails past a 10 minute ceiling)
         id: build
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: time timeout 600 yarn build
+        run: time timeout -k 5s 600 yarn build
       # Must run after the build: the policy is injected into public/ by
       # add_csp.js, so before it there is nothing to check and the CSP tests
       # skip themselves.
@@ -73,6 +74,7 @@ jobs:
       - name: Require the production build
         id: public
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 1
         run: |
           if [ ! -f public/index.html ]; then
             echo "::error::public/index.html is missing after the build"
@@ -81,6 +83,7 @@ jobs:
       - name: Read the Playwright version
         id: playwright
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 1
         run: |
           version=$(node -p "require('playwright-core/package.json').version")
           if ! [[ $version =~ ^[0-9]+\.[0-9]+ ]]; then
@@ -123,6 +126,8 @@ jobs:
           pids=()
           stop() {
             trap '' INT TERM
+            # The signal can land between starting a shard and noting its pid.
+            [[ " ${pids[*]} " == *" $! "* ]] || pids+=($!)
             for signal in INT KILL; do
               kill -s "$signal" -- "${pids[@]/#/-}" 2>/dev/null || true
               for ((t = 0; t < 8; t++)); do
@@ -146,4 +151,5 @@ jobs:
       # Its own step, so the output is there after a timeout or a cancel too.
       - name: Output of the rendered checks, shard by shard
         if: always() && steps.rendered.outcome != 'skipped'
+        timeout-minutes: 1
         run: cat "$RUNNER_TEMP"/rendered-?.log
