@@ -180,7 +180,7 @@ with.
 In CI all of this runs in one job, `frontend`. A failed check does not stop the
 others, so one run shows every problem; only the checks that need the build are
 skipped when the build fails. Every step after the setup has its own time limit,
-except the two cache steps, so a check that hangs fails by itself. Those limits
+except the four cache steps, so a check that hangs fails by itself. Those limits
 add up to 44 minutes; the job's limit of 50 leaves 6 for the checkout, the setup
 and the cache steps. `verify:rendered` is split into four shards that run side
 by side on the same runner, against the build that job just made.
