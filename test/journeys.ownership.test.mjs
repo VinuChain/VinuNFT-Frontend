@@ -1568,6 +1568,112 @@ test("a missing owner balance ends loading and can be checked again", { skip: !h
     }
 });
 
+const vaultMetadataURI = `data:application/json;base64,${Buffer.from(
+    JSON.stringify({ name: null, description: null })
+).toString("base64")}`;
+const vaultCardsSelector =
+    '[role="link"][aria-label^="View text NFT #"], [role="link"][aria-label^="View image NFT #"]';
+const balanceSelector = new ethers.utils.Interface([
+    "function balanceOf(address,uint256) view returns (uint256)",
+]).getSighash("balanceOf");
+
+function vaultFixture(textOwned, imageOwned) {
+    const balances = ["text", "image"].flatMap((type) =>
+        Array.from({ length: 60 }, (_, index) => ({
+            to: type,
+            fn: "balanceOf",
+            args: [TEST_ACCOUNT, index + 1],
+            returns: [(type === "text" ? textOwned : imageOwned).includes(index + 1) ? 1 : 0],
+        }))
+    );
+    return {
+        reads: Object.keys(chainAnswers(balances)),
+        answers: chainAnswers([
+            { to: "text", fn: "lastTokenId", returns: [60] },
+            { to: "image", fn: "lastTokenId", returns: [60] },
+            ...["text", "image"].flatMap((type) => [
+                { to: type, fn: "authorOf", returns: [TEST_ACCOUNT] },
+                { to: type, fn: "uri", returns: [vaultMetadataURI] },
+            ]),
+            ...balances,
+        ]),
+    };
+}
+
+const vaultCards = (page) =>
+    page.locator(vaultCardsSelector).evaluateAll((cards) =>
+        cards.map((card) => card.getAttribute("aria-label"))
+    );
+
+// The wallet can connect before the reader switches. Count both transports
+// so an early public read and its wallet repeat cannot look like a single read.
+const vaultReads = async (page, publicCalls) =>
+    [...publicCalls, ...(await walletCalls(page))].flatMap((call) => {
+        const target = String(call.params?.[0]?.to ?? "").toLowerCase();
+        const data = String(call.params?.[0]?.data ?? "").toLowerCase();
+        return call.method === "eth_call" && data.startsWith(balanceSelector)
+            ? [`${target}:${data}`]
+            : [];
+    });
+
+async function openVault(page, answers) {
+    const publicCalls = [];
+    await installMockWallet(page, { chain: { answers, blockNumber: BLOCK } });
+    await routeOffline(page, origin, {
+        rpc: {
+            eth_call: (body) => {
+                publicCalls.push(body);
+                return answerCall(answers, body);
+            },
+        },
+    });
+    await page.goto(origin + "/vault/", { waitUntil: "domcontentloaded" });
+    await connectWallet(page);
+    return publicCalls;
+}
+
+test(
+    "vault scrolls 40, 80 and 120 cards in order, and scans sparse and empty ownership once",
+    { skip: !hasBuild },
+    async () => {
+        const all = Array.from({ length: 60 }, (_, i) => i + 1);
+        for (const [textOwned, imageOwned] of [
+            [all, all],
+            [[60, 1], [2]],
+            [[], []],
+        ]) {
+            const { answers, reads } = vaultFixture(textOwned, imageOwned);
+            const context = await browser.newContext();
+            try {
+                const page = await context.newPage();
+                const publicCalls = await openVault(page, answers);
+                const expected = Array.from({ length: 60 }, (_, i) => 60 - i).flatMap((id) => [
+                    ...(textOwned.includes(id) ? [`View text NFT #${id}`] : []),
+                    ...(imageOwned.includes(id) ? [`View image NFT #${id}`] : []),
+                ]);
+                if (expected.length === 120) {
+                    for (const count of [40, 80, 120]) {
+                        await page.waitForFunction(
+                            ([target, selector]) => document.querySelectorAll(selector).length >= target,
+                            [count, vaultCardsSelector]
+                        );
+                        assert.deepEqual(await vaultCards(page), expected.slice(0, count));
+                        if (count < expected.length) await page.mouse.wheel(0, 100000);
+                    }
+                }
+                await page.getByText("That's all folks!", { exact: true }).waitFor();
+                assert.deepEqual(await vaultCards(page), expected);
+                const calls = await vaultReads(page, publicCalls);
+                assert.equal(calls.length, reads.length,
+                    `${calls.length} balance reads for ${new Set(calls).size} distinct IDs`);
+                assert.deepEqual(calls.sort(), reads.sort());
+            } finally {
+                await context.close();
+            }
+        }
+    }
+);
+
 test("vault retries a later batch without losing or reading earlier cards again", { skip: !hasBuild }, async () => {
     const answers = chainAnswers([
         { to: "text", fn: "lastTokenId", returns: [21] },
