@@ -1616,7 +1616,7 @@ const vaultReads = async (page, publicCalls) =>
             : [];
     });
 
-async function openVault(page, answers) {
+async function openVault(page, answers, hold) {
     const publicCalls = [];
     await installMockWallet(page, { chain: { answers, blockNumber: BLOCK } });
     await routeOffline(page, origin, {
@@ -1628,9 +1628,91 @@ async function openVault(page, answers) {
         },
     });
     await page.goto(origin + "/vault/", { waitUntil: "domcontentloaded" });
+    if (hold) await holdRead(page, hold);
     await connectWallet(page);
     return publicCalls;
 }
+
+test("scrolling while a sparse vault batch is pending does not restart its reads", { skip: !hasBuild }, async () => {
+    // The first twelve cards are enough to scroll, but not enough to stop
+    // the automatic scan. The second twelve would stop it without the scroll.
+    const owned = [60, 40].flatMap((last) =>
+        Array.from({ length: 12 }, (_, i) => last - i)
+    );
+    const { answers, reads } = vaultFixture([...owned, 1], []);
+    const context = await browser.newContext({ viewport: { width: 1280, height: 500 } });
+    try {
+        const page = await context.newPage();
+        const held = callKey("text", "balanceOf", [TEST_ACCOUNT, 40], [1]);
+        const publicCalls = await openVault(page, answers, held);
+        await page.waitForFunction(() => window.readStarted);
+        assert.equal((await vaultCards(page)).length, 12);
+        await page.mouse.wheel(0, 100000);
+        await page.waitForFunction(() =>
+            window.scrollY > 0 && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1
+        );
+        await releaseRead(page);
+        await page.getByText("That's all folks!", { exact: true }).waitFor();
+        assert.deepEqual(await vaultCards(page), [...owned, 1].map((id) => `View text NFT #${id}`));
+        const calls = await vaultReads(page, publicCalls);
+        assert.equal(calls.length, reads.length, `${calls.length} reads for ${new Set(calls).size} IDs`);
+        assert.deepEqual(calls.sort(), reads.sort());
+    } finally {
+        await context.close();
+    }
+});
+
+test("the vault starts once after a delayed wallet network check and returns to the public reader", { skip: !hasBuild }, async () => {
+    const all = Array.from({ length: 60 }, (_, i) => i + 1);
+    const { answers } = vaultFixture(all, all);
+    const context = await browser.newContext();
+    try {
+        const page = await context.newPage();
+        const publicCalls = await openVault(page, answers, "eth_chainId");
+        await page.waitForFunction(() => window.readStarted);
+        // On the old page the public scan can finish before the network
+        // check. On the new page the pending state is visible instead.
+        const batchReady = () => page.waitForFunction(
+            (selector) => document.querySelectorAll(selector).length === 40,
+            vaultCardsSelector
+        );
+        await page.waitForFunction((selector) =>
+            document.body.innerText.includes("Checking wallet network") ||
+            document.querySelectorAll(selector).length === 40, vaultCardsSelector
+        );
+        await releaseRead(page);
+        await walletRead(page, callKey("text", "balanceOf", [TEST_ACCOUNT, 60], [1]));
+        await batchReady();
+        const first = await vaultReads(page, publicCalls);
+        assert.equal(first.length, 40, `${first.length} reads for ${new Set(first).size} IDs`);
+        assert.equal(new Set(first).size, 40);
+        assert.equal((await vaultReads(page, [])).length, 40);
+
+        // A later provider whose network cannot be confirmed must use the
+        // public reader. Keep the old wallet's ownership out while it waits.
+        await page.evaluate(() => {
+            const wallet = window.ethereum;
+            const request = wallet.request.bind(wallet);
+            const held = new Promise((resolve) => (window.resumeNetwork = resolve));
+            wallet.request = async (args) => {
+                if (["eth_chainId", "net_version"].includes(args.method)) {
+                    await held;
+                    throw Object.assign(new Error("Network unavailable"), { code: -32603 });
+                }
+                return request(args);
+            };
+        });
+        await changeAccount(page, TEST_ACCOUNT);
+        await page.getByText(/Checking wallet network/).waitFor();
+        assert.deepEqual(await vaultCards(page), []);
+        await page.evaluate(() => window.resumeNetwork());
+        await batchReady();
+        assert.equal((await vaultReads(page, [])).length, 40, "no more reads through the old wallet");
+        assert.deepEqual((await vaultReads(page, publicCalls)).sort(), [...first, ...first].sort());
+    } finally {
+        await context.close();
+    }
+});
 
 test(
     "vault scrolls 40, 80 and 120 cards in order, and scans sparse and empty ownership once",

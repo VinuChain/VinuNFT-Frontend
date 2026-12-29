@@ -16,8 +16,8 @@ import "bulma-extensions/dist/css/bulma-extensions.min.css";
 import "../styles/globals.css";
 
 export default function Vault() {
-    const [readProvider] = useReadProvider();
     const [walletProvider] = useWalletProvider();
+    const [readProvider] = useReadProvider(walletProvider);
     const [session, setSession] = useState(null);
     const [, setStandardError] = useRecoilState(standardErrorState);
     const [limit, setLimit] = useState(20);
@@ -45,7 +45,7 @@ export default function Vault() {
         setSession(null);
         setFailed(false);
         setLimit(20);
-        if (!walletProvider) return;
+        if (!walletProvider || !readProvider) return;
         let active = true;
         async function start() {
             try {
@@ -81,11 +81,12 @@ export default function Vault() {
         };
     }, [walletProvider, readProvider, attempt]);
 
-    // Only start another batch once the previous ownership answers are in.
-    // Never publish a batch (or its error) to a newer wallet session.
+    // Scrolling can raise the limit while a sparse batch is in flight. Keep
+    // that batch running until the session changes or it returns its cards.
+    const needsBatch =
+        !failed && current && !current.done && current.cards.length < limit;
     useEffect(() => {
-        if (failed || !current || current.done || current.cards.length >= limit)
-            return;
+        if (!needsBatch) return;
         let active = true;
         const { collections, offset, address } = current;
         const end = offset + 20;
@@ -120,7 +121,7 @@ export default function Vault() {
         return () => {
             active = false;
         };
-    }, [current, limit, failed]);
+    }, [current, needsBatch]);
 
     return (
         <div>
@@ -136,6 +137,8 @@ export default function Vault() {
                         <p className="has-text-centered">
                             Connect a wallet to view owned NFTs
                         </p>
+                    ) : !readProvider ? (
+                        <p>Checking wallet network…</p>
                     ) : !current ? (
                         !failed && <p>Loading...</p>
                     ) : (

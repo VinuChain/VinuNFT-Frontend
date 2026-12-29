@@ -184,6 +184,7 @@ function useListingRefresh({
             return null;
         }
 
+        const sellerReads = [];
         async function readListings() {
             let count;
             try {
@@ -224,12 +225,13 @@ function useListingRefresh({
             const sellers = new Set(listings.map(({ seller }) => seller));
             sellers.delete(ethers.constants.AddressZero);
             for (const seller of sellers) {
-                balanceOf(seller).then((balance) => {
+                const read = balanceOf(seller);
+                sellerReads.push(read);
+                read.then((balance) => {
                     if (!current) return;
                     setView((previous) => ({
                         ...previous,
                         balances: { ...previous.balances, [seller]: balance },
-                        sellerFailed: previous.sellerFailed || balance == null,
                     }));
                 });
             }
@@ -239,9 +241,16 @@ function useListingRefresh({
         }
 
         Promise.all([readOwner(), readListings()]).then(
-            ([ownerError, listingError]) => {
+            async ([ownerError, listingError]) => {
                 const error = ownerError || listingError;
-                publish({ error, ready: !error, retrying: false });
+                // The owner's availability depends only on their balance and
+                // all rows. Keep the retry in place for other sellers too.
+                publish({ error, ready: !error });
+                const balances = await Promise.all(sellerReads);
+                publish({
+                    sellerFailed: balances.includes(null),
+                    retrying: false,
+                });
             }
         );
         return () => {

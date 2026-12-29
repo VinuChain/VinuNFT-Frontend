@@ -2292,6 +2292,85 @@ test(
     }
 );
 
+test("a seller balance retry stays mounted until its read finishes", { skip: !hasBuild }, async () => {
+    const answers = buyFixture({
+        listings: [{ paymentToken: "wvc", price: PRICE, seller: SELLER, amount: 4 }],
+        balances: { [SELLER]: 2, [TEST_ACCOUNT]: 5 },
+    });
+    const dataFor = (account, amount) => Object.keys(chainAnswers([{
+        to: "text", fn: "balanceOf", args: [account, 1], returns: [amount],
+    }]))[0].split(":")[1];
+    const sellerBalance = dataFor(SELLER, 2);
+    const ownerBalance = dataFor(TEST_ACCOUNT, 5);
+    const count = ethers.utils.id("listingCount(address,uint256)").slice(0, 10);
+    const row = ethers.utils.id("listings(address,uint256,uint256)").slice(0, 10);
+    const { page, context, errors } = await openNft(
+        { ...answers, ...paymentBalance("0") }, {}, undefined, undefined,
+        async (page) => page.evaluate(({ sellerBalance, ownerBalance, count, row }) => {
+            const wallet = window.ethereum;
+            const original = wallet.request.bind(wallet);
+            let sellerReads = 0;
+            const completed = new Set();
+            window.__sellerRetryGate = new Promise((resolve) => {
+                window.__releaseSellerRetry = resolve;
+            });
+            wallet.request = async (args) => {
+                const result = await original(args);
+                const data = args.params?.[0]?.data ?? "";
+                if (args.method === "eth_call" && data === sellerBalance) {
+                    sellerReads += 1;
+                    if (sellerReads === 1) {
+                        throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 });
+                    }
+                    if (sellerReads === 2) {
+                        window.__sellerRetryStarted = true;
+                        await window.__sellerRetryGate;
+                        window.__sellerRetryReturned = true;
+                    }
+                }
+                if (window.__sellerRetryTestArmed && args.method === "eth_call") {
+                    if (data === ownerBalance) completed.add("owner");
+                    if (data.startsWith(count)) completed.add("count");
+                    if (data.startsWith(row)) completed.add("row");
+                    window.__ordinaryRetryReadsReturned = completed.size === 3;
+                }
+                return result;
+            };
+        }, { sellerBalance, ownerBalance, count, row })
+    );
+    const region = page.getByRole("region", { name: "Listings" });
+    const retry = region.getByRole("button", { name: "Check again for listings and balance" });
+    const tag = page.getByText(/^Partially fulfillable/);
+    try {
+        await waitForTextMatch(region, /A seller balance could not be read/);
+        await retry.waitFor();
+        assert.equal(await tag.count(), 0);
+        await page.evaluate(() => {
+            window.__sellerRetryTestArmed = true;
+        });
+        await retry.focus();
+        await retry.click();
+        await page.waitForFunction(() => window.__sellerRetryStarted === true);
+        await page.waitForFunction(() => window.__ordinaryRetryReadsReturned === true);
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await retry.count(), 1, "retry stays mounted");
+        assert.equal(await retry.getAttribute("aria-disabled"), "true");
+        assert.equal(await retry.evaluate((button) => button === document.activeElement), true);
+        assert.match(await region.innerText(), /Loading listings/);
+        assert.equal(await tag.count(), 0);
+
+        await page.evaluate(() => window.__releaseSellerRetry());
+        await page.waitForFunction(() => window.__sellerRetryReturned === true);
+        await tag.waitFor();
+        assert.match(await tag.innerText(), /2 available/);
+        await retry.waitFor({ state: "detached" });
+        assert.equal(await region.evaluate((node) => node === document.activeElement), true);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
 // A wallet change reads the creator twice: through the old provider, then the
 // new one. `older` and `newer` say how each ends; the older one ends last.
 async function overlapCreatorReads(page, older, newer) {
