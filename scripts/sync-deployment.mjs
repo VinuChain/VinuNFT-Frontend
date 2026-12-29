@@ -90,15 +90,23 @@ const generationContracts = (section) => {
     );
     return body ? [...body[1].matchAll(/(\w+)\s*:/g)].map((m) => m[1]) : [];
 };
+const contracts = record.contracts ?? {};
 const missing = generationContracts("contractAddresses").filter(
-    (name) => !record.contracts?.[name]
+    (name) => !Object.hasOwn(contracts, name)
 );
 if (missing.length) {
     problems.push(
         `record names no ${missing.join(", ")} contract, but src/config.js ${generation} has ${missing.length === 1 ? "it" : "them"} — ` +
             `a partial sync leaves the omitted contract on the previous generation`
     );
+} else if (!Object.keys(contracts).length) {
+    problems.push(`record names no contracts for ${generation}`);
 }
+const entries = Object.entries(contracts).filter(([key, entry]) => {
+    if (entry) return true;
+    problems.push(`${key}: missing contract entry in record`);
+    return false;
+});
 
 const jsFiles = (dir) =>
     readdirSync(dir).flatMap((entry) => {
@@ -110,7 +118,7 @@ const sources = jsFiles(resolve(root, "src")).map((f) => [f, readFileSync(f, "ut
 
 const writes = [];
 
-for (const [key, entry] of Object.entries(record.contracts ?? {})) {
+for (const [key, entry] of entries) {
     const { contractName } = entry;
     const artifactPath = resolve(
         artifactsRoot,
@@ -166,7 +174,7 @@ const replaceInSection = (section, key, value, quoted) => {
     }
     configSrc = configSrc.replace(re, `$1${quoted ? `"${value}"` : value}`);
 };
-for (const [key, entry] of Object.entries(record.contracts)) {
+for (const [key, entry] of entries) {
     replaceInSection("contractAddresses", key, entry.address, true);
     replaceInSection("firstBlocks", key, entry.firstBlock, false);
 }
