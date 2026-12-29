@@ -30,19 +30,26 @@ function request(body, remoteAddress = "203.0.113.10") {
 }
 
 async function post(wallet, payload, auth, onPin = () => {}) {
+    const res = response();
+    const { fetch } = globalThis;
+    const { PINATA_API_JWT, PINATA_ALLOWED_UPLOAD_ADDRESSES } = process.env;
+    const { warn, info } = console;
     process.env.PINATA_API_JWT = "pinata.jwt.secret";
     process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES = wallet.address;
     globalThis.fetch = async () => {
         onPin();
         return { ok: true, status: 200, text: async () => '{"IpfsHash":"QmOk"}' };
     };
-    const res = response();
-    const warn = console.warn, info = console.info;
     console.warn = () => {}; console.info = () => {};
     try {
         await handler(request({ ...payload, auth }), res);
     } finally {
         console.warn = warn; console.info = info;
+        globalThis.fetch = fetch;
+        for (const [key, value] of Object.entries({ PINATA_API_JWT, PINATA_ALLOWED_UPLOAD_ADDRESSES })) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
     }
     return res;
 }
