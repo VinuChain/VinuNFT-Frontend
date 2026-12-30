@@ -35,6 +35,7 @@ const defaultValues = {
     amount: 1,
     price: "0.1", // Important: this is a string, not a number. That's because Ether prices are strings
 };
+const disabledStyle = { opacity: 0.5, cursor: "not-allowed" };
 
 export default function ListModal({
     nftType,
@@ -188,6 +189,12 @@ export default function ListModal({
     // Approvals mined from here, so a read from before one can't undo it.
     const approvalsMined = useRef({});
     const [walletProvider] = useWalletProvider();
+    // A provider refresh temporarily clears the address. Remember it only
+    // for the footer's identity, never for approval or ownership checks.
+    const lastSeller = useRef(null);
+    React.useLayoutEffect(() => {
+        if (walletAddress) lastSeller.current = walletAddress;
+    }, [walletAddress]);
 
     const approveMarketplace = async () => {
         if (currentWalletProvider() !== walletProvider) return;
@@ -437,7 +444,10 @@ export default function ListModal({
             </section>
             {/* A press begun on one account cannot finish on another.
                 Keep the same control for approval retries on this account. */}
-            <footer key={walletAddress} className="modal-card-foot">
+            <footer
+                key={walletAddress ?? lastSeller.current}
+                className="modal-card-foot"
+            >
                 {approval === undefined || approval === "failed" ? (
                     // Not `disabled`: it has the focus after "Check again", and
                     // a disabled button would drop it.
@@ -451,19 +461,16 @@ export default function ListModal({
                         }
                         aria-disabled={!approval}
                         onClick={approval ? retryApproval : undefined}
-                        style={
-                            approval
-                                ? undefined
-                                : { opacity: 0.5, cursor: "not-allowed" }
-                        }
+                        style={approval ? undefined : disabledStyle}
                     >
                         {approval ? "Check again" : "Checking your approval..."}
                     </button>
                 ) : !approval ? (
                     <button
                         className="button is-black"
-                        disabled={!mayApprove}
+                        aria-disabled={!mayApprove}
                         onClick={mayApprove ? approveMarketplace : undefined}
+                        style={mayApprove ? undefined : disabledStyle}
                     >
                         Approve Marketplace
                     </button>
@@ -474,11 +481,7 @@ export default function ListModal({
                         onClick={
                             listDisabled ? undefined : handleSubmit(closeModal)
                         }
-                        style={
-                            listDisabled
-                                ? { opacity: 0.5, cursor: "not-allowed" }
-                                : undefined
-                        }
+                        style={listDisabled ? disabledStyle : undefined}
                     >
                         List
                     </button>

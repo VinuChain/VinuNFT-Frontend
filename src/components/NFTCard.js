@@ -55,6 +55,10 @@ export default function NFTCard({ id, type }) {
     // A card lives in a grid: one token whose media is gone must state its own
     // failure rather than take over the page-level error banner for all of them.
     const [mediaError, setMediaError] = useState(null);
+    const [creatorError, setCreatorError] = useState(null);
+    const previewError = creatorError
+        ? "Creator unavailable, media not checked"
+        : mediaError;
     const [_, setStandardError] = useRecoilState(standardErrorState);
 
     const contractAddress = config.contractAddresses.v1[type];
@@ -109,6 +113,12 @@ export default function NFTCard({ id, type }) {
             const author = await contract.authorOf(id);
             if (read !== cardReads.current) return;
             setTokenAuthor(author);
+            if (creatorError) {
+                setCreatorError(null);
+                setStandardError((message) =>
+                    message === creatorError ? null : message
+                );
+            }
             // Only on a read that landed. A failed one leaves the decision
             // open: an unknown creator is not a creator no entry names, and
             // treating it as one lets a flaky RPC response fetch media that
@@ -123,10 +133,13 @@ export default function NFTCard({ id, type }) {
                 setExists(false);
             } else {
                 console.log(e);
-                setStandardError(formatError(e));
-                // Not a skeleton forever: the card states its own failure,
-                // exactly as it does for unreachable media.
-                setMediaError("Creator unavailable, media not checked");
+                // Other cards and URI reads can report the same RPC error.
+                // A successful creator retry clears only this card's message.
+                const message = `Could not read the creator of ${type} NFT #${id}. ${formatError(
+                    e
+                )}`;
+                setCreatorError(message);
+                setStandardError(message);
             }
         }
     };
@@ -211,9 +224,9 @@ export default function NFTCard({ id, type }) {
             <div style={styles.cardPreview}>
                 {policyStatus ? (
                     <ContentNotice status={policyStatus} compact />
-                ) : mediaError ? (
+                ) : previewError ? (
                     <p className="nft-media-unavailable nft-muted">
-                        {mediaError}
+                        {previewError}
                     </p>
                 ) : type === "image" ? (
                     <img
@@ -248,8 +261,8 @@ export default function NFTCard({ id, type }) {
                                 : tokenData?.name ||
                                   (tokenData ? (
                                       "Untitled"
-                                  ) : mediaError ? (
-                                      mediaError
+                                  ) : previewError ? (
+                                      previewError
                                   ) : (
                                       <Skeleton />
                                   ))}
@@ -277,7 +290,7 @@ export default function NFTCard({ id, type }) {
                         ""
                     ) : tokenData ? (
                         tokenData.description ?? ""
-                    ) : mediaError ? (
+                    ) : previewError ? (
                         ""
                     ) : (
                         <Skeleton />

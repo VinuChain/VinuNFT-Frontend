@@ -48,18 +48,26 @@ export function ListingEditor({
 
     const [checkError, setCheckError] = React.useState(null);
     const pending = React.useRef(null);
-    // Dismissing the draft or changing what is being checked cancels the
-    // read. Never cancel a transaction that has already reached the wallet.
+    // A dismissed draft or a different wallet cannot finish this check.
     React.useLayoutEffect(
         () => () => {
             pending.current = null;
         },
-        [listing, balance, availableAmount, walletProvider]
+        [walletProvider, nftType, nftId]
     );
     const setStandardError = useSetRecoilState(standardErrorState);
 
     const { id: listingId, amount: oldAmount, price: oldPrice } = listing;
     const paymentToken = tokenAddressToId[listing.paymentToken];
+    // Refreshes rebuild every row. Only changes to the offer matter for
+    // price edits. Quantity edits also depend on the current availability.
+    React.useLayoutEffect(() => {
+        if (pending.current) pending.current.changed = true;
+    }, [listingId, oldAmount, oldPrice, listing.seller, listing.paymentToken]);
+    React.useLayoutEffect(() => {
+        if (pending.current?.editsAmount) pending.current.changed = true;
+    }, [balance, availableAmount]);
+
     const edit = async (newAmount, newPrice) => {
         if (newAmount === null && newPrice === null) {
             setCheckError("Please enter an amount or a price.");
@@ -84,7 +92,7 @@ export function ListingEditor({
             walletProvider
         );
 
-        const request = {};
+        const request = { editsAmount: newAmount !== null };
         pending.current = request;
         const current = () =>
             pending.current === request &&
@@ -97,15 +105,24 @@ export function ListingEditor({
                 listingId
             );
         } catch (error) {
-            if (current())
+            if (current()) {
+                pending.current = null;
                 setCheckError(
                     `Could not check the listing before editing: ${formatError(
                         error
                     )}`
                 );
+            }
             return;
         }
         if (!current()) return;
+        pending.current = null;
+        if (request.changed) {
+            setCheckError(
+                "The listing or balance changed during the check. Review your edit and try again."
+            );
+            return;
+        }
         if (
             listingInfo.seller !== listing.seller ||
             listingInfo.paymentToken !== listing.paymentToken

@@ -600,8 +600,14 @@ export default function BuyModal({
             <ModalCard title="Buy NFT" onDismiss={() => closeModal(null, null)}>
                 <section className="modal-card-body nft-quantity">
                     <p>Listed quantity: {maxAmount?.toString()}</p>
-                    {sellerBalance < maxAmount ? (
-                        <p>Seller's balance: {sellerBalance?.toString()}</p>
+                    {sellerBalance == null ? (
+                        <p>
+                            {sellerBalance === null
+                                ? "The seller's balance is unavailable. Close this dialog and check the listings again."
+                                : "Checking the seller's balance…"}
+                        </p>
+                    ) : sellerBalance < maxAmount ? (
+                        <p>Seller's balance: {sellerBalance.toString()}</p>
                     ) : (
                         <></>
                     )}

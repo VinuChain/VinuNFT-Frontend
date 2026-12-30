@@ -2435,6 +2435,77 @@ test("a seller balance retry stays mounted until its read finishes", { skip: !ha
     }
 });
 
+test("an open Buy dialog distinguishes missing seller balances from zero", { skip: !hasBuild }, async () => {
+    const balance = (amount) => buyFixture({
+        balances: { [SELLER]: amount, [TEST_ACCOUNT]: 0 }, allowance: PLENTY,
+    });
+    const [key] = Object.keys(chainAnswers([
+        { to: "text", fn: "balanceOf", args: [SELLER, 1], returns: [2] },
+    ]));
+    const sellerData = key.split(":")[1];
+    let answer;
+    let held = false;
+    let release;
+    // Use the same public reader throughout, so there is one seller read
+    // per refresh and the original dialog stays open.
+    const { page, context, errors } = await openNft({
+        ...balance(2), ...paymentBalance(PLENTY),
+    }, {}, (rpc) => ({
+        eth_call: (body) => {
+            if (answer && body.params[0].data === sellerData) {
+                held = true;
+                return answer;
+            }
+            return rpc.eth_call(body);
+        },
+    }), {}, (page) => page.evaluate(() => {
+        window.__walletErrors = { eth_chainId: true, net_version: true };
+    }));
+    const refresh = () => moveWallet(page, TEST_ACCOUNT, { announce: true });
+    const modal = modalBody(page);
+    const action = footerButton(page);
+    const feedback = async () => ({
+        disabled: await action.isDisabled(),
+        zero: /Seller's balance: 0/.test(await modal.innerText()),
+        warning: await alerts(page).filter({ hasText: /Cannot buy more tokens/ }).count(),
+    });
+    try {
+        await waitForWalletCalls(page, "net_version", 1);
+        await openBuyModal(page);
+        const original = await modal.elementHandle();
+        await waitForTextMatch(modal, /Seller's balance: 2/);
+        await waitUntil(() => action.isEnabled(), { label: "buyer ready" });
+        answer = new Promise((done) => { release = done; });
+        await refresh();
+        await waitUntil(() => held, { label: "seller balance held" });
+        await footerReads(page, /^Buy$/);
+        const pending = await feedback();
+        await action.evaluate((button) => button.click());
+        release("0x");
+        await waitForTextMatch(page.getByRole("region", { name: "Listings" }), /A seller balance could not be read/);
+        const failed = await feedback();
+        answer = balance(0)[key];
+        await refresh();
+        await page.getByText("Unfulfillable", { exact: true }).waitFor();
+        await waitForTextMatch(modal, /Seller's balance: 0/);
+        const zero = await feedback();
+        answer = balance(2)[key];
+        await refresh();
+        await waitForTextMatch(modal, /Seller's balance: 2/);
+        await waitUntil(() => action.isEnabled(), { label: "seller balance recovered" });
+        assert.equal(await original.evaluate((node) => node.isConnected), true, "same dialog");
+        const unknown = { disabled: true, zero: false, warning: 0 };
+        assert.deepEqual({ pending, failed, zero }, {
+            pending: unknown, failed: unknown, zero: { disabled: true, zero: true, warning: 1 },
+        });
+        assert.deepEqual(await sends(page), []);
+        assert.deepEqual(errors, []);
+    } finally {
+        release?.("0x");
+        await context.close();
+    }
+});
+
 // A wallet change reads the creator twice: through the old provider, then the
 // new one. `older` and `newer` say how each ends; the older one ends last.
 async function overlapCreatorReads(page, older, newer) {
