@@ -529,3 +529,16 @@ packages carries an open advisory: every one still counted comes in through
 `gatsby` (45) or `ethers` (9). The baseline therefore already equals the
 observed count and stays at low 9, moderate 23, high 22, critical 0.
 `styled-components` now enters only through `web3modal`.
+
+## 2026-12-30: ua-parser-js 1.0.42
+
+[GHSA-xmcr-vgrj-vxj8](https://github.com/advisories/GHSA-xmcr-vgrj-vxj8)
+added three moderate entries on the same locked version, 1.0.41. All three
+paths run through Gatsby's GraphQL code generation and `fbjs` 3.0.5.
+Two reach `fbjs` through the Relay compiler directly and one through
+`relay-runtime`.
+
+The lockfile now selects 1.0.42 within the existing `^1.0.35` range.
+A frozen install resolved that version from `fbjs`. The dependency audit
+no longer lists this advisory. Moderate entries fell from 26 to 23. The
+other counts stayed at 9 low, 22 high and 0 critical. The limits are unchanged.
