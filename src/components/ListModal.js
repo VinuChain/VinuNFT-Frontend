@@ -19,6 +19,7 @@ import {
     parseTokenAmount,
 } from "../common/utils";
 import {
+    currentWalletProvider,
     defaultReadProvider,
     useReadProvider,
     useWalletProvider,
@@ -189,6 +190,7 @@ export default function ListModal({
     const [walletProvider] = useWalletProvider();
 
     const approveMarketplace = async () => {
+        if (currentWalletProvider() !== walletProvider) return;
         if (!walletProvider) {
             setStandardError("No wallet provider.");
             return;
@@ -278,6 +280,9 @@ export default function ListModal({
     };
 
     const limit = minAmount(balance, availableAmount);
+    // A draft survives account changes. The displayed balance alone can
+    // belong to a previous refresh while the current one is incomplete.
+    const mayApprove = limit != null && balance > 0;
     const listDisabled =
         limit == null ||
         (!isValid && isDirty) ||
@@ -430,7 +435,9 @@ export default function ListModal({
                     <></>
                 )}
             </section>
-            <footer className="modal-card-foot">
+            {/* A press begun on one account cannot finish on another.
+                Keep the same control for approval retries on this account. */}
+            <footer key={walletAddress} className="modal-card-foot">
                 {approval === undefined || approval === "failed" ? (
                     // Not `disabled`: it has the focus after "Check again", and
                     // a disabled button would drop it.
@@ -455,7 +462,8 @@ export default function ListModal({
                 ) : !approval ? (
                     <button
                         className="button is-black"
-                        onClick={approveMarketplace}
+                        disabled={!mayApprove}
+                        onClick={mayApprove ? approveMarketplace : undefined}
                     >
                         Approve Marketplace
                     </button>

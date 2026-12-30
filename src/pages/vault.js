@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useReadProvider, useWalletProvider } from "../common/provider";
 import { NFTCard } from "../components";
 import InfiniteScroll from "react-infinite-scroll-component";
@@ -23,14 +23,26 @@ export default function Vault() {
     const [limit, setLimit] = useState(20);
     const [attempt, setAttempt] = useState(0);
     const [failed, setFailed] = useState(false);
+    const ownershipError = useRef(null);
+    const clearOwnershipError = () => {
+        const previous = ownershipError.current;
+        if (previous == null) return;
+        ownershipError.current = null;
+        setStandardError((message) => (message === previous ? null : message));
+    };
     const retry = () => {
-        setStandardError(null);
+        clearOwnershipError();
         setFailed(false);
         if (!current) setAttempt((n) => n + 1);
     };
     const fail = (error) => {
         setFailed(true);
-        setStandardError(formatError(error));
+        // A card can report the very same RPC error after this one. Give
+        // ownership failures their own context in the shared banner.
+        ownershipError.current = `Could not check ownership. ${formatError(
+            error
+        )}`;
+        setStandardError(ownershipError.current);
     };
     const current =
         session &&
@@ -78,6 +90,7 @@ export default function Vault() {
         start();
         return () => {
             active = false;
+            clearOwnershipError();
         };
     }, [walletProvider, readProvider, attempt]);
 

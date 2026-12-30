@@ -68,8 +68,12 @@ export default function NFTCard({ id, type }) {
         { creatorKnown: authorRead }
     );
 
+    // Both contract reads belong to this card and reader. A removed card
+    // must not report a late failure in the next account's shared banner.
+    const cardReads = React.useRef(0);
     const queryTokenURI = async () => {
         if (!id) return;
+        const read = cardReads.current;
 
         const contract = new ethers.Contract(
             contractAddress,
@@ -79,8 +83,9 @@ export default function NFTCard({ id, type }) {
 
         try {
             const tURI = await contract.uri(id);
-            setTokenURI(tURI);
+            if (read === cardReads.current) setTokenURI(tURI);
         } catch (e) {
+            if (read !== cardReads.current) return;
             if (isTokenExistenceError(e)) {
                 setExists(false);
             } else {
@@ -92,6 +97,7 @@ export default function NFTCard({ id, type }) {
 
     const queryTokenAuthor = async () => {
         if (!id) return;
+        const read = cardReads.current;
 
         const contract = new ethers.Contract(
             contractAddress,
@@ -101,7 +107,7 @@ export default function NFTCard({ id, type }) {
 
         try {
             const author = await contract.authorOf(id);
-
+            if (read !== cardReads.current) return;
             setTokenAuthor(author);
             // Only on a read that landed. A failed one leaves the decision
             // open: an unknown creator is not a creator no entry names, and
@@ -109,6 +115,7 @@ export default function NFTCard({ id, type }) {
             // creator-scoped suppression exists to keep off this page.
             setAuthorRead(true);
         } catch (e) {
+            if (read !== cardReads.current) return;
             // Cleared with the author it could not read, so the invariant
             // holds here and not only in the effect that starts the read.
             setAuthorRead(false);
@@ -158,25 +165,23 @@ export default function NFTCard({ id, type }) {
     };
 
     useEffect(() => {
+        setExists(true);
+        // Keep media gated until this card's own author read succeeds.
+        setAuthorRead(false);
         queryTokenURI();
+        queryTokenAuthor();
+        return () => {
+            cardReads.current++;
+        };
     }, [id, type, readProvider]);
     useEffect(() => {
         queryTokenData();
     }, [tokenURI]);
-    useEffect(() => {
-        // Cleared here, in the same effect that starts the read, so a card
-        // moved to another token cannot carry the previous token's decision.
-        setAuthorRead(false);
-        queryTokenAuthor();
-    }, [id, type, readProvider]);
     // Keyed on the tri-state scalar, never on `policyStatus`: that is a fresh
     // object every render and would loop.
     useEffect(() => {
         queryTokenContent();
     }, [tokenData, contentHidden]);
-    useEffect(() => {
-        setExists(true);
-    }, [id, type, readProvider]);
 
     const effectiveTokenAuthor = tokenAuthor || null;
     const nftPath = `/nft?type=${type}&id=${id}`;

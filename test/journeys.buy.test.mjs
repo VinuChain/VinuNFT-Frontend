@@ -1053,6 +1053,70 @@ test(
     }
 );
 
+for (const press of ["Space", "mouse"]) {
+    test("held purchase belongs to the original account " + press, { skip: !hasBuild }, async () => {
+        const next = "0x000000000000000000000000000000000000bEEF";
+        // Keep the public reader throughout. Replacing it can unmount the
+        // dialog before the second buyer is ready, masking a held press.
+        const { page, context, errors } = await openNft({
+            ...buyFixture({ allowance: PLENTY, balances: { [SELLER]: 10, [TEST_ACCOUNT]: 0, [next]: 0 } }),
+            ...paymentBalance(PLENTY),
+            ...chainAnswers([
+                { to: "wvc", fn: "balanceOf", args: [next], returns: [vc("99")] },
+            ]),
+        }, {}, undefined, {}, (page) => page.evaluate(() => {
+            window.__walletErrors = { eth_chainId: true, net_version: true };
+        }));
+        try {
+            await waitForWalletCalls(page, "net_version", 1);
+            const release = await holdWallet(page, "eth_accounts");
+            await openBuyModal(page);
+            const action = footerButton(page);
+            const original = await modalBody(page).elementHandle();
+            await waitUntilHeld(page);
+            await action.focus();
+            await release();
+            await footerReads(page, /^Buy$/);
+            await waitUntil(() => action.isEnabled(), { label: "first buyer ready" });
+            assert.equal(await action.evaluate((button) => button === document.activeElement),
+                true, "the first wallet read preserves focus");
+            await action.hover();
+            if (press === "Space") await page.keyboard.down("Space");
+            else await page.mouse.down();
+
+            const checks = (await walletCalls(page)).filter((call) => call.method === "net_version");
+            await moveWallet(page, next, { announce: true });
+            await waitForWalletCalls(page, "net_version", checks.length + 1);
+            await waitForTextMatch(modalBody(page), /Your balance: 99\.0 WVC/);
+            await footerReads(page, /^Buy$/);
+            await waitUntil(() => action.isEnabled(), { label: "second buyer ready" });
+            assert.equal(await original.evaluate((node) => node.isConnected), true, "same dialog");
+            // The wallet can answer the purchase checks again before either
+            // the original gesture ends or a new one starts.
+            await page.evaluate(() => { window.__walletErrors = {}; });
+            if (press === "Space") await page.keyboard.up("Space");
+            else {
+                await action.hover();
+                await page.mouse.up();
+            }
+            await waitForWalletCalls(page, "eth_sendTransaction", 1, { timeout: 1000 })
+                .catch((error) => { if (error.name !== "TimeoutError") throw error; });
+            assert.deepEqual((await sends(page)).map((tx) =>
+                sameAddress(tx.params[0].from, next) ? "second account" : "other account"
+            ), [], "release after switching sent a purchase");
+            await action.click();
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            const fresh = await sends(page);
+            assert.equal(fresh.length, 1);
+            assert.equal(sameAddress(fresh[0].params[0].from, next), true);
+            assert.equal(fresh[0].params[0].data.slice(0, 10), BUY_TOKEN);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    });
+}
+
 test(
     "after an account switch the page and the dialog show the new account",
     { skip: !hasBuild },
@@ -1641,13 +1705,13 @@ test(
             await waitForTextMatch(alerts(page), /wallet didn't share an account/);
             await moveWallet(page, TEST_ACCOUNT, { announce: false });
             await alerts(page).getByRole("button", { name: "Retry" }).click();
+            await footerReads(page, /^Buy$/);
             assert.equal(
                 await footerButton(page).evaluate(
                     (button) => button === document.activeElement
                 ),
                 true
             );
-            await footerReads(page, /^Buy$/);
         } finally {
             await context.close();
         }

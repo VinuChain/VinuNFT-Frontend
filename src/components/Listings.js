@@ -42,6 +42,19 @@ export default function Listings({
         listingGroups
             ? listingGroups.filter((group) => group.seller !== walletAddress)
             : null;
+    // Keep the last successful row across a failed retry, but update the
+    // open editor when the same offer is read again. The draft lives in
+    // EditModal, independently of this snapshot.
+    const latest =
+        selected &&
+        userListingGroup()?.listings.find(
+            (row) =>
+                row.id === selected.id &&
+                row.paymentToken === selected.paymentToken
+        );
+    React.useEffect(() => {
+        if (latest) setEditing(latest);
+    }, [latest]);
 
     return (
         <div role="region" aria-label="Listings" tabIndex={-1}>
@@ -61,18 +74,19 @@ export default function Listings({
             ) : (
                 <></>
             )}
-            <ListingEditor
-                nftType={nftType}
-                nftId={id}
-                listing={selected}
-                onDismiss={() => setEditing(null)}
-                balance={userBalance}
-                onUpdate={onUpdate}
-                availableAmount={
-                    selected ? userAvailableAmount(selected) : null
-                }
-                retryListings={retryListings}
-            />
+            {selected && (
+                <ListingEditor
+                    nftType={nftType}
+                    nftId={id}
+                    listing={selected}
+                    onListingChange={setEditing}
+                    onDismiss={() => setEditing(null)}
+                    balance={userBalance}
+                    onUpdate={onUpdate}
+                    availableAmount={userAvailableAmount(selected)}
+                    retryListings={retryListings}
+                />
+            )}
             <div>
                 {userListingGroup() ? (
                     <div>
