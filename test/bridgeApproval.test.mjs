@@ -546,7 +546,7 @@ for (const [what, act] of [
                     "the refusal"
                 );
                 const text = await page.evaluate(() => document.body.innerText);
-                assert.ok(text.includes(`Confirmed approval: ${APPROVAL_TX_HASH}`), text);
+                assert.ok(text.includes(`Already confirmed on VinuChain: ${APPROVAL_TX_HASH}`), text);
                 assert.equal((await sendsOf(page)).length, 1);
             } finally {
                 await browser.close();

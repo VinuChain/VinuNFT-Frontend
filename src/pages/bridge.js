@@ -566,7 +566,7 @@ export default function Bridge({ location }) {
             setActionMessage("Checking bridge allowance...");
 
             const signer = walletProvider.getSigner();
-            let approvalHash = null;
+            let confirmedHash = null;
 
             // The user can switch the wallet's network or account while the page
             // waits, and the signer would follow it.
@@ -586,8 +586,8 @@ export default function Bridge({ location }) {
                         `Your wallet is on another ${switched} now, so nothing more was sent. Switch back to ${
                             sourceChain.name
                         } and account ${walletAddress}, then try again.${
-                            approvalHash
-                                ? ` Confirmed approval: ${approvalHash}`
+                            confirmedHash
+                                ? ` Already confirmed on ${sourceChain.name}: ${confirmedHash}`
                                 : ""
                         }`
                     );
@@ -667,7 +667,7 @@ export default function Bridge({ location }) {
                             spenderNotice ??
                                 "Approving WanBridge token spend..."
                         );
-                        approvalHash = await sendAndWait({
+                        confirmedHash = await sendAndWait({
                             to: approveCheck.token,
                             data: erc20.interface.encodeFunctionData(
                                 "approve",
