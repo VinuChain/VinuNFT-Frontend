@@ -1746,16 +1746,25 @@ test("the focus stays with the message when the button for the rest of it goes",
 });
 
 test("a browser without :has() leaves room for toasts at all times", { skip: !hasBuild }, async () => {
-    const { page, context } = await openPage("/media/", null);
+    const { page, context } = await openPage("/media/", null, {}, { viewport: DESKTOP });
     try {
-        const right = await page.evaluate(() => {
-            const all = (rules) => [...rules].flatMap((rule) => [rule, ...(rule.cssRules ? all(rule.cssRules) : [])]);
-            const rule = [...document.styleSheets]
-                .flatMap((sheet) => all(sheet.cssRules))
-                .find((rule) => rule instanceof CSSSupportsRule && /not selector\(:has/.test(rule.conditionText));
-            return rule?.cssRules[0].style.right;
+        await pressConnect(page);
+        await pageError(page).waitFor();
+        const right = () =>
+            page.locator(".message.is-danger").evaluate((node) => getComputedStyle(node).right);
+        assert.equal(await right(), "12px");
+        // Such a browser skips every rule that needs it.
+        await page.evaluate(() => {
+            const drop = (parent) => {
+                for (let i = parent.cssRules.length - 1; i >= 0; i--) {
+                    const rule = parent.cssRules[i];
+                    if ((rule.selectorText ?? rule.conditionText ?? "").includes(":has(")) parent.deleteRule(i);
+                    else if (rule.cssRules && !rule.selectorText) drop(rule);
+                }
+            };
+            for (const sheet of document.styleSheets) drop(sheet);
         });
-        assert.equal(right, "22rem");
+        assert.equal(await right(), "352px");
     } finally {
         await context.close();
     }
