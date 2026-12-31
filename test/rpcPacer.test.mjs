@@ -8,6 +8,9 @@ const { v1 } = await import("../src/common/abi.js");
 const { createPacer, MAX_CALLS_PER_WINDOW, MAX_IN_FLIGHT } = await import(
     "../src/common/rpcPacer.js"
 );
+// These tests scan from block 0, long before the contracts were there.
+config.firstBlocks.v1 = { marketplace: 1 };
+
 const { readHead, scanContracts, _resetLogCache } = await import(
     "../src/common/eventScan.js"
 );

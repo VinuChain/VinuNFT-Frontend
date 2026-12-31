@@ -486,7 +486,11 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
             fromBlock: targets[i].fromBlock,
             isScan: rescanTail,
             toBlock,
-            scannedTo: toBlock,
+            // What it is built on may have been read up to a higher head.
+            scannedTo: Math.max(
+                toBlock,
+                ...pending.map((built) => built?.scannedTo ?? 0)
+            ),
             previous: entries[i],
             pass,
         };

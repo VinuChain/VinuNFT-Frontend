@@ -604,6 +604,72 @@ test("scanContracts: what was read for a false head stays out of a later scan, t
     assert.equal(events.length, 2);
 });
 
+test("scanContracts: logs that were built on those of a false head are rejected with them", async () => {
+    _resetLogCache();
+    const logs = [log(10, SIG_A)];
+    const c = fakeContract(HEAD_AT_AUDIT + 300, logs);
+    const scanTo = async (toBlock) =>
+        (await scanContracts([{ contract: c, fromBlock: 0 }], toBlock))[0];
+    await scanTo(HEAD_AT_AUDIT + 300);
+    c.provider.head = HEAD_AT_AUDIT + 200;
+    await scanTo(HEAD_AT_AUDIT + 200);
+    c.provider.head = HEAD_AT_AUDIT + 100;
+    await readHead(c.provider);
+
+    logs.push(log(HEAD_AT_AUDIT + 10, SIG_B));
+    c.provider.head = HEAD_AT_AUDIT + 400;
+    assert.equal((await scanTo(HEAD_AT_AUDIT + 400)).length, 2);
+});
+
+test("scanContracts: a lower head read during a last range that fails rejects what is kept", async () => {
+    _resetLogCache();
+    const falseHead = HEAD_AT_AUDIT + 100301;
+    const logs = [log(10, SIG_A)];
+    const c = fakeContract(falseHead, logs);
+    const scanTo = (toBlock) =>
+        scanContracts([{ contract: c, fromBlock: 0 }], toBlock);
+    const { getLogs } = c.provider;
+    let fails = true;
+    c.provider.getLogs = async (params) => {
+        if (fails && params.toBlock === falseHead) {
+            c.provider.head = HEAD_AT_AUDIT;
+            await readHead(c.provider);
+            throw unanswered();
+        }
+        return getLogs(params);
+    };
+    await assert.rejects(scanTo(falseHead), { code: "SERVER_ERROR" });
+
+    fails = false;
+    logs.push(log(HEAD_AT_AUDIT + 10, SIG_B));
+    c.provider.head = falseHead + 10;
+    const [events] = await scanTo(falseHead + 10);
+    assert.equal(events.length, 2);
+});
+
+test("scanContracts: a failed scan whose logs are kept lets go of its caller", async () => {
+    _resetLogCache();
+    const c = throughOurRpc(fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]));
+    const { getLogs } = c.provider;
+    c.provider.getLogs = async (params) => {
+        if (params.toBlock === HEAD_AT_AUDIT) throw unanswered();
+        return getLogs(params);
+    };
+    let calls = 0;
+    await assert.rejects(
+        scanContracts(
+            [{ contract: c, fromBlock: 0 }],
+            HEAD_AT_AUDIT,
+            () => (calls += 1)
+        ),
+        { code: "SERVER_ERROR" }
+    );
+    const before = calls;
+    assert.ok(before > 0);
+    checkRunningScans();
+    assert.equal(calls, before);
+});
+
 test("scanContracts: a lower head read during the last range ends the scan", async () => {
     _resetLogCache();
     const falseHead = HEAD_AT_AUDIT + 1000;

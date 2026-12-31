@@ -2508,6 +2508,36 @@ test("a tab with logs alone rejects what is stored too", async (t) => {
     assert.equal(sourceOf((await loadIndex(provider)).state), 81);
 });
 
+test("a stored index that a new tab starts from is rejected by the check of its scan", async (t) => {
+    t.mock.method(console, "error", () => {});
+    // Then the RPC refuses the next read of the head, or is back at the false one.
+    for (const isRefused of [true, false]) {
+        const data = withStorage(t);
+        const logs = [...ALL_LOGS];
+        const provider = ownRpc({ logs, head: FALSE_HEAD });
+        await loadIndex(provider);
+        reset();
+        let reads = 0;
+        provider.getBlockNumber = async () => {
+            reads += 1;
+            if (reads === 1) return FALSE_HEAD + 5;
+            if (reads === 2) return HEAD + 20;
+            if (isRefused) throw maskedThrottle();
+            if (reads === 3) catchUp(logs, provider);
+            return provider.head;
+        };
+        if (isRefused) {
+            await assert.rejects(loadIndex(provider), { message: INDEX_BUSY });
+            assert.equal(kindOf(data), "mark");
+            provider.getBlockNumber = async () => provider.head;
+            catchUp(logs, provider);
+        }
+        assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+        reset();
+        assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+    }
+});
+
 test("a load waits until what was rejected is gone from the store", async (t) => {
     withStorage(t);
     const logs = [...ALL_LOGS];
