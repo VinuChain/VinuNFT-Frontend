@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useReadProvider } from "../common/provider";
 import { NFTCard } from "../components";
 import InfiniteScroll from "react-infinite-scroll-component";
@@ -26,9 +26,7 @@ export default function Home() {
 
     const increment = 5;
 
-    const isOpen = useRef(false);
-
-    async function preparePage() {
+    async function preparePage(isCurrent) {
         const textContract = new ethers.Contract(
             config.contractAddresses.v1.text,
             v1.text,
@@ -46,15 +44,15 @@ export default function Home() {
             setLastTextNFTId(newLastTextNFTId.toNumber());
             setLastImageNFTId(newLastImageNFTId.toNumber());
         } catch (e) {
-            if (isOpen.current) setStandardError(asReadError(formatError(e)));
+            if (isCurrent()) setStandardError(asReadError(formatError(e)));
         }
     }
 
     useEffect(() => {
-        isOpen.current = true;
-        preparePage();
+        let current = true;
+        preparePage(() => current);
         return () => {
-            isOpen.current = false;
+            current = false;
         };
     }, []);
 

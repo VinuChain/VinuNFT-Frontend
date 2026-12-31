@@ -1425,9 +1425,9 @@ div:has(> .message.is-danger)::after {
 }
 
 /* Transaction toasts use the bottom right corner, 21rem of it with their gap.
- * The error stays beside them. */
+ * The error stays beside them, and has the whole width without them. */
 @media (min-width: 560px) {
-    body .message.is-danger {
+    body:has(.Toastify__toast) .message.is-danger {
         right: 22rem;
     }
 }

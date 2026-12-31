@@ -3,7 +3,7 @@ import config from "../config";
 import { ethers } from "ethers";
 import { v1 } from "../common/abi";
 import { useSetRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
+import { asReadError, formatError, standardErrorState } from "../common/error";
 import { tokenAddressToId } from "../common/user";
 
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
@@ -98,7 +98,11 @@ export default function BuyButton({
         } catch (e) {
             if (!current()) return;
             setStandardError(
-                `Could not check the listing before buying: ${formatError(e)}`
+                asReadError(
+                    `Could not check the listing before buying: ${formatError(
+                        e
+                    )}`
+                )
             );
             return;
         }

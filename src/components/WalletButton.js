@@ -56,8 +56,9 @@ export default function WalletButton({ focusAfter }) {
 
     // Once the last one has left the page, so that the same words are announced
     // again. The error can cover the button that was just pressed.
-    const showError = (message) =>
+    const showError = (message, isNeeded = () => true) =>
         setTimeout(() => {
+            if (!isNeeded()) return;
             const inView = isFocusInView() ? document.activeElement : null;
             setStandardError(message);
             if (inView) keepInViewNextFrame(inView);
@@ -111,7 +112,8 @@ export default function WalletButton({ focusAfter }) {
         }
 
         const attempt = ++attempts;
-        const isLate = () => connectedAttempt > attempt;
+        const connectedBefore = connectedAttempt;
+        const walletBefore = currentWalletProvider()?.provider;
         clearOwnError();
 
         // SafePal is added per click: it is often only on
@@ -163,10 +165,11 @@ export default function WalletButton({ focusAfter }) {
                 picker.current = null;
             }
             // Picking the wallet that the page is using is a request for a
-            // different account of it.
-            isNewWallet = !isSameWallet(
-                wallet,
-                currentWalletProvider()?.provider
+            // different account of it. Not if it left while the picker was
+            // open, or came back just before it answered.
+            isNewWallet = !(
+                isSameWallet(wallet, walletBefore) &&
+                isSameWallet(wallet, currentWalletProvider()?.provider)
             );
             newProvider = createWalletProvider(wallet);
             if (isNewWallet) {
@@ -182,10 +185,18 @@ export default function WalletButton({ focusAfter }) {
             // Web3Modal drops the wallet's own error, so there is no reason to
             // give.
             console.log(e);
-            if (e !== PICKER_CLOSED && !isLate()) showError(NOT_CONNECTED);
+            if (e !== PICKER_CLOSED) {
+                // Pressed twice, one request can connect and the other fail.
+                showError(
+                    NOT_CONNECTED,
+                    () =>
+                        connectedAttempt === connectedBefore ||
+                        !currentWalletProvider()
+                );
+            }
             return;
         }
-        if (isLate()) return;
+        if (connectedAttempt > attempt && currentWalletProvider()) return;
         connectedAttempt = attempt;
 
         setStandardError(null);
@@ -225,7 +236,8 @@ export default function WalletButton({ focusAfter }) {
                 }
             }
             if (current.length > 0) {
-                clearOwnError();
+                // An error beside a connected wallet is about another one.
+                if (!currentWalletProvider()) clearOwnError();
                 setWalletProvider(regeneratedProvider);
                 await readThrough(regeneratedProvider);
             } else {
@@ -292,10 +304,7 @@ export default function WalletButton({ focusAfter }) {
             document.querySelector(".vinunft-header .vinunft-wallet__button")
                 ?.offsetParent;
         if (isNewWallet && !isInSight) {
-            toast.success("Wallet connected", {
-                position: "bottom-right",
-                toastId: "wallet-connected",
-            });
+            toast.success("Wallet connected", { position: "bottom-right" });
         }
         await readThrough(newProvider);
     };

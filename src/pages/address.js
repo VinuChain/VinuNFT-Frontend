@@ -142,6 +142,7 @@ export default function AddressPage({ location }) {
                 <title>Address - VinuNFT</title>
             </Helmet>
             <Header />
+            {/* One address can follow another here. Each has its own errors. */}
             <StandardErrorDisplay key={normalizedAddress} />
             <main className="vinunft-page">
                 {routeKnown && !isValidAddress ? (

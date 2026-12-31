@@ -132,20 +132,21 @@ export default function StandardErrorDisplay() {
     const [standardError, setStandardError] =
         useRecoilState(standardErrorState);
 
-    // The next page can fail to read too, and says so itself. What went wrong
-    // with a transaction stays until the visitor closes it, or tries again.
-    useEffect(() => {
-        if (!standardError) forgetReadErrors();
-    }, [standardError]);
-    useEffect(
-        () => () =>
-            setStandardError((message) =>
-                isReadError(message) ? null : message
-            ),
-        []
+    // What the last page could not read. This one can fail to read too, and says
+    // so itself. Other errors, such as one about a transaction, come along.
+    const [left, setLeft] = useState(() =>
+        isReadError(standardError) ? standardError : null
     );
+    useEffect(() => {
+        if (left) setStandardError((now) => (now === left ? null : now));
+    }, []);
+    useEffect(() => {
+        if (standardError) return;
+        forgetReadErrors();
+        setLeft(null);
+    }, [standardError]);
 
-    return standardError ? (
+    return standardError && standardError !== left ? (
         <PageError
             message={standardError}
             onClose={() => setStandardError(null)}

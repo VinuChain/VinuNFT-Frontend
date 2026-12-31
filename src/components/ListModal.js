@@ -11,7 +11,7 @@ import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { useTransactionHelper } from "../common/transaction_status";
 import { atom, useRecoilState, useSetRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
+import { asReadError, formatError, standardErrorState } from "../common/error";
 import config from "../config";
 import { settlementBreakdown, bpsToPercent } from "../common/settlement";
 import {
@@ -279,7 +279,7 @@ export default function ListModal({
                 [walletAddress]: current[walletAddress] ?? "failed",
             }));
             console.log(e);
-            setStandardError(formatError(e));
+            setStandardError(asReadError(formatError(e)));
         }
     };
 
