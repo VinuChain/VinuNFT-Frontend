@@ -2211,7 +2211,7 @@ test("a failed final listing check is explained in Edit, which keeps the draft f
         await footerButton(page).click();
         await waitForTextMatch(
             modal.getByRole("alert"),
-            /Could not check the listing before editing/
+            /Could not check the listing before editing: The network gave no usable answer\./
         );
         // The button is back once the whole submission is over, any send included.
         await waitUntil(() => footerButton(page).isEnabled(), {
