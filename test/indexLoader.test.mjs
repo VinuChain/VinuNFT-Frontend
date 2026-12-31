@@ -1383,6 +1383,29 @@ test("a tab that was suspended judges a stored index by a new head", async (t) =
     }
 });
 
+test("a newer index stored while one too far past the head is rejected is used, by the head as it is then", async (t) => {
+    const tooFar = await textOf(t, withListing(83, HEAD + 200));
+    const newer = await textOf(t, withListing(82, HEAD + 300));
+    const data = withStorage(t);
+    data.set(STORED, tooFar);
+    const provider = ownRpc();
+    const { getBlockNumber } = provider;
+    let reads = 0;
+    provider.getBlockNumber = async () => {
+        reads += 1;
+        if (reads === 1) {
+            data.set(STORED, newer);
+            return HEAD;
+        }
+        provider.head = HEAD + 300;
+        return getBlockNumber();
+    };
+    const { state } = await loadIndex(provider);
+    assert.equal(sourceOf(state), 82);
+    assert.equal(state.lastIndexedBlock, HEAD + 300);
+    assert.equal(provider.counts.getLogs, 1);
+});
+
 test("an answer that arrives late does not bring back what another tab corrected", async (t) => {
     const orphan = listedAt(HEAD, 99);
     const logs = [...ALL_LOGS, orphan];
@@ -1972,29 +1995,97 @@ test("a new wallet does not continue the index read through the one before", asy
     assert.equal(second.counts.getLogs, RANGES);
 });
 
-test("item history that a new wallet continued from the one before is not folded into its index", async (t) => {
+/** Item history and /activity/, for every contract. Resolves to all the logs. */
+const readHistory = async (provider) => {
+    const all = [];
+    for (const [name, iface] of [
+        ["marketplace", marketplaceIface],
+        ["text", textIface],
+        ["image", new ethers.utils.Interface(abi("ImageNFT"))],
+    ]) {
+        const { address, firstBlock } = fixture.contracts[name];
+        const contract = new ethers.Contract(address, iface, provider);
+        all.push(
+            ...(await queryFilterChunked(contract, {}, firstBlock, provider.head))
+        );
+    }
+    return all;
+};
+const lists = (logs, listingId) =>
+    logs.some(({ args }) => String(args._listingId) === String(listingId));
+
+test("item history through one wallet is not folded into another's index", async (t) => {
     withStorage(t);
-    const { first, second, hasFirst } = twoWallets();
-    // Every contract, or the index scan would start from the first block anyway.
-    const readHistory = async (wallet) => {
-        for (const [name, iface] of [
-            ["marketplace", marketplaceIface],
-            ["text", textIface],
-            ["image", new ethers.utils.Interface(abi("ImageNFT"))],
-        ]) {
-            const { address, firstBlock } = fixture.contracts[name];
-            const contract = new ethers.Contract(address, iface, wallet);
-            await queryFilterChunked(contract, {}, firstBlock, wallet.head);
-        }
-    };
+    const { first, hasFirst } = twoWallets();
+    // The second wallet's own extra listing, too old for a later scan to drop.
+    const second = fakeProvider({
+        logs: [...ALL_LOGS, listedAt(HEAD - 1000, 671, 8)],
+    });
     await readHistory(first);
     const before = first.counts.getLogs;
     assert.ok(hasFirst(await loadIndex(first)));
     assert.equal(first.counts.getLogs, before + 1);
 
     second.head = HEAD + 10;
-    await readHistory(second);
+    const seen = await readHistory(second);
+    assert.ok(lists(seen, 671));
+    assert.ok(!lists(seen, 670));
     assert.ok(!hasFirst(await loadIndex(second)));
+    first.head = HEAD + 20;
+    const { state } = await loadIndex(first);
+    assert.ok(hasFirst({ state }));
+    assert.equal(state.listings["text:1:671"], undefined);
+});
+
+for (const answers of [true, false]) {
+    test(`item history through our RPC neither shows nor waits for a wallet that ${answers ? "answers" : "never answers"}`, { timeout: 10000 }, async (t) => {
+        withStorage(t);
+        // Its extra listing is in the blocks that every scan reads again.
+        const wallet = fakeProvider({
+            logs: [...ALL_LOGS, listedAt(HEAD - 50, 670)],
+        });
+        let answerHead;
+        wallet.getBlockNumber = () =>
+            new Promise((resolve) => (answerHead = resolve));
+        const { getLogs } = wallet;
+        let asked;
+        const scanning = new Promise((resolve) => (asked = resolve));
+        wallet.getLogs = (filter) => {
+            asked();
+            return answers ? getLogs(filter) : new Promise(() => {});
+        };
+        // The marketplace waits for the wallet, and the visitor opens /activity/.
+        const through = loadIndex(wallet);
+        const own = ownRpc();
+        await readHistory(own);
+        const read = own.counts.getLogs;
+        // The wallet's scan goes on from ours, and leaves ours as it was.
+        answerHead(HEAD);
+        await scanning;
+        if (answers) {
+            const { state } = await through;
+            assert.ok(state.listings["text:1:670"]);
+        }
+        assert.ok(!lists(await readHistory(own), 670));
+        assert.equal(own.counts.getLogs, read);
+        if (answers) assert.equal(wallet.counts.getLogs, 1);
+    });
+}
+
+test("an account switch costs one range once our RPC has read the logs", async (t) => {
+    withStorage(t);
+    await readHistory(ownRpc());
+    // Each account change makes a new provider for the same wallet.
+    for (const wallet of [fakeProvider(), fakeProvider()]) {
+        await loadIndex(wallet);
+        assert.equal(wallet.counts.getLogs, 1);
+        // Once its own logs go further than ours, it reads nothing twice.
+        wallet.head = HEAD + 10;
+        await readHistory(wallet);
+        const read = wallet.counts.getLogs;
+        await readHistory(wallet);
+        assert.equal(wallet.counts.getLogs, read);
+    }
 });
 
 test("connecting a wallet during a load shares that load", async (t) => {

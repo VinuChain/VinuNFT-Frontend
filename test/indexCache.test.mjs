@@ -449,6 +449,16 @@ const DOUBTFUL = {
         tamper(({ index }) => {
             eventOf(index, "TokenListed").id = "1:0:0:0";
         }),
+    "a last block before the first one": () =>
+        tamper(({ index }) => {
+            Object.assign(index, { events: {}, settlements: {}, creators: {} });
+            index.lastIndexedBlock = 1;
+            Object.values(index.coverage).forEach((range) => (range.toBlock = 1));
+        }),
+    "an id that is not one": () =>
+        tamper((parts) => {
+            parts.id = "1";
+        }),
     "an event past the last block": () =>
         tamper(({ index }) => {
             const [record] = Object.values(index.events);

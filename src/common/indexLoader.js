@@ -289,8 +289,9 @@ async function extend(start, readProvider, keep, progress) {
     // that carries one, so no fold can produce it.
     //
     // ponytail: one call per token ever sighted, kept on the state once its mint
-    // is out of reach of a reorg, so a revisit costs nothing. Three tokens exist on chain 207; past a
-    // few thousand this wants a multicall rather than a call each.
+    // is out of reach of a reorg, so a revisit costs nothing. Three tokens exist
+    // on chain 207; past a few thousand this wants a multicall rather than a call
+    // each.
     next = await resolveCreators(next, {
         authorOf: (nftAddress, tokenId) => {
             progress();

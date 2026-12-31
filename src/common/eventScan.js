@@ -160,13 +160,31 @@ async function readRanges(provider, ranges, read, onRange) {
  * one token's 13 events. Fetching the contract's logs once and filtering in
  * memory makes every additional filter free.
  *
- * Cached per contract address and start block, however many contracts the pass
- * covered; a later call covering more blocks fetches only the delta.
+ * Cached per provider, contract address and start block, however many contracts the
+ * pass covered; a later call covering more blocks fetches only the delta.
  */
-const logCache = new Map();
+const ownLogs = new Map();
+
+/**
+ * The same for each wallet's provider. What a wallet's RPC answers is unchecked and
+ * may never come, so only reads through that provider use it.
+ */
+let walletLogs = new WeakMap();
+
+function logsOf(provider) {
+    // Only this app's own provider paces itself.
+    if (retriesItself(provider)) {
+        return ownLogs;
+    }
+    if (!walletLogs.has(provider)) {
+        walletLogs.set(provider, new Map());
+    }
+    return walletLogs.get(provider);
+}
 
 export function _resetLogCache() {
-    logCache.clear();
+    ownLogs.clear();
+    walletLogs = new WeakMap();
 }
 
 // A pass is { onRange, waiting, stopped, ended, failed }. `waiting` holds the
@@ -211,40 +229,41 @@ function tell(pass, told) {
 }
 
 /**
- * Ask every running scan's `onRange` now whether it still wants its logs. A scan
- * whose calls all hang would otherwise not find out until one is answered.
+ * Ask every running scan through our RPC now whether it still wants its logs, by
+ * its `onRange`. A scan whose calls all hang would otherwise not find out until one
+ * is answered. Scans through a wallet take no turns, so nothing stops them.
  */
 export function checkRunningScans() {
     const told = new Set();
-    logCache.forEach(({ pass }) => tell(pass, told));
+    ownLogs.forEach(({ pass }) => tell(pass, told));
 }
 
 /**
- * Forget finished scans of `address` that nothing will build on. Each refresh
+ * Forget finished scans of `address` in `cache` that nothing will build on. Each refresh
  * scans from a later block than the one before, so its key is never used again.
  * The entry that starts first is kept: item history builds on a whole scan.
  */
-function dropOldTails(address) {
-    const ended = [...logCache].filter(
+function dropOldTails(cache, address) {
+    const ended = [...cache].filter(
         ([, entry]) => entry.address === address && entry.pass.ended
     );
     const first = Math.min(...ended.map(([, entry]) => entry.fromBlock));
     for (const [key, { isScan, fromBlock }] of ended) {
         if (isScan && fromBlock > first) {
-            logCache.delete(key);
+            cache.delete(key);
         }
     }
 }
 
 /**
- * The last pass for `key` that can be built on. One that failed cannot: one
+ * The last pass for `key` in `cache` that can be built on. One that failed cannot: one
  * throttled range out of ~135 would otherwise fail every later caller until a
  * reload. Neither can one that was stopped and that nothing needs: it ends
  * without its logs. One with a failed range is still used until it ends, and
  * whoever waits for it gets its error.
  */
-function lastGoodEntry(key) {
-    let entry = logCache.get(key);
+function lastGoodEntry(cache, key) {
+    let entry = cache.get(key);
     while (
         entry &&
         (entry.pass.ended ? entry.pass.failed : isAbandoned(entry.pass))
@@ -254,9 +273,6 @@ function lastGoodEntry(key) {
     return entry;
 }
 
-/** In place of a wallet's provider, for logs that came through two of them. */
-const SEVERAL_WALLETS = {};
-
 /** `targets` is [{ contract, fromBlock }]; resolves to one list per target. */
 function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     const addresses = targets.map(({ contract }) =>
@@ -265,16 +281,12 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     const keys = targets.map(
         ({ fromBlock }, i) => `${addresses[i]}:${fromBlock}`
     );
-    // Only this app's own provider paces itself. What a wallet's RPC answered is
-    // unchecked, and `rescanTail`'s caller keeps what it folds, so its scans
-    // build on it only through that same wallet.
-    const { provider } = targets[0].contract;
-    const wallet = retriesItself(provider) ? null : provider;
+    const cache = logsOf(targets[0].contract.provider);
     const pending = keys.map((key) => {
-        const entry = lastGoodEntry(key);
-        return rescanTail && entry?.wallet && entry.wallet !== wallet
-            ? undefined
-            : entry;
+        const entry = lastGoodEntry(cache, key);
+        // A wallet's reads can build on our logs, unless its own go further.
+        const own = lastGoodEntry(ownLogs, key);
+        return own && !(entry?.toBlock > own.toBlock) ? own : entry;
     });
     const waitAs = (waiting) =>
         pending.forEach((entry) => {
@@ -300,7 +312,7 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     const pass = { onRange, waiting: new Set() };
     waitAs(pass);
     if (rescanTail) {
-        addresses.forEach(dropOldTails);
+        addresses.forEach((address) => dropOldTails(cache, address));
     }
 
     const events = fetchContractEvents(targets, toBlock, maxSpan, pending, pass)
@@ -316,7 +328,6 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
         });
     return Promise.all(
         keys.map((key, i) => {
-            const before = pending[i]?.wallet ?? wallet;
             const entry = {
                 address: addresses[i],
                 fromBlock: targets[i].fromBlock,
@@ -324,13 +335,12 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
                 toBlock,
                 previous: pending[i],
                 pass,
-                wallet: wallet && before !== wallet ? SEVERAL_WALLETS : before,
             };
             entry.promise = events.then((lists) => {
                 entry.previous = null;
                 return lists[i];
             });
-            logCache.set(key, entry);
+            cache.set(key, entry);
             return entry.promise;
         })
     ).then((lists) => {

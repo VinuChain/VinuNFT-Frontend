@@ -277,9 +277,9 @@ export async function readStoredIndex(ownRpc, rejectedId = null) {
     const nothing = { state: null, id: null };
     let found;
     /** Read the store, and `discard` what cannot be used, which leaves `id`. */
-    const look = async (discard, id) => {
+    const look = (discard, id) => {
         found = nothing;
-        const done = await inStore((store) => {
+        return inStore((store) => {
             const read = store.get(NAME);
             read.onsuccess = () => {
                 const stored = usable(read.result);
@@ -291,10 +291,6 @@ export async function readStoredIndex(ownRpc, rejectedId = null) {
                 }
             };
         });
-        if (!done) {
-            found = nothing;
-        }
-        return done;
     };
     const id = newId();
     if (!(await look((store) => store.put(markOf(id), NAME), id))) {

@@ -155,7 +155,8 @@ scanned: the index is shown as it is, with no scan.
   Such a tab can start from the stored index, but cannot change or delete it, and
   going back to our RPC drops what the wallet answered. Another wallet's provider
   gets none of it either: not the index, not its logs, and not a load or scan that
-  is still running.
+  is still running. Each account change in a wallet makes a new provider, so with
+  nothing stored and no logs read through our RPC yet, it costs a scan from the start.
 - An empty or zero-address creator, or a fee split whose receipt was missing. A
   node may have been asked before it had the block, so the next load asks again,
   also in the same tab.
@@ -201,9 +202,12 @@ starts from, one through a wallet's RPC, and one whose store does not answer or 
 no room for a mark. A wallet's load starts from the same as any other, but leaves
 the store as it was in every row.
 
-**A warm index can know more than a new scan.** A fee split that was read is kept,
-although the RPC may no longer answer for the block of that sale. A scan from the
-start then shows that split as unknown. Apart from this and the block at which a
+**A warm index can know more than a new scan.** Once a sale is more than 128 blocks
+below the last indexed block, a fee split that was read is kept, although the RPC may
+no longer answer for the block of that sale. A scan from the start then shows that
+split as unknown. A newer sale is read again by each load, so its split is lost if
+the RPC has dropped that block by then, which it does after about 15.
+[#55](https://github.com/VinuChain/VinuNFT-Frontend/issues/55) ends that. Apart from this and the block at which a
 creator was read, both give the same state.
 
 **A creator or a format is kept only while its token exists.** The contract gives an
