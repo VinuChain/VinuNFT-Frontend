@@ -140,6 +140,7 @@ function fakeProvider({
                 return ethers.utils.hexValue(await provider.getBlockNumber());
             }
             if (method === "eth_getBlockByNumber") {
+                assert.match(params[0], /^0x[0-9a-f]+$/);
                 return provider.getBlock(params[0]);
             }
             assert.equal(method, "eth_getLogs");
