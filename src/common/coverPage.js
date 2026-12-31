@@ -1,8 +1,8 @@
 /**
  * Make the page around `start` inert, so that nothing there can take focus or
  * be read, along with what React adds later. Toasts are left out, so that they
- * are still announced and, under the site's own dialogs, can be closed. Returns
- * the function that undoes it.
+ * are still announced, and can be closed while one of the site's own dialogs is
+ * open. Returns the function that undoes it.
  */
 export default function coverPage(start) {
     const covered = [];

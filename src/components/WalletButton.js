@@ -33,8 +33,16 @@ export default function WalletButton({ focusAfter }) {
     const button = useReturnFocus(focusAfter);
 
     // The picker is outside the page, so it would stay open on the next one.
+    // Two addresses share a page, and going between them leaves this in place.
     const picker = useRef(null);
-    useEffect(() => () => picker.current?.close(), []);
+    useEffect(() => {
+        const leavePage = () => picker.current?.leavePage();
+        window.addEventListener("popstate", leavePage);
+        return () => {
+            window.removeEventListener("popstate", leavePage);
+            leavePage();
+        };
+    }, []);
 
     const providerOptions = {
         frame: {
@@ -71,6 +79,12 @@ export default function WalletButton({ focusAfter }) {
     };
 
     const connectWallet = async ({ currentTarget }) => {
+        // Safari does not focus a clicked button, so it could not pass the
+        // focus on when it goes away.
+        if (document.activeElement === document.body) {
+            currentTarget.focus({ preventScroll: true });
+        }
+
         // The wallet the page is using now, if any. Picking it again below is a
         // request for a different account of it.
         const previousWallet = walletProvider?.provider;
@@ -104,7 +118,7 @@ export default function WalletButton({ focusAfter }) {
             const connecting = web3Modal.connect();
             // With a single wallet to offer it connects without a picker.
             if (web3Modal.show)
-                picker.current = enterWalletPicker(currentTarget);
+                picker.current = enterWalletPicker(currentTarget, focusAfter);
             wallet = await connecting;
         } catch (e) {
             if (e?.message) {

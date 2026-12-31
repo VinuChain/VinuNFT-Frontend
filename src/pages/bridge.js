@@ -930,6 +930,11 @@ export default function Bridge({ location }) {
                                     : "notification is-warning"
                             }
                         >
+                            {walletProvider ? (
+                                <span className="is-sr-only">
+                                    Wallet connected.{" "}
+                                </span>
+                            ) : null}
                             {routeDescription(selectedRoute, canSign)}
                         </p>
 

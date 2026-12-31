@@ -1,5 +1,6 @@
 import coverPage from "./coverPage";
 import ignoreHeldKey from "./ignoreHeldKey";
+import { focusInPlace } from "./returnFocus";
 
 /**
  * Web3Modal's wallet picker works only with a mouse or touch: it handles no
@@ -7,10 +8,11 @@ import ignoreHeldKey from "./ignoreHeldKey";
  * like useModalFocus does for the site's own. That hook can't be used here,
  * because Web3Modal draws the picker itself, outside the page.
  *
- * Call it once the picker is open, with the button that opened it. `close`
- * closes the picker. Call `leave` once it has closed, however that happened.
+ * Call it once the picker is open, with the button that opened it and a ref to
+ * what gets the focus if that button goes away. Call `leavePage` when the page
+ * changes, and `leave` once the picker has closed, however that happened.
  */
-export function enterWalletPicker(opener) {
+export function enterWalletPicker(opener, focusAfter) {
     const picker = document.getElementById("WEB3_CONNECT_MODAL_ID");
     const card = picker.querySelector(".web3modal-modal-card");
     const options = [...picker.querySelectorAll(".web3modal-provider-wrapper")];
@@ -88,31 +90,37 @@ export function enterWalletPicker(opener) {
     document.addEventListener("keydown", onKeyDown, true);
 
     const returnFocus = () => {
-        // The menu that holds the button may be closed, or the page gone.
-        const target = [
-            opener,
-            document.querySelector(".vinunft-header__burger"),
-            document.querySelector(".vinunft-header__home"),
-        ].find((node) => node?.getClientRects().length > 0);
-        target?.focus();
-    };
-
-    const leave = () => {
-        document.removeEventListener("keydown", onKeyDown, true);
-        uncoverPage();
-        if (!isInWalletPrompt()) {
-            ignoreHeldKey();
-            returnFocus();
-            return;
+        ignoreHeldKey();
+        const isShown = (node) => node?.getClientRects().length > 0;
+        if (isShown(opener)) opener.focus();
+        else if (focusAfter?.current) focusInPlace(focusAfter.current);
+        // The menu that holds the button is closed, or the page is gone.
+        else {
+            [".vinunft-header__burger", ".vinunft-header__home"]
+                .map((selector) => document.querySelector(selector))
+                .find(isShown)
+                ?.focus();
         }
-        // Some prompts go away only after the wallet has answered.
-        const changes = new MutationObserver(() => {
-            if (isInWalletPrompt()) return;
-            changes.disconnect();
-            if (document.activeElement === document.body) returnFocus();
-        });
-        changes.observe(document.body, { childList: true, subtree: true });
     };
 
-    return { close, leave };
+    return {
+        leavePage() {
+            // A wallet that was asked can still answer on the next page.
+            if (!asked) close();
+        },
+        leave() {
+            document.removeEventListener("keydown", onKeyDown, true);
+            uncoverPage();
+            if (!isInWalletPrompt()) {
+                returnFocus();
+                return;
+            }
+            // Some prompts go away only after the wallet has answered.
+            const timer = setInterval(() => {
+                if (isInWalletPrompt()) return;
+                clearInterval(timer);
+                if (document.activeElement === document.body) returnFocus();
+            }, 100);
+        },
+    };
 }

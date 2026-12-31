@@ -1,15 +1,16 @@
+const onKey = (event) => {
+    const isNew = event.type === "keydown" && !event.repeat;
+    if (!isNew) event.preventDefault();
+    if (event.repeat) return;
+    document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("keyup", onKey, true);
+};
+
 /**
  * A key that is still down when the focus moves would press the control that
  * gets it. Until it is released, or another key goes down, it does nothing.
  */
 export default function ignoreHeldKey() {
-    const onKey = (event) => {
-        const isNew = event.type === "keydown" && !event.repeat;
-        if (!isNew) event.preventDefault();
-        if (event.repeat) return;
-        document.removeEventListener("keydown", onKey, true);
-        document.removeEventListener("keyup", onKey, true);
-    };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("keyup", onKey, true);
 }
