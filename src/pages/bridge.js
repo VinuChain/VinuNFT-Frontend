@@ -3,7 +3,7 @@ import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
 import { useWalletProvider } from "../common/provider";
-import { waitForResult } from "../common/transaction_status";
+import { waitForSuccess } from "../common/transaction_status";
 import {
     decimalAmountToRaw,
     feeLabel,
@@ -610,14 +610,14 @@ export default function Bridge({ location }) {
                     );
                     if (!currentAllowance.isZero()) {
                         const resetTx = await erc20.approve(approveCheck.to, 0);
-                        await waitForResult(resetTx, walletProvider);
+                        await waitForSuccess(resetTx, walletProvider);
                     }
 
                     const approveTx = await erc20.approve(
                         approveCheck.to,
                         approveCheck.amount
                     );
-                    await waitForResult(approveTx, walletProvider);
+                    await waitForSuccess(approveTx, walletProvider);
                 }
             }
 
@@ -643,9 +643,9 @@ export default function Bridge({ location }) {
                 data: txData.tx.data,
                 value: ethers.BigNumber.from(txData.tx.value || "0"),
             });
-            await waitForResult(bridgeTx, walletProvider);
+            const minedHash = await waitForSuccess(bridgeTx, walletProvider);
             setLastSubmission({
-                hash: bridgeTx.hash,
+                hash: minedHash,
                 explorerUrl: sourceChain.explorerUrl,
                 toChainName: selectedRoute.toChain.chainName,
             });

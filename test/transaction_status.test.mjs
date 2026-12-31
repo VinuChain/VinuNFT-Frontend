@@ -16,6 +16,7 @@ const {
     RESTORE_WATCH_MS,
     useTransactionHelper,
     waitForResult,
+    waitForSuccess,
 } = await import("../src/common/transaction_status.js");
 const { defaultReadProvider } = await import("../src/common/provider.js");
 
@@ -394,8 +395,10 @@ const eventually = async (check) => {
  */
 async function openChain({ falseHead }) {
     const sent = { hash: SENT.hash, nonce: 7, to: SHOP, input: "0xabcdef", value: "0x5" };
-    const chain = { head: HEAD, mined: null, status: "0x1", logs: [], failing: false };
+    const chain = { head: HEAD, mined: null, status: "0x1", failing: false };
     const calls = [];
+    // The blocks that were asked for with their transactions.
+    const scanned = [];
     const raw = (tx) => ({
         ...tx,
         from: SENDER.toLowerCase(),
@@ -437,7 +440,8 @@ async function openChain({ falseHead }) {
                     number: first,
                     hash: `0x${"cd".repeat(32)}`,
                     parentHash: `0x${"ce".repeat(32)}`,
-                    timestamp: "0x65000000",
+                    // One block a second.
+                    timestamp: hexValue(0x65000000 + number - HEAD),
                     nonce: "0x0000000000000000",
                     difficulty: "0x0",
                     gasLimit: "0x1c9c380",
@@ -456,10 +460,17 @@ async function openChain({ falseHead }) {
     reader.send = async (method, params) => {
         calls.push(method);
         if (chain.failing) throw unanswered();
-        return answer(method, params);
+        const result = answer(method, params);
+        if (method === "eth_getBlockByNumber" && params[1]) {
+            scanned.push(Number(params[0]));
+        }
+        return chain.instead ? chain.instead(method, params, result) : result;
     };
     const wallet = new ethers.providers.Web3Provider({
-        request: async ({ method, params }) => answer(method, params),
+        request: async ({ method, params }) =>
+            chain.walletWaits && method === "eth_getTransactionReceipt"
+                ? null
+                : answer(method, params),
     });
     wallet.pollingInterval = 20;
 
@@ -478,14 +489,27 @@ async function openChain({ falseHead }) {
         chain.head += 1;
         chain.at = chain.head;
     };
-    // ethers goes on polling for good after a false head.
+    // Ends every wait that is left, and ethers' polling, which goes on for good after
+    // a false head. The process would not exit otherwise.
     const close = () => {
         clearInterval(growing);
+        chain.instead = null;
+        chain.failing = false;
+        mine();
         wallet.removeAllListeners();
         wallet.polling = false;
+        Object.defineProperty(wallet, "polling", { get: () => false, set() {} });
     };
-    return { chain, calls, reader, wallet, send, mine, close };
+    return { chain, calls, scanned, reader, wallet, send, mine, close };
 }
+
+/** The app checks for itself every ten seconds. Not here. */
+const hurryChecks = (t) => {
+    const { setTimeout: later } = globalThis;
+    t.mock.method(globalThis, "setTimeout", (run, ms, ...args) =>
+        later(run, ms === 10000 ? 50 : ms, ...args)
+    );
+};
 
 const cancelled = { hash: REPLACEMENT, to: SENDER, input: "0x", value: "0x0" };
 const ENDINGS = [
@@ -512,7 +536,7 @@ const ENDINGS = [
 ];
 
 for (const [ending, tx, minedStatus, code, reason, status] of ENDINGS) {
-    // With a normal head ethers' own `wait` decides: the second check comes too late.
+    // With a normal head ethers' own `wait` decides: the second check gets no answer.
     for (const falseHead of [false, true]) {
         test(`a transaction that is ${ending} ends the same ${
             falseHead ? "after a false head" : "with a normal head"
@@ -520,10 +544,11 @@ for (const [ending, tx, minedStatus, code, reason, status] of ENDINGS) {
             const { chain, reader, send, mine, close } = await openChain({ falseHead });
             try {
                 const transaction = await send();
+                chain.failing = !falseHead;
                 const waiting = waitForResult(
                     transaction,
                     reader,
-                    falseHead ? 20 : 60000
+                    falseHead ? 20 : 500
                 ).then(
                     (receipt) => ({ receipt }),
                     (error) => ({ error })
@@ -605,9 +630,7 @@ test("each check of a pending transaction costs two calls, and none follows ethe
         const waiting = waitForResult(transaction, reader, 20);
         await eventually(() => calls.length >= 8);
         assert.deepEqual(calls.slice(0, 8), [
-            "eth_blockNumber",
-            "eth_getBlockByNumber",
-            ...Array(3)
+            ...Array(4)
                 .fill(["eth_getTransactionReceipt", "eth_getTransactionCount"])
                 .flat(),
         ]);
@@ -624,13 +647,163 @@ test("each check of a pending transaction costs two calls, and none follows ethe
     }
 });
 
+/** Waits for a transaction after a false head, and says how that ended. */
+async function endOf(chain, before = () => {}, after = () => {}, ms = 5000) {
+    try {
+        const transaction = await chain.send();
+        await before();
+        const waiting = waitForResult(transaction, chain.reader, 20).then(
+            () => "mined",
+            (error) => error.reason
+        );
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await after();
+        return await Promise.race([
+            waiting,
+            new Promise((resolve) => setTimeout(resolve, ms, "still waiting")),
+        ]);
+    } finally {
+        chain.close();
+    }
+}
+const spedUp = { hash: REPLACEMENT };
+
+test("a replacement is found however long the RPC was away", async (t) => {
+    const chain = await openChain({ falseHead: true });
+    let away = 0;
+    const { now } = Date;
+    t.mock.method(Date, "now", () => now() + away);
+    const ending = await endOf(
+        chain,
+        () => (chain.chain.failing = true),
+        () => {
+            chain.mine(spedUp);
+            chain.chain.head += 300;
+            away = 300 * 1000;
+            chain.chain.failing = false;
+        }
+    );
+    assert.equal(ending, "repriced");
+});
+
+test("a replacement that was mined just before the wait is found", async () => {
+    const chain = await openChain({ falseHead: true });
+    const ending = await endOf(chain, () => {
+        chain.mine(spedUp);
+        chain.chain.head += 40;
+    });
+    assert.equal(ending, "repriced");
+});
+
+test("a transaction is not taken for its own replacement", async () => {
+    // Its block and its nonce are there before its receipt, which comes between
+    // two reads of the same check.
+    const chain = await openChain({ falseHead: true });
+    const ending = await endOf(chain, undefined, () => {
+        chain.mine();
+        let hidden = 1;
+        chain.chain.instead = (method, params, result) =>
+            method === "eth_getTransactionReceipt" && hidden-- > 0 ? null : result;
+    });
+    assert.equal(ending, "mined");
+});
+
+test("a replacement is found by a node without the newest block", async () => {
+    const chain = await openChain({ falseHead: true });
+    const ending = await endOf(chain, undefined, () => {
+        chain.mine(spedUp);
+        chain.chain.head += 3;
+        chain.chain.instead = (method, [number], result) =>
+            method === "eth_getBlockByNumber" && Number(number) >= chain.chain.head
+                ? null
+                : result;
+    });
+    assert.equal(ending, "repriced");
+});
+
+test("a new block that changed is read again", async () => {
+    const chain = await openChain({ falseHead: true });
+    const ending = await endOf(chain, undefined, () => {
+        chain.mine(spedUp);
+        let empty = 1;
+        chain.chain.instead = (method, [number, full], result) =>
+            full && Number(number) === chain.chain.at && empty-- > 0
+                ? { ...result, transactions: [] }
+                : result;
+    });
+    assert.equal(ending, "repriced");
+});
+
+for (const [what, instead] of [
+    ["a minute before the wait", (result) => ({ ...result, transactions: [] })],
+    ["at the oldest block the node has", () => null],
+]) {
+    test(`a search that finds nothing stops ${what}`, async () => {
+        const chain = await openChain({ falseHead: true });
+        const { scanned } = chain;
+        const oldest = HEAD - 70;
+        const ending = await endOf(chain, undefined, () => {
+            chain.mine(spedUp);
+            chain.chain.instead = (method, [, full], result) =>
+                method === "eth_getBlockByNumber" && full ? instead(result) : result;
+        }, 1000);
+        assert.equal(ending, "still waiting");
+        assert.ok(scanned.length > 0);
+        assert.ok(Math.min(...scanned) > oldest, `${Math.min(...scanned)}`);
+        // An old block that was read is not read again.
+        const old = HEAD - 30;
+        assert.ok(scanned.filter((number) => number === old).length <= 1);
+    });
+}
+
+test("a search stops once ethers has answered", async () => {
+    const { chain, scanned, reader, send, mine, close } = await openChain({
+        falseHead: false,
+    });
+    try {
+        const waiting = waitForResult(await send(), reader, 20);
+        chain.instead = async (method, [, full], result) => {
+            if (method === "eth_getTransactionReceipt") return null;
+            if (!full) return result;
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            return { ...result, transactions: [] };
+        };
+        chain.walletWaits = true;
+        mine();
+        await eventually(() => scanned.length > 0);
+        chain.walletWaits = false;
+        await waiting;
+        const read = scanned.length;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        assert.ok(scanned.length <= read + 1, `${scanned.length - read} more`);
+    } finally {
+        close();
+    }
+});
+
+for (const [ending, tx, status, hash] of [
+    ["mined", {}, "0x1", SENT.hash],
+    ["sped up", spedUp, "0x1", REPLACEMENT],
+    ["sped up and reverted", spedUp, "0x0", null],
+    ["cancelled", cancelled, "0x1", null],
+]) {
+    test(`waiting for success gives ${hash ? "the mined hash" : "an error"}: ${ending}`, async (t) => {
+        hurryChecks(t);
+        const { reader, send, mine, close } = await openChain({ falseHead: true });
+        try {
+            const waiting = waitForSuccess(await send(), reader);
+            mine(tx, status);
+            if (hash) assert.equal(await waiting, hash);
+            else await assert.rejects(waiting, { code: "TRANSACTION_REPLACED" });
+        } finally {
+            close();
+        }
+    });
+}
+
 test("a page learns that its mint was mined, and which token, after a false head", async (t) => {
     const { reader, send, mine, close } = await openChain({ falseHead: true });
-    // The page checks for itself every ten seconds. Not here.
-    const { setTimeout: later } = globalThis;
-    t.mock.method(globalThis, "setTimeout", (run, ms, ...args) =>
-        later(run, ms === 10000 ? 50 : ms, ...args)
-    );
+    hurryChecks(t);
     t.mock.method(defaultReadProvider, "send", async (method, params) => {
         const result = await reader.send(method, params);
         if (method !== "eth_getTransactionReceipt" || !result) return result;

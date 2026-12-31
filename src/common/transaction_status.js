@@ -65,9 +65,10 @@ const readReceipt = async (hash, provider) => {
 
 /** How long `waitForResult` leaves a transaction to ethers between its own checks. */
 const RESULT_CHECK_MS = 10 * 1000;
-// Blocks to look back from the head at the start of a wait. The wallet's node and
-// this one may be some blocks apart, so the replacement could be in one of them.
-const REPLACEMENT_MARGIN = 16;
+// How far before the wait a replacement may have been mined, in seconds.
+const REPLACEMENT_MARGIN_S = 60;
+// Blocks this close to the head may still change, or be new to a node that lags.
+const UNSETTLED_BLOCKS = 16;
 
 /** Why ethers would say that `mined` took the place of `transaction`. */
 const replacementReason = (transaction, mined) => {
@@ -89,14 +90,11 @@ const replacementReason = (transaction, mined) => {
  * The transaction that was mined with this one's nonce, or null. The newest blocks
  * come first, because it has only just been mined when the nonce shows it. `seen`
  * holds the blocks that don't have it and are too old to change.
+ *
+ * It goes back to when the wait `started`, and a little further. That is counted from
+ * the newest block's own time, so a computer with a wrong clock looks as far.
  */
-const findReplacement = async (
-    transaction,
-    provider,
-    firstBlock,
-    seen,
-    watch
-) => {
+const findReplacement = async (transaction, provider, started, seen, watch) => {
     const { from, nonce, hash } = transaction;
     const count = await provider.send("eth_getTransactionCount", [
         from.toLowerCase(),
@@ -106,7 +104,9 @@ const findReplacement = async (
         return null;
     }
     const head = await readHead(provider);
-    for (let number = head; number >= firstBlock && !watch.done; number -= 1) {
+    const seconds = (Date.now() - started) / 1000 + REPLACEMENT_MARGIN_S;
+    let oldest = null;
+    for (let number = head; number >= 0 && !watch.done; number -= 1) {
         if (seen.has(number)) {
             continue;
         }
@@ -115,8 +115,13 @@ const findReplacement = async (
             true,
         ]);
         if (!block) {
-            continue;
+            // The node that answers may not have the newest blocks yet.
+            if (number > head - UNSETTLED_BLOCKS) {
+                continue;
+            }
+            return null;
         }
+        oldest ??= Number(block.timestamp) - seconds;
         const mined = block.transactions.find(
             (other) =>
                 other.from.toLowerCase() === from.toLowerCase() &&
@@ -128,7 +133,10 @@ const findReplacement = async (
                 ? null
                 : formatter.transactionResponse(mined);
         }
-        if (number <= head - REPLACEMENT_MARGIN) {
+        if (Number(block.timestamp) < oldest) {
+            return null;
+        }
+        if (number <= head - UNSETTLED_BLOCKS) {
             seen.add(number);
         }
     }
@@ -138,13 +146,8 @@ const findReplacement = async (
 /** The receipt, or the error `wait` ends with, once the chain has either. */
 const watchResult = async (transaction, provider, everyMs, watch) => {
     const { hash } = transaction;
-    const readFirstBlock = () =>
-        readHead(provider).then(
-            (head) => Math.max(0, head - REPLACEMENT_MARGIN),
-            () => null
-        );
+    const started = Date.now();
     const seen = new Set();
-    let firstBlock = await readFirstBlock();
 
     const look = async () => {
         const receipt = await readReceipt(hash, provider);
@@ -160,17 +163,13 @@ const watchResult = async (transaction, provider, everyMs, watch) => {
         if (receipt) {
             return { receipt: withParsedEvents(receipt) };
         }
-        firstBlock ??= await readFirstBlock();
-        const mined =
-            firstBlock === null
-                ? null
-                : await findReplacement(
-                      transaction,
-                      provider,
-                      firstBlock,
-                      seen,
-                      watch
-                  );
+        const mined = await findReplacement(
+            transaction,
+            provider,
+            started,
+            seen,
+            watch
+        );
         const minedReceipt = mined && (await readReceipt(mined.hash, provider));
         if (!minedReceipt) {
             return null;
@@ -227,6 +226,23 @@ const waitForResult = async (
         ]);
     } finally {
         watch.done = true;
+    }
+};
+
+/**
+ * The hash that `transaction` was mined under, which is another one if the wallet
+ * sped it up. Throws if it did not succeed, or if the RPC did not answer.
+ */
+const waitForSuccess = async (transaction, provider) => {
+    try {
+        await waitForResult(transaction, provider);
+        return transaction.hash;
+    } catch (e) {
+        const { status, hash } = classifyTransactionError(e, transaction);
+        if (status === "success") {
+            return hash;
+        }
+        throw e;
     }
 };
 
@@ -670,6 +686,7 @@ export {
     RESTORE_WATCH_MS,
     useTransactionHelper,
     waitForResult,
+    waitForSuccess,
     classifyTransactionError,
     pruneTransactions,
     statusFromReceipt,

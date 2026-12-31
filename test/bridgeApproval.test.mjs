@@ -309,6 +309,70 @@ test(
 );
 
 test(
+    "a bridge transaction that was sped up is confirmed, on the hash that was mined",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const mined = `0x${"ef".repeat(32)}`;
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: async (page) => {
+                    await hurry(page, 10000, 300);
+                    await page.evaluate(
+                        ([original, mined]) => {
+                            const request = window.ethereum.request.bind(window.ethereum);
+                            window.ethereum.request = async (call) => {
+                                const { sent } = window.__chainState;
+                                const [first] = call.params ?? [];
+                                if (sent[original]) {
+                                    sent[mined] = { ...sent[original], hash: mined };
+                                }
+                                if (
+                                    call.method === "eth_getTransactionReceipt" &&
+                                    first === original
+                                ) {
+                                    return null;
+                                }
+                                if (call.method === "eth_getBlockByNumber") {
+                                    const { data, gasLimit, ...rest } = sent[mined] ?? {};
+                                    return {
+                                        number: first,
+                                        hash: `0x${"cd".repeat(32)}`,
+                                        parentHash: `0x${"ce".repeat(32)}`,
+                                        timestamp: "0x65000000",
+                                        nonce: "0x0000000000000000",
+                                        difficulty: "0x0",
+                                        gasLimit: "0x1c9c380",
+                                        gasUsed: "0x0",
+                                        miner: `0x${"00".repeat(20)}`,
+                                        extraData: "0x",
+                                        transactions: sent[mined]
+                                            ? [{ ...rest, input: data, gas: gasLimit }]
+                                            : [],
+                                    };
+                                }
+                                return request(call);
+                            };
+                        },
+                        [BRIDGE_TX_HASH, mined]
+                    );
+                },
+            });
+            await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+            assert.equal(await page.locator(`a[href*="/tx/${mined}"]`).count(), 1);
+            assert.equal(
+                await page.locator(`a[href*="${BRIDGE_TX_HASH}"]`).count(),
+                0
+            );
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
     "an approval for a token that is not the selected route's is never signed",
     { skip: !hasBuild },
     async () => {
