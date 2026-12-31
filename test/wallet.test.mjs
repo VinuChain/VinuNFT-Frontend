@@ -650,7 +650,7 @@ const menuButton = (page) => page.locator(".vinunft-header__burger");
 /** A page that offers three wallets, with a page error open if asked. */
 async function openWithPicker(viewport, { error = false } = {}) {
     const opened = await openPage(
-        error ? "/marketplace/" : "/",
+        "/",
         {},
         error
             ? {
@@ -884,6 +884,11 @@ const KEYBOARD = {
                 .getByRole("button", { name: new RegExp(`^${name} `) })
                 .waitFor({ timeout: 5000 });
         }
+        const grey = page.locator(".web3modal-provider-description").first();
+        assert.equal(
+            await grey.evaluate((node) => getComputedStyle(node).color),
+            "rgb(89, 89, 107)"
+        );
     },
 };
 

@@ -1362,6 +1362,11 @@ body:has(.standard-error-body) .web3modal-modal-lightbox {
     z-index: 10000;
 }
 
+/* The library's own grey is too light on white. */
+.web3modal-provider-wrapper .web3modal-provider-description {
+    color: #59596b;
+}
+
 .web3modal-provider-wrapper:focus-visible {
     outline: 3px solid #07100d;
     outline-offset: -5px;
