@@ -2794,16 +2794,23 @@ for (const order of [
                 assert.equal(held, before, "page moved during press");
                 const isWheel = order === "a wheel scroll before release";
                 const next = page.locator('input[name="description"]:focus');
-                let wheeled;
+                const place = async () => (await next.boundingBox()).y;
+                let wheeled, under;
                 if (isWheel) {
-                    // It takes the focused field under the header, 80px high.
-                    await next.evaluate((node) => {
-                        node.dispatchEvent(
-                            new WheelEvent("wheel", { bubbles: true })
-                        );
-                        scrollBy(0, node.getBoundingClientRect().top - 40);
-                    });
-                    wheeled = await scrolledTo(page);
+                    // It takes the focused field under the header. WebKit can
+                    // still put back its own scroll, so look again.
+                    for (let tries = 0; tries < 5; tries++) {
+                        await next.evaluate((node) => {
+                            node.dispatchEvent(
+                                new WheelEvent("wheel", { bubbles: true })
+                            );
+                            const { top } = node.getBoundingClientRect();
+                            scrollBy(0, top - 40);
+                        });
+                        wheeled = await scrolledTo(page);
+                        under = await place();
+                        if (Math.abs(under - 40) < 1) break;
+                    }
                     assert.notEqual(await coveredBy(next), null);
                 }
                 await page.mouse.up();
@@ -2820,8 +2827,15 @@ for (const order of [
                 }
                 if (!tabbed) await page.keyboard.up("Tab");
                 const released = await scrolledTo(page);
-                if (isWheel)
-                    assert.equal(released, wheeled, "wheel scroll undone");
+                // The menu closes above the field. Chromium and Firefox scroll by
+                // its height to keep the field in place, and WebKit does not.
+                if (isWheel) {
+                    const now = await place();
+                    assert.ok(
+                        released === wheeled || Math.abs(now - under) < 1,
+                        `wheel scroll undone: ${wheeled} to ${released}, field at ${now}`
+                    );
+                }
                 assert.equal(
                     await menu.count(),
                     tabbed ? 0 : 1,
@@ -2987,7 +3001,7 @@ for (const [what, name, key, stays] of [
             try {
                 await installFrameWait(page);
                 for (const frames of [0, 1]) {
-                    const { moved, y } = await page.evaluate(
+                    const { from, to } = await page.evaluate(
                         async ([name, key, frames]) => {
                             const send = (key) =>
                                 document.activeElement.dispatchEvent(
@@ -3021,15 +3035,19 @@ for (const [what, name, key, stays] of [
                             if (frames) await window.waitForFrames(frames);
                             // The first frame may already have moved it.
                             scrollBy(0, top() - 40);
-                            const before = scrollY;
+                            const from = top();
                             send(key);
                             await new Promise((done) => setTimeout(done, 300));
-                            return { moved: scrollY - before, y: top() };
+                            return { from, to: top() };
                         },
                         [name, key, frames]
                     );
-                    if (stays) assert.equal(moved, 0, `after ${frames} frames`);
-                    else assert.ok(y >= 80, `at ${y} after ${frames} frames`);
+                    const what = `${from} to ${to} after ${frames} frames`;
+                    assert.ok(from < 80, what);
+                    // The place on screen: the browser corrects the scroll when
+                    // something above changes its height.
+                    if (stays) assert.ok(Math.abs(to - from) < 1, what);
+                    else assert.ok(to >= 80, what);
                 }
             } finally {
                 await context.close();
