@@ -2,7 +2,12 @@ import { ethers } from "ethers";
 import { atom } from "recoil";
 import config from "../config";
 import { readHead } from "./eventScan";
-import { guardSends, notSent, requireVinuChain } from "./sendGuard";
+import {
+    guardSends,
+    notSent,
+    OTHER_ACCOUNT,
+    requireVinuChain,
+} from "./sendGuard";
 import { parseTokenAmount } from "./utils";
 
 /**
@@ -232,7 +237,7 @@ export function sendThroughWallet(
 /**
  * Wrap exactly `amount` of `owner`'s VC into WVC, unless the account has sent
  * anything since `sentBefore` was counted. Naming the owner makes ethers refuse
- * if the wallet has moved to another account.
+ * if the page has taken another account since.
  */
 export const sendDeposit = (
     walletProvider,
@@ -413,10 +418,9 @@ const causesOf = (e, depth = 0) =>
 
 /** Why the wallet or the node refused to send, or null if that isn't sure. */
 function refusal(error) {
-    if (error?.code === "NOT_SENT") {
-        // The caller already says that it was not sent.
-        return error.message.replace(", so nothing was sent", "");
-    }
+    // The caller already says that it was not sent.
+    const why = (message) => message.replace(", so nothing was sent", "");
+    if (error?.code === "NOT_SENT") return why(error.message);
     const causes = causesOf(error);
     const text = causes.map(({ message }) => message).join(" ");
     if (
@@ -437,7 +441,7 @@ function refusal(error) {
         /from address mismatch/.test(text) ||
         error?.operation === "overrides.from"
     ) {
-        return "Your wallet is on another account. Close this dialog and open it again.";
+        return why(OTHER_ACCOUNT);
     }
     if (error?.code === "UNPREDICTABLE_GAS_LIMIT") {
         return "VinuChain said it would fail. Reload the page and try again.";

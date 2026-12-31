@@ -10,7 +10,7 @@ export const notSent = (message, moved) =>
 const NO_ANSWER =
     "Your wallet didn't say which network and account it is on, so nothing was sent. Try again.";
 
-const OTHER_ACCOUNT =
+export const OTHER_ACCOUNT =
     "Your wallet is on another account, so nothing was sent. Switch back to the account you started with, or reload the page.";
 
 const isSame = (a, b) => a?.toLowerCase() === b?.toLowerCase();
@@ -36,10 +36,7 @@ export const requireVinuChain = (provider) => provider.checkWallet(VINUCHAIN);
  * page shows, estimates and sends is always about the same one. The page makes
  * a new provider when the wallet reports another account.
  */
-export const guardSends = (
-    provider,
-    page = { account: null, isCurrent: () => true }
-) => {
+export const guardSends = (provider, page) => {
     const send = provider.send.bind(provider);
 
     const readAccount = async () => {
@@ -68,14 +65,14 @@ export const guardSends = (
         if (Number(current) !== chainId) {
             throw notSent(
                 chainId === VINUCHAIN
-                    ? "Your wallet is on another network. Switch it to VinuChain and try again."
+                    ? "Your wallet is on another network, so nothing was sent. Switch it to VinuChain and try again."
                     : "Your wallet is on another network, so nothing was sent.",
                 "network"
             );
         }
         if (!account) {
             throw notSent(
-                "Your wallet didn't share an account. Unlock it and try again."
+                "Your wallet didn't share an account, so nothing was sent. Unlock it and try again."
             );
         }
         if (!isSame(account, page.account)) {
@@ -85,7 +82,7 @@ export const guardSends = (
         // wallet reports a new one, and this wallet did not.
         if (provider.network && provider.network.chainId !== chainId) {
             throw notSent(
-                "Your wallet changed its network after you connected it. Reload the page and connect it again."
+                "Your wallet changed its network after you connected it, so nothing was sent. Reload the page and connect it again."
             );
         }
     };

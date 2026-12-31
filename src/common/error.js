@@ -1,4 +1,5 @@
 import { atom } from "recoil";
+import { OTHER_ACCOUNT } from "./sendGuard";
 
 const standardErrorState = atom({
     key: "standardError",
@@ -166,10 +167,6 @@ const WRONG_NETWORK =
 const isOtherAccount = (e) =>
     e?.operation === "overrides.from" ||
     textsOf(e ?? {}).some((text) => /from address mismatch/.test(text));
-
-const OTHER_ACCOUNT =
-    "Your wallet is on another account, so nothing was sent. Switch back to " +
-    "the account you started with, or reload the page.";
 
 const NO_USABLE_ANSWER =
     "The network gave no usable answer. If a wallet is connected, check that it " +

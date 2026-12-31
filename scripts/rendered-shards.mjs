@@ -30,6 +30,7 @@ export const WEIGHTS = {
     "test/marketplaceIndex.test.mjs": 95,
     "test/wallet.test.mjs": 72,
     "test/perf.test.mjs": 65,
+    "test/bridgeApproval.test.mjs": 65, // From run 53012134511.
     "test/journeys.listing.test.mjs": 53,
     "test/journeys.network.test.mjs": 44, // From run 53011604537.
     "test/nftDetail.test.mjs": 33,
@@ -37,7 +38,6 @@ export const WEIGHTS = {
     "test/modals.test.mjs": 27,
     "test/journeys.tx.test.mjs": 19,
     "test/journeys.mint.test.mjs": 8,
-    "test/bridgeApproval.test.mjs": 6,
     "test/harness.test.mjs": 1,
     "test/journeys.textcontent.test.mjs": 1,
     "test/contentSafety.test.mjs": 1,

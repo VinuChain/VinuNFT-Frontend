@@ -576,7 +576,8 @@ export default function Bridge({ location }) {
             setActionMessage("Checking bridge allowance...");
 
             const signer = walletProvider.getSigner();
-            let confirmedHash = null;
+            // { did, notSent, hash } of the last confirmed approval.
+            let confirmed = null;
 
             // The user can switch the wallet's network or account while the page
             // waits. An approval that was confirmed by then has to be named.
@@ -597,13 +598,12 @@ export default function Bridge({ location }) {
                         ? `Your wallet is on another ${e.moved} now, so nothing was sent. Switch back to ${sourceChain.name} and account ${walletAddress}, then try again.`
                         : e.message;
                     throw new Error(
-                        confirmedHash
-                            ? `${reason.replace(
-                                  ", so nothing was sent",
-                                  ""
-                              )} Your approval was confirmed on ${
-                                  sourceChain.name
-                              }, but the bridge transaction was not sent. Approval: ${confirmedHash}`
+                        confirmed
+                            ? `${reason.replace(", so nothing was sent", "")} ${
+                                  confirmed.did
+                              } on ${sourceChain.name}, but ${
+                                  confirmed.notSent
+                              } not sent. Transaction: ${confirmed.hash}`
                             : reason
                     );
                 }
@@ -677,13 +677,26 @@ export default function Bridge({ location }) {
                             spenderNotice ??
                                 "Approving WanBridge token spend..."
                         );
-                        confirmedHash = await sendAndWait({
+                        const hash = await sendAndWait({
                             to: approveCheck.token,
                             data: erc20.interface.encodeFunctionData(
                                 "approve",
                                 [approveCheck.to, amount]
                             ),
                         });
+                        confirmed =
+                            amount === 0
+                                ? {
+                                      did: "The reset of your old approval was confirmed",
+                                      notSent:
+                                          "the new approval and the bridge transaction were",
+                                      hash,
+                                  }
+                                : {
+                                      did: "Your approval was confirmed",
+                                      notSent: "the bridge transaction was",
+                                      hash,
+                                  };
                     };
                     if (!currentAllowance.isZero()) {
                         await approve(0);

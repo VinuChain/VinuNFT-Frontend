@@ -618,7 +618,7 @@ for (const [what, act] of [
                 const text = await page.evaluate(() => document.body.innerText);
                 assert.ok(
                     text.includes(
-                        `Your approval was confirmed on VinuChain, but the bridge transaction was not sent. Approval: ${APPROVAL_TX_HASH}`
+                        `Your approval was confirmed on VinuChain, but the bridge transaction was not sent. Transaction: ${APPROVAL_TX_HASH}`
                     ),
                     text
                 );
@@ -813,6 +813,43 @@ test(
                     [BRIDGE_TARGET, "0x"],
                 ]
             );
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "after only the reset, the page does not say that the approval was confirmed",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: async (page) => {
+                    await holdWallet(page);
+                    await setChainAnswers(page, {
+                        // allowance(address,address)
+                        [`${TOKEN.toLowerCase()}:0xdd62ed3e`]: ethers.utils.hexZeroPad("0x1", 32),
+                    });
+                },
+            });
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            await page.evaluate((account) => {
+                window.__switchWallet({ account }, "accountsChanged", [account]);
+                window.__held = false;
+            }, OTHER_ACCOUNT);
+            await waitForBody(page, /on another account now\. Switch back/, "the refusal");
+            const text = await page.evaluate(() => document.body.innerText);
+            assert.ok(
+                text.includes(
+                    `The reset of your old approval was confirmed on VinuChain, but the new approval and the bridge transaction were not sent. Transaction: ${APPROVAL_TX_HASH}`
+                ),
+                text
+            );
+            assert.equal((await sendsOf(page)).length, 1);
         } finally {
             await browser.close();
             server.close();
