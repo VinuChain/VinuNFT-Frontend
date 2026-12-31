@@ -609,15 +609,16 @@ export default function Bridge({ location }) {
                         spenderNotice ?? "Approving WanBridge token spend..."
                     );
                     if (!currentAllowance.isZero()) {
-                        const resetTx = await erc20.approve(approveCheck.to, 0);
-                        await waitForSuccess(resetTx, walletProvider);
+                        await waitForSuccess(
+                            erc20.approve(approveCheck.to, 0),
+                            walletProvider
+                        );
                     }
 
-                    const approveTx = await erc20.approve(
-                        approveCheck.to,
-                        approveCheck.amount
+                    await waitForSuccess(
+                        erc20.approve(approveCheck.to, approveCheck.amount),
+                        walletProvider
                     );
-                    await waitForSuccess(approveTx, walletProvider);
                 }
             }
 
@@ -638,12 +639,20 @@ export default function Bridge({ location }) {
                     : null;
 
             setActionMessage(targetNotice ?? "Sending bridge transaction...");
-            const bridgeTx = await signer.sendTransaction({
-                to: txData.tx.to,
-                data: txData.tx.data,
-                value: ethers.BigNumber.from(txData.tx.value || "0"),
-            });
-            const minedHash = await waitForSuccess(bridgeTx, walletProvider);
+            const minedHash = await waitForSuccess(
+                signer.sendTransaction({
+                    to: txData.tx.to,
+                    data: txData.tx.data,
+                    value: ethers.BigNumber.from(txData.tx.value || "0"),
+                }),
+                walletProvider,
+                // Shown at once: a user who does not know that it was sent may
+                // send it again.
+                (hash) =>
+                    setActionMessage(
+                        `Sent on ${sourceChain.name}, waiting for confirmation. Transaction: ${hash}`
+                    )
+            );
             setLastSubmission({
                 hash: minedHash,
                 explorerUrl: sourceChain.explorerUrl,
@@ -876,7 +885,10 @@ export default function Bridge({ location }) {
                             Continue in the official WanBridge app
                         </a>
                         {actionMessage ? (
-                            <p className="notification is-info">
+                            <p
+                                className="notification is-info"
+                                style={{ overflowWrap: "anywhere" }}
+                            >
                                 {actionMessage}
                             </p>
                         ) : (

@@ -476,8 +476,8 @@ async function openChain({ falseHead }) {
     };
     const wallet = new ethers.providers.Web3Provider({
         request: async ({ method, params }) =>
-            method === "eth_getTransactionReceipt" && chain.wallet
-                ? chain.wallet()
+            chain.wallet && method === (chain.walletMethod ?? "eth_getTransactionReceipt")
+                ? chain.wallet(params)
                 : answer(method, params),
     });
     wallet.pollingInterval = 20;
@@ -842,6 +842,42 @@ for (const [ending, tx, hash] of [
         }
     });
 }
+
+test("waiting for success outlives a failed lookup right after sending", async (t) => {
+    hurryChecks(t);
+    const { chain, reader, send, mine, close } = await openChain({ falseHead: false });
+    try {
+        chain.walletMethod = "eth_getTransactionByHash";
+        chain.wallet = () => {
+            throw unanswered();
+        };
+        const sent = [];
+        const lookups = [];
+        chain.instead = (method, [hash], result) => {
+            if (method !== "eth_getTransactionByHash") return result;
+            lookups.push(hash);
+            // The first answers are of no use either.
+            if (lookups.length === 1) throw unanswered();
+            return lookups.length === 2 ? null : result;
+        };
+        const waiting = waitForSuccess(send(), reader, (hash) => sent.push(hash));
+        await eventually(() => sent.length === 1);
+        mine();
+        assert.equal(await waiting, SENT.hash);
+        assert.deepEqual(sent, [SENT.hash]);
+        assert.ok(lookups.length >= 3);
+    } finally {
+        close();
+    }
+});
+
+test("waiting for success ends at once when nothing was sent", async () => {
+    const refused = Object.assign(new Error("User rejected"), { code: 4001 });
+    await assert.rejects(
+        waitForSuccess(Promise.reject(refused), {}, () => assert.fail("nothing was sent")),
+        refused
+    );
+});
 
 test("a page learns that its mint was mined, and which token, after a false head", async (t) => {
     const { reader, send, mine, close } = await openChain({ falseHead: true });

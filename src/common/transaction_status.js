@@ -240,12 +240,40 @@ const waitForResult = async (
     }
 };
 
+/** A transaction the wallet has sent, asked for until the RPC gives it. */
+const findSent = async (hash, provider) => {
+    for (;;) {
+        await sleep(RESULT_CHECK_MS);
+        const transaction = await provider
+            .getTransaction(hash)
+            .catch((e) => console.log(e));
+        if (transaction) {
+            return transaction;
+        }
+    }
+};
+
 /**
- * The hash that `transaction` was mined under, which is another one if the wallet
- * sped it up. Throws if it did not succeed. ethers' `wait` also ends if its first
- * read gets no answer. That says nothing about the transaction, so this goes on.
+ * Waits for the transaction that `sending` gives, and answers the hash it was mined
+ * under, which is another one if the wallet sped it up. Throws if it was not sent or
+ * did not succeed. `onSent` gets the hash as soon as it is known.
+ *
+ * ethers gives up if one of its first reads after sending gets no answer. That says
+ * nothing about the transaction, so this goes on.
  */
-const waitForSuccess = async (transaction, provider) => {
+const waitForSuccess = async (sending, provider, onSent = () => {}) => {
+    let transaction;
+    try {
+        transaction = await sending;
+        onSent(transaction.hash);
+    } catch (e) {
+        if (!e?.transactionHash) {
+            throw e;
+        }
+        console.log(e);
+        onSent(e.transactionHash);
+        transaction = await findSent(e.transactionHash, provider);
+    }
     try {
         await waitForResult(transaction, provider).catch((e) => {
             if (
