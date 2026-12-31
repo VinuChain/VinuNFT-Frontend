@@ -405,10 +405,14 @@ for (const [what, original, changes, status, linked] of [
     );
 }
 
-// ethers looks up the transaction first, and then its receipt.
-for (const method of ["eth_getTransactionByHash", "eth_getTransactionReceipt"]) {
+// The page looks up the transaction first, and then its receipt.
+for (const [method, how] of [
+    ["eth_getTransactionByHash", "found nothing"],
+    ["eth_getTransactionByHash", "failed"],
+    ["eth_getTransactionReceipt", "failed"],
+]) {
     test(
-        `a sent bridge transaction is shown and confirmed although ${method} failed`,
+        `a sent bridge transaction is shown and confirmed although ${method} ${how}`,
         { skip: !hasBuild },
         async () => {
             const { server, origin } = await startStaticServer();
@@ -418,7 +422,7 @@ for (const method of ["eth_getTransactionByHash", "eth_getTransactionReceipt"]) 
                     beforeSubmit: async (page) => {
                         await hurry(page, 10000, 300);
                         await page.evaluate(
-                            ([method, hash]) => {
+                            ([method, how, hash]) => {
                                 window.__rpcIsBack = false;
                                 window.__failedReads = 0;
                                 const request = window.ethereum.request.bind(window.ethereum);
@@ -429,6 +433,7 @@ for (const method of ["eth_getTransactionByHash", "eth_getTransactionReceipt"]) 
                                         !window.__rpcIsBack
                                     ) {
                                         window.__failedReads += 1;
+                                        if (how === "found nothing") return null;
                                         throw Object.assign(
                                             new Error("Internal JSON-RPC error."),
                                             { code: -32603 }
@@ -437,7 +442,7 @@ for (const method of ["eth_getTransactionByHash", "eth_getTransactionReceipt"]) 
                                     return request(call);
                                 };
                             },
-                            [method, BRIDGE_TX_HASH]
+                            [method, how, BRIDGE_TX_HASH]
                         );
                     },
                 });

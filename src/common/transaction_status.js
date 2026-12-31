@@ -240,40 +240,34 @@ const waitForResult = async (
     }
 };
 
-/** A transaction the wallet has sent, asked for until the RPC gives it. */
+const LOOKUP_MS = 2 * 1000;
+
+/** The transaction with this hash, asked for until the RPC gives it. */
 const findSent = async (hash, provider) => {
     for (;;) {
-        await sleep(RESULT_CHECK_MS);
         const transaction = await provider
             .getTransaction(hash)
             .catch((e) => console.log(e));
         if (transaction) {
             return transaction;
         }
+        await sleep(LOOKUP_MS);
     }
 };
 
 /**
- * Waits for the transaction that `sending` gives, and answers the hash it was mined
- * under, which is another one if the wallet sped it up. Throws if it was not sent or
- * did not succeed. `onSent` gets the hash as soon as it is known.
+ * Waits for the transaction whose hash `sending` gives, and answers the hash it was
+ * mined under, which is another one if the wallet sped it up. Throws if it was not
+ * sent or did not succeed. `onSent` gets the hash as soon as the wallet gives it.
  *
- * ethers gives up if one of its first reads after sending gets no answer. That says
- * nothing about the transaction, so this goes on.
+ * `sending` is ethers' `sendUncheckedTransaction`. Its `sendTransaction` keeps the hash
+ * back until the RPC knows the transaction, and its `wait` ends if the first read gets
+ * no answer. Neither says anything about the transaction, so this goes on.
  */
 const waitForSuccess = async (sending, provider, onSent = () => {}) => {
-    let transaction;
-    try {
-        transaction = await sending;
-        onSent(transaction.hash);
-    } catch (e) {
-        if (!e?.transactionHash) {
-            throw e;
-        }
-        console.log(e);
-        onSent(e.transactionHash);
-        transaction = await findSent(e.transactionHash, provider);
-    }
+    const sent = await sending;
+    onSent(sent);
+    const transaction = await findSent(sent, provider);
     try {
         await waitForResult(transaction, provider).catch((e) => {
             if (

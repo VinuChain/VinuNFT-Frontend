@@ -608,15 +608,19 @@ export default function Bridge({ location }) {
                     setActionMessage(
                         spenderNotice ?? "Approving WanBridge token spend..."
                     );
-                    if (!currentAllowance.isZero()) {
-                        await waitForSuccess(
-                            erc20.approve(approveCheck.to, 0),
-                            walletProvider
+                    const approve = async (amount) =>
+                        signer.sendUncheckedTransaction(
+                            await erc20.populateTransaction.approve(
+                                approveCheck.to,
+                                amount
+                            )
                         );
+                    if (!currentAllowance.isZero()) {
+                        await waitForSuccess(approve(0), walletProvider);
                     }
 
                     await waitForSuccess(
-                        erc20.approve(approveCheck.to, approveCheck.amount),
+                        approve(approveCheck.amount),
                         walletProvider
                     );
                 }
@@ -640,7 +644,7 @@ export default function Bridge({ location }) {
 
             setActionMessage(targetNotice ?? "Sending bridge transaction...");
             const minedHash = await waitForSuccess(
-                signer.sendTransaction({
+                signer.sendUncheckedTransaction({
                     to: txData.tx.to,
                     data: txData.tx.data,
                     value: ethers.BigNumber.from(txData.tx.value || "0"),
@@ -885,10 +889,7 @@ export default function Bridge({ location }) {
                             Continue in the official WanBridge app
                         </a>
                         {actionMessage ? (
-                            <p
-                                className="notification is-info"
-                                style={{ overflowWrap: "anywhere" }}
-                            >
+                            <p className="notification is-info">
                                 {actionMessage}
                             </p>
                         ) : (

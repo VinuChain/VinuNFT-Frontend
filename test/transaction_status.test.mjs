@@ -477,7 +477,7 @@ async function openChain({ falseHead }) {
     const wallet = new ethers.providers.Web3Provider({
         request: async ({ method, params }) =>
             chain.wallet && method === (chain.walletMethod ?? "eth_getTransactionReceipt")
-                ? chain.wallet(params)
+                ? chain.wallet(() => answer(method, params))
                 : answer(method, params),
     });
     wallet.pollingInterval = 20;
@@ -488,8 +488,9 @@ async function openChain({ falseHead }) {
     calls.length = 0;
     // ethers looks for a replacement in the blocks after it was mined, too.
     const growing = setInterval(() => (chain.head += 1), 100);
-    const send = () =>
-        wallet.getSigner().sendTransaction({ to: SHOP, data: "0xabcdef", value: 5 });
+    const request = { to: SHOP, data: "0xabcdef", value: 5 };
+    const send = () => wallet.getSigner().sendTransaction(request);
+    const sendForHash = () => wallet.getSigner().sendUncheckedTransaction(request);
     /** Mine `tx`, the one that was sent or what takes its place, in a new block. */
     const mine = (tx = {}, status = "0x1") => {
         chain.mined = { ...sent, ...tx };
@@ -508,14 +509,14 @@ async function openChain({ falseHead }) {
         wallet.polling = false;
         Object.defineProperty(wallet, "polling", { get: () => false, set() {} });
     };
-    return { chain, calls, scanned, reader, wallet, send, mine, close };
+    return { chain, calls, scanned, reader, wallet, send, sendForHash, mine, close };
 }
 
-/** The app checks for itself every ten seconds. Not here. */
+/** The app checks for itself every ten seconds, and looks up every two. Not here. */
 const hurryChecks = (t) => {
     const { setTimeout: later } = globalThis;
     t.mock.method(globalThis, "setTimeout", (run, ms, ...args) =>
-        later(run, ms === 10000 ? 50 : ms, ...args)
+        later(run, ms === 10000 || ms === 2000 ? 50 : ms, ...args)
     );
 };
 
@@ -804,9 +805,12 @@ for (const [ending, tx, status, hash] of [
 ]) {
     test(`waiting for success gives ${hash ? "the mined hash" : "an error"}: ${ending}`, async (t) => {
         hurryChecks(t);
-        const { reader, send, mine, close } = await openChain({ falseHead: true });
+        const { wallet, sendForHash, mine, close } = await openChain({ falseHead: true });
         try {
-            const waiting = waitForSuccess(await send(), reader);
+            const sent = await sendForHash();
+            const waiting = waitForSuccess(sent, wallet);
+            // Mined once the RPC has shown the transaction as pending.
+            await new Promise((resolve) => setTimeout(resolve, 100));
             mine(tx, status);
             if (hash) assert.equal(await waiting, hash);
             else await assert.rejects(waiting, { code: "TRANSACTION_REPLACED" });
@@ -816,60 +820,48 @@ for (const [ending, tx, status, hash] of [
     });
 }
 
-for (const [ending, tx, hash] of [
-    ["mined", {}, SENT.hash],
-    ["cancelled", cancelled, null],
+for (const [what, method, bad] of [
+    ["does not find the transaction", "eth_getTransactionByHash", () => null],
+    ["cannot look the transaction up", "eth_getTransactionByHash", unanswered],
+    ["cannot read the receipt", "eth_getTransactionReceipt", unanswered],
 ]) {
-    test(`waiting for success outlives a failed first read: ${ending}`, async (t) => {
-        hurryChecks(t);
-        const { chain, calls, reader, send, mine, close } = await openChain({
-            falseHead: false,
+    for (const [ending, tx, hash] of [
+        ["mined", {}, SENT.hash],
+        ["cancelled", cancelled, null],
+    ]) {
+        test(`success is waited for when the RPC first ${what}: ${ending}`, async (t) => {
+            hurryChecks(t);
+            const { chain, wallet, sendForHash, mine, close } = await openChain({
+                falseHead: false,
+            });
+            try {
+                let reads = 0;
+                chain.walletMethod = method;
+                chain.wallet = (real) => {
+                    reads += 1;
+                    if (reads > 3) return real();
+                    const answer = bad();
+                    if (answer) throw answer;
+                    return answer;
+                };
+                const sent = [];
+                const waiting = waitForSuccess(sendForHash(), wallet, (hash) =>
+                    sent.push([hash, reads])
+                );
+                waiting.catch(() => {});
+                await eventually(() => reads > 3);
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                mine(tx);
+                if (hash) assert.equal(await waiting, hash);
+                else await assert.rejects(waiting, { code: "TRANSACTION_REPLACED" });
+                // Known before anything was read.
+                assert.deepEqual(sent, [[SENT.hash, 0]]);
+            } finally {
+                close();
+            }
         });
-        try {
-            let failed = 0;
-            chain.wallet = () => {
-                failed += 1;
-                throw unanswered();
-            };
-            const waiting = waitForSuccess(await send(), reader);
-            waiting.catch(() => {});
-            await eventually(() => failed > 0 && calls.length > 4);
-            mine(tx);
-            if (hash) assert.equal(await waiting, hash);
-            else await assert.rejects(waiting, { code: "TRANSACTION_REPLACED" });
-        } finally {
-            close();
-        }
-    });
-}
-
-test("waiting for success outlives a failed lookup right after sending", async (t) => {
-    hurryChecks(t);
-    const { chain, reader, send, mine, close } = await openChain({ falseHead: false });
-    try {
-        chain.walletMethod = "eth_getTransactionByHash";
-        chain.wallet = () => {
-            throw unanswered();
-        };
-        const sent = [];
-        const lookups = [];
-        chain.instead = (method, [hash], result) => {
-            if (method !== "eth_getTransactionByHash") return result;
-            lookups.push(hash);
-            // The first answers are of no use either.
-            if (lookups.length === 1) throw unanswered();
-            return lookups.length === 2 ? null : result;
-        };
-        const waiting = waitForSuccess(send(), reader, (hash) => sent.push(hash));
-        await eventually(() => sent.length === 1);
-        mine();
-        assert.equal(await waiting, SENT.hash);
-        assert.deepEqual(sent, [SENT.hash]);
-        assert.ok(lookups.length >= 3);
-    } finally {
-        close();
     }
-});
+}
 
 test("waiting for success ends at once when nothing was sent", async () => {
     const refused = Object.assign(new Error("User rejected"), { code: 4001 });
