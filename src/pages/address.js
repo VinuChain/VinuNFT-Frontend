@@ -143,7 +143,7 @@ export default function AddressPage({ location }) {
             </Helmet>
             <Header />
             {/* One address can follow another here. Each has its own errors. */}
-            <StandardErrorDisplay key={normalizedAddress} />
+            <StandardErrorDisplay key={query.get("address")} />
             <main className="vinunft-page">
                 {routeKnown && !isValidAddress ? (
                     <p className="notification is-danger">

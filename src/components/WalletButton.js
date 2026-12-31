@@ -10,7 +10,7 @@ import {
 import config from "../config";
 import { useSetRecoilState } from "recoil";
 import { toast } from "react-toastify";
-import { standardErrorState } from "../common/error";
+import { asLastingError, standardErrorState } from "../common/error";
 import { safePalProviderOptions } from "../common/safepal";
 import { isFocusInView, keepInViewNextFrame } from "../common/keepInView";
 import { useReturnFocus } from "../common/returnFocus";
@@ -37,6 +37,7 @@ const PICKER_CLOSED = "Modal closed by user";
 // answers late does not replace a wallet that was chosen, and connected, since.
 let attempts = 0;
 let connectedAttempt = 0;
+let disconnects = 0;
 
 /**
  * Where the page drops the button once a wallet is connected, `focusAfter` is a
@@ -60,7 +61,7 @@ export default function WalletButton({ focusAfter }) {
         setTimeout(() => {
             if (!isNeeded()) return;
             const inView = isFocusInView() ? document.activeElement : null;
-            setStandardError(message);
+            setStandardError(asLastingError(message));
             if (inView) keepInViewNextFrame(inView);
         });
 
@@ -113,6 +114,7 @@ export default function WalletButton({ focusAfter }) {
 
         const attempt = ++attempts;
         const connectedBefore = connectedAttempt;
+        const disconnectsBefore = disconnects;
         const walletBefore = currentWalletProvider()?.provider;
         clearOwnError();
 
@@ -147,6 +149,7 @@ export default function WalletButton({ focusAfter }) {
         web3Modal.clearCachedProvider();
 
         let wallet;
+        let hasPicker;
         let isNewWallet;
         let newProvider;
 
@@ -154,7 +157,8 @@ export default function WalletButton({ focusAfter }) {
             try {
                 const connecting = web3Modal.connect();
                 // With a single wallet to offer it connects without a picker.
-                if (web3Modal.show)
+                hasPicker = web3Modal.show;
+                if (hasPicker)
                     picker.current = enterWalletPicker(
                         currentTarget,
                         focusAfter
@@ -165,9 +169,10 @@ export default function WalletButton({ focusAfter }) {
                 picker.current = null;
             }
             // Picking the wallet that the page is using is a request for a
-            // different account of it. Not if it left while the picker was
-            // open, or came back just before it answered.
+            // different account of it. Not if it left since, even if it came
+            // back just before it answered.
             isNewWallet = !(
+                disconnects === disconnectsBefore &&
                 isSameWallet(wallet, walletBefore) &&
                 isSameWallet(wallet, currentWalletProvider()?.provider)
             );
@@ -186,22 +191,30 @@ export default function WalletButton({ focusAfter }) {
             // give.
             console.log(e);
             if (e !== PICKER_CLOSED) {
-                // Pressed twice, one request can connect and the other fail.
+                // Not once a newer choice has connected. Without a picker both
+                // presses asked the same wallet, so either one is enough.
                 showError(
                     NOT_CONNECTED,
                     () =>
-                        connectedAttempt === connectedBefore ||
-                        !currentWalletProvider()
+                        !currentWalletProvider() ||
+                        (hasPicker
+                            ? connectedAttempt < attempt
+                            : connectedAttempt === connectedBefore)
                 );
             }
             return;
         }
         if (connectedAttempt > attempt && currentWalletProvider()) return;
+        // Pressed twice, a wallet can answer both requests.
+        const isAnnounced =
+            connectedAttempt !== connectedBefore &&
+            isSameWallet(wallet, currentWalletProvider()?.provider);
         connectedAttempt = attempt;
 
         setStandardError(null);
 
         const handleDisconnect = () => {
+            disconnects++;
             setWalletProvider(null);
             restoreDefaultReadProvider();
         };
@@ -303,7 +316,7 @@ export default function WalletButton({ focusAfter }) {
             focusAfter?.current ||
             document.querySelector(".vinunft-header .vinunft-wallet__button")
                 ?.offsetParent;
-        if (isNewWallet && !isInSight) {
+        if (isNewWallet && !isAnnounced && !isInSight) {
             toast.success("Wallet connected", { position: "bottom-right" });
         }
         await readThrough(newProvider);

@@ -6,17 +6,25 @@ const standardErrorState = atom({
     default: null,
 });
 
-// Page errors that say something could not be read.
-const readErrors = new Set();
+const lastingErrors = new Set();
 
-/** Marks a page error that is of no use on the next page. */
-const asReadError = (message) => {
-    readErrors.add(message);
+/**
+ * Marks a page error that still matters on the next page, such as a mint whose
+ * result is not known. Any other one goes when the visitor leaves its page.
+ */
+const asLastingError = (message) => {
+    lastingErrors.add(message);
     return message;
 };
 
-const isReadError = (message) => readErrors.has(message);
-const forgetReadErrors = () => readErrors.clear();
+const isLastingError = (message) => lastingErrors.has(message);
+const forgetLastingErrors = () => lastingErrors.clear();
+
+/**
+ * For `setStandardError`: a page that could not read something says so, but not
+ * in place of an error that came along.
+ */
+const asReadError = (message) => (now) => isLastingError(now) ? now : message;
 
 const isTokenExistenceError = (e) => {
     // Each wallet formats errors differently, so we need a general method
@@ -251,10 +259,11 @@ const formatError = (e) => {
 };
 
 export {
+    asLastingError,
     asReadError,
-    forgetReadErrors,
+    forgetLastingErrors,
     formatError,
-    isReadError,
+    isLastingError,
     isTokenExistenceError,
     isTransportFailure,
     standardErrorState,

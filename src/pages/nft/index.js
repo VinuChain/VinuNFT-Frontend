@@ -582,14 +582,6 @@ function NFTDetail({ location }) {
         }
     };
 
-    // An error about one item is of no use on the next. One that came along from
-    // another page stays, such as a mint whose result is not known.
-    const shownId = useRef(id);
-    useEffect(() => {
-        if (shownId.current !== id) setStandardError(null);
-        shownId.current = id;
-    }, [id]);
-
     useEffect(() => {
         let current = true;
         const isCurrent = () => current;

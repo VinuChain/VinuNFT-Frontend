@@ -8,7 +8,7 @@ import { ethers } from "ethers";
 import { Header } from "../components";
 import { Helmet } from "react-helmet";
 import { useRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
+import { asReadError, formatError, standardErrorState } from "../common/error";
 import { useReturnFocus } from "../common/returnFocus";
 import StandardErrorDisplay from "../components/StandardErrorDisplay";
 
@@ -44,7 +44,7 @@ export default function Vault() {
         ownershipError.current = `Could not check ownership. ${formatError(
             error
         )}`;
-        setStandardError(ownershipError.current);
+        setStandardError(asReadError(ownershipError.current));
     };
     const current =
         session &&

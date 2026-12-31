@@ -1430,6 +1430,12 @@ div:has(> .message.is-danger)::after {
     body:has(.Toastify__toast) .message.is-danger {
         right: 22rem;
     }
+    /* Browsers from before :has() leave the room at all times. */
+    @supports not selector(:has(*)) {
+        body .message.is-danger {
+            right: 22rem;
+        }
+    }
 }
 
 /* Too narrow for that: the toasts move above the error, but not onto the

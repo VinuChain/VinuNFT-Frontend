@@ -14,7 +14,11 @@ import "bulma-extensions/dist/css/bulma-extensions.min.css";
 import "../styles/globals.css";
 import { useTransactionHelper } from "../common/transaction_status";
 import { useRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
+import {
+    asLastingError,
+    formatError,
+    standardErrorState,
+} from "../common/error";
 import StandardErrorDisplay from "../components/StandardErrorDisplay";
 import ValidatedInput from "../components/ValidatedInput";
 import { estimateTextMintFee, mintNft } from "../common/minting";
@@ -220,7 +224,7 @@ export default function Mint() {
             if (!mintInfo.success) {
                 // The helper already reported why; repeating "No transaction
                 // receipt" here contradicted the toast beside it.
-                setStandardError(formatError(mintInfo.error));
+                setStandardError(asLastingError(formatError(mintInfo.error)));
                 setIsUploading(false);
                 return;
             }
@@ -249,7 +253,7 @@ export default function Mint() {
             }
         } catch (e) {
             console.log(e);
-            setStandardError(formatError(e));
+            setStandardError(asLastingError(formatError(e)));
             setIsUploading(false);
         }
     };
