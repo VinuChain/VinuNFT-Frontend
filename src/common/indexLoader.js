@@ -12,6 +12,7 @@ import {
     watchHeads,
 } from "./eventScan";
 import { readStoredIndex, scanInTurn, storeIndex } from "./indexCache";
+import { exactNumber } from "./amounts";
 import {
     annotateSale,
     emptyState,
@@ -21,7 +22,6 @@ import {
     rewind,
     tokenKey,
     withoutEarlyReads,
-    exactNumber,
 } from "./indexer";
 import { deriveTokenType } from "./nftInfo";
 import { retriesItself } from "./rpcPacer";

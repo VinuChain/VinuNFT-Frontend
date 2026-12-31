@@ -15,6 +15,7 @@ export default function ListButton({
     id,
     userBalance,
     userAvailableAmount,
+    retryListings,
     onUpdate,
     walletAddress,
 }) {
@@ -63,7 +64,8 @@ export default function ListButton({
                 id,
                 config.tokens[paymentToken].address,
                 parseTokenAmount(price, paymentToken),
-                amount
+                String(amount),
+                { from: walletAddress }
             );
 
         const { success } = await handleTransaction(
@@ -77,12 +79,14 @@ export default function ListButton({
 
     return (
         <div>
-            <button
-                className="button is-black"
-                onClick={() => setListModalOpen(true)}
-            >
-                List
-            </button>
+            {userBalance > 0 && (
+                <button
+                    className="button is-black"
+                    onClick={() => setListModalOpen(true)}
+                >
+                    List
+                </button>
+            )}
             <ListModal
                 nftType={nftType}
                 isOpen={listModalOpen}
@@ -90,6 +94,7 @@ export default function ListButton({
                 onClose={list}
                 balance={userBalance}
                 availableAmount={userAvailableAmount}
+                retryListings={retryListings}
                 id={id}
                 walletAddress={walletAddress}
                 onUpdate={onUpdate}

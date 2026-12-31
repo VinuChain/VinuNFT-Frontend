@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
+import { minAmount, positiveQuantity } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { ethers } from "ethers";
@@ -38,6 +39,7 @@ import {
 import BridgeShortcut from "./BridgeShortcut";
 import { settlementBreakdown, bpsToPercent } from "../common/settlement";
 import ModalCard from "./ModalCard";
+import ActionButton from "./ActionButton";
 import ViewOnExplorer from "./ViewOnExplorer";
 
 const defaultValues = {
@@ -129,13 +131,15 @@ export default function BuyModal({
         resolver: joiResolver(schemas.buy),
     });
 
-    const watchAmount = watch("amount", defaultValues.amount);
+    const watchAmount = positiveQuantity(watch("amount", defaultValues.amount));
 
-    const validAmount = () => watchAmount <= Math.min(maxAmount, sellerBalance);
+    const limit = minAmount(maxAmount, sellerBalance);
+    const validAmount = () =>
+        watchAmount != null && limit != null && watchAmount <= limit;
 
     const closeModal = (data) => {
         if (data) {
-            onClose(data.amount);
+            onClose(data.amount, funds.owner);
         }
         setIsOpen(false);
     };
@@ -460,7 +464,7 @@ export default function BuyModal({
         );
     }
 
-    async function querySettlementTerms() {
+    async function querySettlementTerms(isCurrent) {
         if (!nftType) return;
         try {
             const marketplace = new ethers.Contract(
@@ -477,15 +481,18 @@ export default function BuyModal({
             );
 
             const fee = await marketplace.platformFeePercentage();
+            if (!isCurrent()) return;
             // Quote the royalty against a round denominator so the rate can be
             // reapplied to whatever quantity the buyer picks. The contract
             // quotes it against the post-fee remainder at settlement time.
             const [receiver, quoted] = await nft.royaltyInfo(nftId, 10000);
 
+            if (!isCurrent()) return;
             setPlatformFeeBps(Number(fee));
             setRoyaltyBps(Number(quoted.toString()));
             setRoyaltyReceiver(receiver);
         } catch (e) {
+            if (!isCurrent()) return;
             // Leaving these null hides the breakdown rather than showing a
             // figure that may not match settlement.
             setPlatformFeeBps(null);
@@ -493,7 +500,11 @@ export default function BuyModal({
         }
     }
     useEffect(() => {
-        querySettlementTerms();
+        let current = true;
+        querySettlementTerms(() => current);
+        return () => {
+            current = false;
+        };
     }, [nftType, nftId]);
 
     if (!isOpen) return <></>;
@@ -579,10 +590,16 @@ export default function BuyModal({
         // this dialog already shows how each step went.
         <div style={{ position: "relative", zIndex: 10000 }}>
             <ModalCard title="Buy NFT" onDismiss={() => closeModal(null, null)}>
-                <section className="modal-card-body">
-                    <p>Listed quantity: {maxAmount}</p>
-                    {sellerBalance < maxAmount ? (
-                        <p>Seller's balance: {sellerBalance}</p>
+                <section className="modal-card-body nft-quantity">
+                    <p>Listed quantity: {maxAmount?.toString()}</p>
+                    {sellerBalance == null ? (
+                        <p>
+                            {sellerBalance === null
+                                ? "The seller's balance is unavailable. Close this dialog and check the listings again."
+                                : "Checking the seller's balance…"}
+                        </p>
+                    ) : sellerBalance < maxAmount ? (
+                        <p>Seller's balance: {sellerBalance.toString()}</p>
                     ) : (
                         <></>
                     )}
@@ -800,7 +817,7 @@ export default function BuyModal({
                     ) : (
                         <></>
                     )}
-                    {validAmount() ? (
+                    {watchAmount == null || limit == null || validAmount() ? (
                         <></>
                     ) : (
                         <p className="notification is-danger" role="alert">
@@ -820,25 +837,12 @@ export default function BuyModal({
                     )}
                 </section>
                 <footer className="modal-card-foot">
-                    {/* Not `disabled`: this button has the focus while a step
-                        runs, and a disabled one would drop it. */}
-                    <button
-                        ref={footerRef}
-                        type="button"
-                        className="button is-black"
-                        aria-disabled={Boolean(action.disabled)}
+                    <ActionButton
+                        buttonRef={footerRef}
+                        label={action.label}
+                        terms={[funds?.owner, watchAmount, price, paymentToken]}
                         onClick={action.disabled ? undefined : action.onClick}
-                        style={{
-                            height: "auto",
-                            whiteSpace: "normal",
-                            ...(action.disabled && {
-                                opacity: 0.5,
-                                cursor: "not-allowed",
-                            }),
-                        }}
-                    >
-                        {action.label}
-                    </button>
+                    />
                 </footer>
             </ModalCard>
         </div>

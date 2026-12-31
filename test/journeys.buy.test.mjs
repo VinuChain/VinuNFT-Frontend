@@ -27,6 +27,7 @@ import {
     nftPageAnswers,
     appConfig as config,
     setChainAnswers,
+    hurry,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
 
@@ -176,18 +177,6 @@ const mineEverything = (page, receipt) =>
 const toastReads = (page, label) =>
     waitForTextMatch(page.locator(".Toastify__toast").first(), label);
 
-/** Run the page's timers of `from` ms after `to` ms, to not wait for them. */
-const hurry = (page, from, to) =>
-    page.evaluate(
-        ([from, to]) => {
-            for (const name of ["setTimeout", "setInterval"]) {
-                const original = window[name];
-                window[name] = (run, ms, ...args) =>
-                    original(run, ms === from ? to : ms, ...args);
-            }
-        },
-        [from, to]
-    );
 /** Make the wallet never answer `method`. */
 const hangWallet = (page, method) =>
     page.evaluate((method) => {
@@ -1053,6 +1042,258 @@ test(
     }
 );
 
+function heldPurchase(press, opening) {
+    const when = opening ? " during the first wallet read" : "";
+    test("held purchase belongs to the original account " + press + when, { skip: !hasBuild }, async () => {
+        const next = "0x000000000000000000000000000000000000bEEF";
+        // Keep the public reader throughout. Replacing it can unmount the
+        // dialog before the second buyer is ready, masking a held press.
+        const { page, context, errors } = await openNft({
+            ...buyFixture({ allowance: PLENTY, balances: { [SELLER]: 10, [TEST_ACCOUNT]: 0, [next]: 0 } }),
+            ...paymentBalance(PLENTY),
+            ...chainAnswers([
+                { to: "wvc", fn: "balanceOf", args: [next], returns: [vc("99")] },
+            ]),
+        }, {}, undefined, {}, (page) => page.evaluate(() => {
+            window.__walletErrors = { eth_chainId: true, net_version: true };
+        }));
+        try {
+            await waitForWalletCalls(page, "net_version", 1);
+            const release = await holdWallet(page, "eth_accounts");
+            await openBuyModal(page);
+            const action = footerButton(page);
+            const original = await modalBody(page).elementHandle();
+            await waitUntilHeld(page);
+            await action.focus();
+            if (opening) {
+                await footerReads(page, /^Loading\.\.\.$/);
+                assert.equal(await action.isDisabled(), true);
+            } else {
+                await release();
+                await footerReads(page, /^Buy$/);
+                await waitUntil(() => action.isEnabled(), { label: "first buyer ready" });
+            }
+            assert.equal(await action.evaluate((button) => button === document.activeElement),
+                true, "the first wallet read preserves focus");
+            await action.hover();
+            if (press === "Space") await page.keyboard.down("Space");
+            else if (press === "mouse") await page.mouse.down();
+            else await action.dispatchEvent("pointerdown", { pointerType: "touch" });
+
+            const checks = (await walletCalls(page)).filter((call) => call.method === "net_version");
+            await moveWallet(page, next, { announce: true });
+            await waitForWalletCalls(page, "net_version", checks.length + 1);
+            await waitForTextMatch(modalBody(page), /Your balance: 99\.0 WVC/);
+            await footerReads(page, /^Buy$/);
+            await waitUntil(() => action.isEnabled(), { label: "second buyer ready" });
+            assert.equal(await original.evaluate((node) => node.isConnected), true, "same dialog");
+            if (opening) await release();
+            // The wallet can answer the purchase checks again before either
+            // the original gesture ends or a new one starts.
+            await page.evaluate(() => { window.__walletErrors = {}; });
+            if (press === "Space") await page.keyboard.up("Space");
+            else if (press === "mouse") {
+                await action.hover();
+                await page.mouse.up();
+            } else {
+                // A browser can pick a tap's target as the finger lifts, so
+                // the click goes to whichever button is there by then.
+                await action.dispatchEvent("click", { detail: 1 });
+            }
+            await waitForWalletCalls(page, "eth_sendTransaction", 1, { timeout: 1000 })
+                .catch((error) => { if (error.name !== "TimeoutError") throw error; });
+            assert.deepEqual((await sends(page)).map((tx) =>
+                sameAddress(tx.params[0].from, next) ? "second account" : "other account"
+            ), [], "release after switching sent a purchase");
+            assert.equal(await action.evaluate((button) => button === document.activeElement),
+                true, "the second buyer's action keeps the focus");
+            if (press === "Space") await action.press("Space");
+            else await action.click();
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            const fresh = await sends(page);
+            assert.equal(fresh.length, 1);
+            assert.equal(sameAddress(fresh[0].params[0].from, next), true);
+            assert.equal(fresh[0].params[0].data.slice(0, 10), BUY_TOKEN);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    });
+}
+
+for (const press of ["Space", "mouse", "touch"]) {
+    heldPurchase(press, false);
+}
+heldPurchase("Space", true);
+
+for (const start of ["beside Buy, after a press was dragged off", "on something that covered Buy"]) test("a tap cannot land on Buy if it began " + start, { skip: !hasBuild }, async () => {
+    const { page, context, errors } = await openNft(
+        { ...buyFixture({ allowance: PLENTY }), ...paymentBalance(PLENTY) },
+        {}, undefined, { hasTouch: true }
+    );
+    try {
+        await openBuyModal(page);
+        await footerReads(page, /^Buy$/);
+        const action = footerButton(page);
+        await waitUntil(() => action.isEnabled(), { label: "ready to buy" });
+        const covered = start.endsWith("covered Buy");
+        if (!covered) {
+            await action.hover();
+            await page.mouse.down();
+            await page.mouse.move(1, 1);
+            await page.mouse.up();
+        }
+        const cdp = await context.newCDPSession(page);
+        const touch = (type, touchPoints) =>
+            cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+        const box = await action.boundingBox();
+        const finger = { x: box.x + (covered ? box.width / 2 : box.width + 40), y: box.y + box.height / 2 };
+        // Like a toast at the bottom of a phone.
+        if (covered) await page.evaluate(() => {
+            window.cover = document.body.appendChild(document.createElement("div"));
+            window.cover.style.cssText = "position:fixed;inset:0;z-index:99999";
+        });
+        await touch("touchStart", [finger]);
+        await action.evaluate((button, covered) => {
+            if (covered) window.cover.remove();
+            // The dialog moves under the finger, as when a balance arrives.
+            else button.style.transform = "translateX(60px)";
+        }, covered);
+        const moved = await action.boundingBox();
+        assert.ok(moved.x < finger.x && finger.x < moved.x + moved.width, "the button is under the finger");
+        await touch("touchEnd", []);
+        await waitForWalletCalls(page, "eth_sendTransaction", 1, { timeout: 1000 })
+            .catch((error) => { if (error.name !== "TimeoutError") throw error; });
+        assert.deepEqual(await sends(page), []);
+        await action.tap();
+        await waitForWalletCalls(page, "eth_sendTransaction", 1);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+test("a near miss or a screen reader's counted click still buys", { skip: !hasBuild }, async () => {
+    const { page, context, errors } = await openNft(
+        { ...buyFixture({ allowance: PLENTY }), ...paymentBalance(PLENTY) }
+    );
+    try {
+        await openBuyModal(page);
+        await footerReads(page, /^Buy$/);
+        const action = footerButton(page);
+        await waitUntil(() => action.isEnabled(), { label: "ready to buy" });
+        // Safari may give the click to a button just beside the touch. The same
+        // events follow when a press ends without a click and a screen reader
+        // then sends one that has a count.
+        await modalBody(page).dispatchEvent("pointerdown", { pointerType: "touch" });
+        await action.dispatchEvent("click", { detail: 1 });
+        await waitForWalletCalls(page, "eth_sendTransaction", 1);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+// What a browser sends for a key, for cases Chromium's own keyboard can't show.
+const sendKeys = (button, steps, init = { key: " ", code: "Space" }) =>
+    button.evaluate((element, [names, options]) => {
+        for (const name of names) {
+            if (name === "blur") {
+                element.blur();
+                element.focus();
+            } else {
+                element.dispatchEvent(
+                    name === "click"
+                        ? new MouseEvent(name, { bubbles: true, cancelable: true })
+                        : new KeyboardEvent(name, { bubbles: true, cancelable: true, ...options })
+                );
+            }
+        }
+    }, [steps, init]);
+const NO_BREAK_SPACE = { key: "\u00a0", code: "Space" };
+
+// Each is a press that begins at the old price: how it starts, and how it ends.
+const SENT_PRESSES = {
+    "Space again at once": [["keydown", "keyup", "keydown"], ["keyup", "click"]],
+    "Space through a window switch": [["keydown", "blur"], ["keyup", "click"]],
+    "Space that types a no-break space": [["keydown"], ["keyup", "click"], NO_BREAK_SPACE],
+    "Space whose release is lost": [["keydown"], []],
+};
+
+test("a Space pressed again at once still buys", { skip: !hasBuild }, async () => {
+    const { page, context, errors } = await openNft(
+        { ...buyFixture({ allowance: PLENTY }), ...paymentBalance(PLENTY) }
+    );
+    try {
+        await openBuyModal(page);
+        await footerReads(page, /^Buy$/);
+        const action = footerButton(page);
+        await waitUntil(() => action.isEnabled(), { label: "ready to buy" });
+        // The second press begins before the first one is forgotten.
+        await sendKeys(action, ["keydown", "keyup", "keydown"]);
+        await page.waitForTimeout(50);
+        await sendKeys(action, ["keyup", "click"]);
+        await waitForWalletCalls(page, "eth_sendTransaction", 1);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+for (const press of ["Space with Shift tapped", "Control+Space", ...Object.keys(SENT_PRESSES)]) test("a Buy press at an old price does not count for the new one " + press, { skip: !hasBuild }, async () => {
+    const at = (price) => buyFixture({
+        listings: [{ paymentToken: "wvc", price, seller: SELLER, amount: 4 }],
+        balances: { [SELLER]: 10, [TEST_ACCOUNT]: 3 },
+        allowance: PLENTY,
+    });
+    const { page, context, errors } = await openNft({ ...at(PRICE), ...paymentBalance(PLENTY) });
+    try {
+        // A mined Burn refreshes the listings behind the open dialog.
+        const release = await holdWallet(page, "eth_getTransactionReceipt");
+        await openModal(page, /^Burn$/);
+        await modalBody(page).locator('[name="amount"]').fill("1");
+        await footerButton(page).click();
+        await waitUntilHeld(page);
+
+        await openBuyModal(page);
+        await footerReads(page, /^Buy$/);
+        const action = footerButton(page);
+        await waitUntil(() => action.isEnabled(), { label: "ready at the first price" });
+        await action.focus();
+        const [begin, end, key] = SENT_PRESSES[press] ?? [];
+        if (begin) await sendKeys(action, begin, key);
+        else {
+            if (press === "Control+Space") await page.keyboard.down("Control");
+            await page.keyboard.down("Space");
+            if (press === "Space with Shift tapped") {
+                await page.keyboard.press("Shift");
+                // Space is still held long after that other key is up.
+                await page.waitForTimeout(1200);
+            }
+        }
+        await setChainAnswers(page, at("4.5"));
+        await release();
+        await waitForTextMatch(modalBody(page), /4\.5 WVC/);
+        await footerReads(page, /^Buy$/);
+        await waitUntil(() => action.isEnabled(), { label: "ready at the second price" });
+        if (end) await sendKeys(action, end, key);
+        else await page.keyboard.up("Space");
+        if (press === "Control+Space") await page.keyboard.up("Control");
+        await waitForWalletCalls(page, "eth_sendTransaction", 2, { timeout: 1000 })
+            .catch((error) => { if (error.name !== "TimeoutError") throw error; });
+        assert.equal((await sends(page)).length, 1, "only the Burn was sent");
+
+        // Enter too must act at once, whatever a lost release left behind.
+        await action.press(press === "Space whose release is lost" ? "Enter" : "Space");
+        await waitForWalletCalls(page, "eth_sendTransaction", 2);
+        const { data } = (await sends(page))[1].params[0];
+        assert.equal(data, marketplaceIface.encodeFunctionData("buyToken", [NFT, 1, 0, 1, vc("4.5")]));
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
 test(
     "after an account switch the page and the dialog show the new account",
     { skip: !hasBuild },
@@ -1343,54 +1584,38 @@ test(
             ...paymentBalance("0"),
         });
         try {
-            await buyButton(page).waitFor();
-            await waitForTextMatch(page.locator("body"), /3\.125 WVC/);
+            const rowSelector = ethers.utils.id("listings(address,uint256,uint256)").slice(0, 10);
+            const sellerBalance = "0x00fdd58e" + SELLER.slice(2).toLowerCase().padStart(64, "0");
+            // The public reader can show the price before the wallet takes over.
+            await page.waitForFunction((selectors) => selectors.every((selector) =>
+                window.__walletCalls.some((call) => call.method === "eth_call" &&
+                    call.params[0].data.startsWith(selector))
+            ), [rowSelector, sellerBalance]);
+            await waitUntil(() => buyButton(page).isEnabled(), { label: "wallet listing and balance" });
+            const listings = page.getByRole("region", { name: "Listings" });
+            await waitForTextMatch(listings, /3\.125 WVC/);
 
-            // The switch reads the listings twice, first through the old
-            // provider. Hold that answer back until the new price is in.
-            const newer = buyFixture({
+            // Capture the old row before switching. During a switch the old
+            // reader can be replaced before it gets past the listing count.
+            await holdFirstRead(page, rowSelector);
+            await page.getByRole("button", { name: "Retry", exact: true }).first().click();
+            await page.waitForFunction(() => window.__held);
+
+            await setChainAnswers(page, buyFixture({
                 listings: [
-                    {
-                        paymentToken: "wvc",
-                        price: "4.5",
-                        seller: SELLER,
-                        amount: 4,
-                    },
+                    { paymentToken: "wvc", price: "4.5", seller: SELLER, amount: 4 },
                 ],
-            });
-            await page.evaluate(
-                ([account, selector, answers]) => {
-                    const wallet = window.ethereum;
-                    const original = wallet.request.bind(wallet);
-                    let reads = 0;
-                    wallet.request = async (args) => {
-                        if (args.method === "eth_accounts") return [account];
-                        const data = args.params?.[0]?.data ?? "";
-                        if (!data.startsWith(selector) || reads++ > 0) {
-                            return original(args);
-                        }
-                        const old = await original(args);
-                        Object.assign(window.__chainState.answers, answers);
-                        await new Promise((r) => setTimeout(r, 1500));
-                        window.__oldListingsAnswered = true;
-                        return old;
-                    };
-                    for (const handler of wallet._events.accountsChanged) {
-                        handler([account]);
-                    }
-                },
-                [
-                    next,
-                    ethers.utils
-                        .id("listings(address,uint256,uint256)")
-                        .slice(0, 10),
-                    newer,
-                ]
-            );
-            await waitForTextMatch(page.locator("body"), /4\.5 WVC/);
-            await page.waitForFunction(() => window.__oldListingsAnswered);
-            await page.waitForTimeout(500);
-            assert.match(await page.locator("body").textContent(), /4\.5 WVC/);
+                balances: { [SELLER]: 10, [next]: 2 },
+                approvals: { [SELLER]: true, [next]: false },
+            }));
+            await moveWallet(page, next, { announce: true });
+            await page.getByText("Not listed: 2", { exact: true }).waitFor();
+            await waitForTextMatch(listings, /4\.5 WVC/);
+            await page.evaluate(() => window.__release());
+            await page.waitForFunction(() => window.__answered);
+            const after = await listings.textContent();
+            assert.match(after, /4\.5 WVC/);
+            assert.doesNotMatch(after, /3\.125 WVC/);
         } finally {
             await context.close();
         }
@@ -1557,9 +1782,11 @@ test(
                 approveLabel,
                 /approval was not sent\. Your wallet is on another account/,
             ],
+            [PLENTY, /^Buy$/, /another account, so nothing was sent/],
         ]) {
+            const buying = balance === PLENTY;
             const answers = {
-                ...buyFixture(),
+                ...buyFixture({ allowance: buying ? PLENTY : "0" }),
                 ...paymentBalance(balance),
                 ...chainAnswers([
                     {
@@ -1579,7 +1806,9 @@ test(
                 await footerReads(page, label);
                 await moveWallet(page, next, { announce: false });
                 await clickFooter(page, label);
-                await waitForTextMatch(alerts(page), message);
+                // The dialog closes on the last step, so a toast says it.
+                if (buying) await toastReads(page, message);
+                else await waitForTextMatch(alerts(page), message);
                 assert.deepEqual(await sends(page), []);
             } finally {
                 await context.close();
@@ -1641,13 +1870,13 @@ test(
             await waitForTextMatch(alerts(page), /wallet didn't share an account/);
             await moveWallet(page, TEST_ACCOUNT, { announce: false });
             await alerts(page).getByRole("button", { name: "Retry" }).click();
+            await footerReads(page, /^Buy$/);
             assert.equal(
                 await footerButton(page).evaluate(
                     (button) => button === document.activeElement
                 ),
                 true
             );
-            await footerReads(page, /^Buy$/);
         } finally {
             await context.close();
         }
@@ -2282,13 +2511,165 @@ test(
                 window.__list();
             }, sellerBalance);
             await buyButton(page).waitFor();
-            await page.locator(".standard-error-body").waitFor();
+            const region = page.getByRole("region", { name: "Listings" });
+            await waitForTextMatch(region, /A seller balance could not be read/);
+            await region.getByRole("button", { name: /Check again.*listings/i }).waitFor();
             assert.equal(await tag.count(), 0);
         } finally {
             await context.close();
         }
     }
 );
+
+test("a seller balance retry stays mounted until its read finishes", { skip: !hasBuild }, async () => {
+    const answers = buyFixture({
+        listings: [{ paymentToken: "wvc", price: PRICE, seller: SELLER, amount: 4 }],
+        balances: { [SELLER]: 2, [TEST_ACCOUNT]: 5 },
+    });
+    const dataFor = (account, amount) => Object.keys(chainAnswers([{
+        to: "text", fn: "balanceOf", args: [account, 1], returns: [amount],
+    }]))[0].split(":")[1];
+    const sellerBalance = dataFor(SELLER, 2);
+    const ownerBalance = dataFor(TEST_ACCOUNT, 5);
+    const count = ethers.utils.id("listingCount(address,uint256)").slice(0, 10);
+    const row = ethers.utils.id("listings(address,uint256,uint256)").slice(0, 10);
+    const { page, context, errors } = await openNft(
+        { ...answers, ...paymentBalance("0") }, {}, undefined, undefined,
+        async (page) => page.evaluate(({ sellerBalance, ownerBalance, count, row }) => {
+            const wallet = window.ethereum;
+            const original = wallet.request.bind(wallet);
+            let sellerReads = 0;
+            const completed = new Set();
+            window.__sellerRetryGate = new Promise((resolve) => {
+                window.__releaseSellerRetry = resolve;
+            });
+            wallet.request = async (args) => {
+                const result = await original(args);
+                const data = args.params?.[0]?.data ?? "";
+                if (args.method === "eth_call" && data === sellerBalance) {
+                    sellerReads += 1;
+                    if (sellerReads === 1) {
+                        throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 });
+                    }
+                    if (sellerReads === 2) {
+                        window.__sellerRetryStarted = true;
+                        await window.__sellerRetryGate;
+                        window.__sellerRetryReturned = true;
+                    }
+                }
+                if (window.__sellerRetryTestArmed && args.method === "eth_call") {
+                    if (data === ownerBalance) completed.add("owner");
+                    if (data.startsWith(count)) completed.add("count");
+                    if (data.startsWith(row)) completed.add("row");
+                    window.__ordinaryRetryReadsReturned = completed.size === 3;
+                }
+                return result;
+            };
+        }, { sellerBalance, ownerBalance, count, row })
+    );
+    const region = page.getByRole("region", { name: "Listings" });
+    const retry = region.getByRole("button", { name: "Check again for listings and balance" });
+    const tag = page.getByText(/^Partially fulfillable/);
+    try {
+        await waitForTextMatch(region, /A seller balance could not be read/);
+        await retry.waitFor();
+        assert.equal(await tag.count(), 0);
+        await page.evaluate(() => {
+            window.__sellerRetryTestArmed = true;
+        });
+        await retry.focus();
+        await retry.click();
+        await page.waitForFunction(() => window.__sellerRetryStarted === true);
+        await page.waitForFunction(() => window.__ordinaryRetryReadsReturned === true);
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await retry.count(), 1, "retry stays mounted");
+        assert.equal(await retry.getAttribute("aria-disabled"), "true");
+        assert.equal(await retry.evaluate((button) => button === document.activeElement), true);
+        assert.match(await region.innerText(), /Loading listings/);
+        assert.equal(await tag.count(), 0);
+
+        await page.evaluate(() => window.__releaseSellerRetry());
+        await page.waitForFunction(() => window.__sellerRetryReturned === true);
+        await tag.waitFor();
+        assert.match(await tag.innerText(), /2 available/);
+        await retry.waitFor({ state: "detached" });
+        assert.equal(await region.evaluate((node) => node === document.activeElement), true);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+test("an open Buy dialog distinguishes missing seller balances from zero", { skip: !hasBuild }, async () => {
+    const balance = (amount) => buyFixture({
+        balances: { [SELLER]: amount, [TEST_ACCOUNT]: 0 }, allowance: PLENTY,
+    });
+    const [key] = Object.keys(chainAnswers([
+        { to: "text", fn: "balanceOf", args: [SELLER, 1], returns: [2] },
+    ]));
+    const sellerData = key.split(":")[1];
+    let answer;
+    let held = false;
+    let release;
+    // Use the same public reader throughout, so there is one seller read
+    // per refresh and the original dialog stays open.
+    const { page, context, errors } = await openNft({
+        ...balance(2), ...paymentBalance(PLENTY),
+    }, {}, (rpc) => ({
+        eth_call: (body) => {
+            if (answer && body.params[0].data === sellerData) {
+                held = true;
+                return answer;
+            }
+            return rpc.eth_call(body);
+        },
+    }), {}, (page) => page.evaluate(() => {
+        window.__walletErrors = { eth_chainId: true, net_version: true };
+    }));
+    const refresh = () => moveWallet(page, TEST_ACCOUNT, { announce: true });
+    const modal = modalBody(page);
+    const action = footerButton(page);
+    const feedback = async () => ({
+        disabled: await action.isDisabled(),
+        zero: /Seller's balance: 0/.test(await modal.innerText()),
+        warning: await alerts(page).filter({ hasText: /Cannot buy more tokens/ }).count(),
+    });
+    try {
+        await waitForWalletCalls(page, "net_version", 1);
+        await openBuyModal(page);
+        const original = await modal.elementHandle();
+        await waitForTextMatch(modal, /Seller's balance: 2/);
+        await waitUntil(() => action.isEnabled(), { label: "buyer ready" });
+        answer = new Promise((done) => { release = done; });
+        await refresh();
+        await waitUntil(() => held, { label: "seller balance held" });
+        await footerReads(page, /^Buy$/);
+        const pending = await feedback();
+        await action.evaluate((button) => button.click());
+        release("0x");
+        await waitForTextMatch(page.getByRole("region", { name: "Listings" }), /A seller balance could not be read/);
+        const failed = await feedback();
+        answer = balance(0)[key];
+        await refresh();
+        await page.getByText("Unfulfillable", { exact: true }).waitFor();
+        await waitForTextMatch(modal, /Seller's balance: 0/);
+        const zero = await feedback();
+        answer = balance(2)[key];
+        await refresh();
+        await waitForTextMatch(modal, /Seller's balance: 2/);
+        await waitUntil(() => action.isEnabled(), { label: "seller balance recovered" });
+        assert.equal(await original.evaluate((node) => node.isConnected), true, "same dialog");
+        const unknown = { disabled: true, zero: false, warning: 0 };
+        assert.deepEqual({ pending, failed, zero }, {
+            pending: unknown, failed: unknown, zero: { disabled: true, zero: true, warning: 1 },
+        });
+        assert.deepEqual(await sends(page), []);
+        assert.deepEqual(errors, []);
+    } finally {
+        release?.("0x");
+        await context.close();
+    }
+});
 
 // A wallet change reads the creator twice: through the old provider, then the
 // new one. `older` and `newer` say how each ends; the older one ends last.

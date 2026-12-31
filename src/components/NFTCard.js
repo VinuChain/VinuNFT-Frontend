@@ -55,6 +55,10 @@ export default function NFTCard({ id, type }) {
     // A card lives in a grid: one token whose media is gone must state its own
     // failure rather than take over the page-level error banner for all of them.
     const [mediaError, setMediaError] = useState(null);
+    const [creatorError, setCreatorError] = useState(null);
+    const previewError = creatorError
+        ? "Creator unavailable, media not checked"
+        : mediaError;
     const [_, setStandardError] = useRecoilState(standardErrorState);
 
     const contractAddress = config.contractAddresses.v1[type];
@@ -68,8 +72,12 @@ export default function NFTCard({ id, type }) {
         { creatorKnown: authorRead }
     );
 
+    // Both contract reads belong to this card and reader. A removed card
+    // must not report a late failure in the next account's shared banner.
+    const cardReads = React.useRef(0);
     const queryTokenURI = async () => {
         if (!id) return;
+        const read = cardReads.current;
 
         const contract = new ethers.Contract(
             contractAddress,
@@ -79,8 +87,9 @@ export default function NFTCard({ id, type }) {
 
         try {
             const tURI = await contract.uri(id);
-            setTokenURI(tURI);
+            if (read === cardReads.current) setTokenURI(tURI);
         } catch (e) {
+            if (read !== cardReads.current) return;
             if (isTokenExistenceError(e)) {
                 setExists(false);
             } else {
@@ -92,6 +101,7 @@ export default function NFTCard({ id, type }) {
 
     const queryTokenAuthor = async () => {
         if (!id) return;
+        const read = cardReads.current;
 
         const contract = new ethers.Contract(
             contractAddress,
@@ -101,14 +111,21 @@ export default function NFTCard({ id, type }) {
 
         try {
             const author = await contract.authorOf(id);
-
+            if (read !== cardReads.current) return;
             setTokenAuthor(author);
+            if (creatorError) {
+                setCreatorError(null);
+                setStandardError((message) =>
+                    message === creatorError ? null : message
+                );
+            }
             // Only on a read that landed. A failed one leaves the decision
             // open: an unknown creator is not a creator no entry names, and
             // treating it as one lets a flaky RPC response fetch media that
             // creator-scoped suppression exists to keep off this page.
             setAuthorRead(true);
         } catch (e) {
+            if (read !== cardReads.current) return;
             // Cleared with the author it could not read, so the invariant
             // holds here and not only in the effect that starts the read.
             setAuthorRead(false);
@@ -116,10 +133,13 @@ export default function NFTCard({ id, type }) {
                 setExists(false);
             } else {
                 console.log(e);
-                setStandardError(formatError(e));
-                // Not a skeleton forever: the card states its own failure,
-                // exactly as it does for unreachable media.
-                setMediaError("Creator unavailable, media not checked");
+                // Other cards and URI reads can report the same RPC error.
+                // A successful creator retry clears only this card's message.
+                const message = `Could not read the creator of ${type} NFT #${id}. ${formatError(
+                    e
+                )}`;
+                setCreatorError(message);
+                setStandardError(message);
             }
         }
     };
@@ -158,25 +178,23 @@ export default function NFTCard({ id, type }) {
     };
 
     useEffect(() => {
+        setExists(true);
+        // Keep media gated until this card's own author read succeeds.
+        setAuthorRead(false);
         queryTokenURI();
+        queryTokenAuthor();
+        return () => {
+            cardReads.current++;
+        };
     }, [id, type, readProvider]);
     useEffect(() => {
         queryTokenData();
     }, [tokenURI]);
-    useEffect(() => {
-        // Cleared here, in the same effect that starts the read, so a card
-        // moved to another token cannot carry the previous token's decision.
-        setAuthorRead(false);
-        queryTokenAuthor();
-    }, [id, type, readProvider]);
     // Keyed on the tri-state scalar, never on `policyStatus`: that is a fresh
     // object every render and would loop.
     useEffect(() => {
         queryTokenContent();
     }, [tokenData, contentHidden]);
-    useEffect(() => {
-        setExists(true);
-    }, [id, type, readProvider]);
 
     const effectiveTokenAuthor = tokenAuthor || null;
     const nftPath = `/nft?type=${type}&id=${id}`;
@@ -206,9 +224,9 @@ export default function NFTCard({ id, type }) {
             <div style={styles.cardPreview}>
                 {policyStatus ? (
                     <ContentNotice status={policyStatus} compact />
-                ) : mediaError ? (
+                ) : previewError ? (
                     <p className="nft-media-unavailable nft-muted">
-                        {mediaError}
+                        {previewError}
                     </p>
                 ) : type === "image" ? (
                     <img
@@ -243,8 +261,8 @@ export default function NFTCard({ id, type }) {
                                 : tokenData?.name ||
                                   (tokenData ? (
                                       "Untitled"
-                                  ) : mediaError ? (
-                                      mediaError
+                                  ) : previewError ? (
+                                      previewError
                                   ) : (
                                       <Skeleton />
                                   ))}
@@ -272,7 +290,7 @@ export default function NFTCard({ id, type }) {
                         ""
                     ) : tokenData ? (
                         tokenData.description ?? ""
-                    ) : mediaError ? (
+                    ) : previewError ? (
                         ""
                     ) : (
                         <Skeleton />
