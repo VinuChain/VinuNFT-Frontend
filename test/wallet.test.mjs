@@ -1044,7 +1044,10 @@ pickerTest("going back under the open picker leaves a page that works", PHONE, {
     await page.locator("h1", { hasText: /mint/i }).first().waitFor();
     await openPicker(page, { key: "Enter" });
     await page.goBack();
-    await page.locator("h1", { hasText: /mint/i }).first().waitFor({ state: "detached" });
+    // Gatsby gives a new page the focus.
+    await hasFocus(page.locator("#gatsby-focus-wrapper"));
+    await page.keyboard.press("Tab");
+    await focusIsOn(page, 0, "Tab to go back into the picker");
     await page.keyboard.press("Escape");
     await pickerClosed(page);
     await focusIsBack(page);

@@ -1365,6 +1365,7 @@ body .message.is-danger :focus-visible {
 .wallet-picker__close {
     background: none;
     border: 0;
+    border-radius: 0;
     border-top: 1px solid #dcdce3;
     color: #07100d;
     cursor: pointer;

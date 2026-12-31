@@ -61,6 +61,18 @@ export function enterWalletPicker(opener) {
         });
     }
 
+    // Beside the page and the picker. A page that has just been gone back to
+    // takes the focus too.
+    const page = document.getElementById("___gatsby");
+    const isInWalletPrompt = () => {
+        const { activeElement, body } = document;
+        return (
+            activeElement !== body &&
+            !picker.contains(activeElement) &&
+            !page.contains(activeElement)
+        );
+    };
+
     let isKeyDown = false;
     let hasLeft = false;
 
@@ -76,10 +88,9 @@ export function enterWalletPicker(opener) {
             return;
         }
 
-        const focused = document.activeElement;
-        if (!isKeyDown) return;
-        if (focused !== document.body && !picker.contains(focused)) return;
+        if (!isKeyDown || isInWalletPrompt()) return;
 
+        const focused = document.activeElement;
         const at = controls.indexOf(focused);
         if (key === "Escape") {
             event.preventDefault();
@@ -110,8 +121,7 @@ export function enterWalletPicker(opener) {
         if (!isKeyDown) stopListening();
         uncoverPage();
 
-        const focused = document.activeElement;
-        if (focused !== document.body && !picker.contains(focused)) return;
+        if (isInWalletPrompt()) return;
         if (isShown(opener)) opener.focus();
         else focusHeader();
     };
