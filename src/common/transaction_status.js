@@ -120,6 +120,9 @@ const findReplacement = async (
             ethers.utils.hexValue(number),
             true,
         ]);
+        // Throws if the wallet has been switched to another network. Its blocks say
+        // nothing about this transaction, and must not count as seen.
+        await provider.getNetwork();
         if (!block) {
             // The node that answers may not have the newest blocks yet.
             if (number > head - UNSETTLED_BLOCKS) {

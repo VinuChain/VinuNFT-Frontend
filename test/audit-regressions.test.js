@@ -317,7 +317,7 @@ test("WanBridge port uses VinuNFT proxies and validated transaction creation", (
     assert.equal(bridge.includes("wallet_switchEthereumChain"), true);
     assert.equal(bridge.includes("wallet_addEthereumChain"), true);
     assert.equal(bridge.includes("approveCheck"), true);
-    assert.equal(bridge.includes("sendTransaction"), true);
+    assert.equal(bridge.includes("sendUncheckedTransaction"), true);
     assert.equal(bridge.includes("Bridge with WanBridge"), true);
     assert.equal(bridge.includes("Open WanBridge"), true);
     assert.equal(tokenPairs.includes("applyApiRateLimit"), true);

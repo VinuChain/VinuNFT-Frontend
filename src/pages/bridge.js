@@ -37,6 +37,9 @@ const APPROVE_ABI = [
     "function approve(address spender, uint256 amount) returns (bool)",
 ];
 
+/** How long a sent transaction may take before the page says to look it up. */
+const UNCONFIRMED_MS = 2 * 60 * 1000;
+
 const FEATURED_SYMBOLS = ["USDT", "VINU", "VC"];
 
 function responseHasMessage(value) {
@@ -563,6 +566,60 @@ export default function Bridge({ location }) {
             setActionMessage("Checking bridge allowance...");
 
             const signer = walletProvider.getSigner();
+            let approvalHash = null;
+
+            // The user can switch the wallet's network or account while the page
+            // waits, and the signer would follow it.
+            const send = async (request) => {
+                const [account] = await walletProvider.listAccounts();
+                const chainId = Number(
+                    await walletProvider.send("eth_chainId", [])
+                );
+                const switched =
+                    chainId !== Number(sourceChain.chainId)
+                        ? "network"
+                        : account?.toLowerCase() !== walletAddress.toLowerCase()
+                        ? "account"
+                        : null;
+                if (switched) {
+                    throw new Error(
+                        `Your wallet is on another ${switched} now, so nothing more was sent. Switch back to ${
+                            sourceChain.name
+                        } and account ${walletAddress}, then try again.${
+                            approvalHash
+                                ? ` Confirmed approval: ${approvalHash}`
+                                : ""
+                        }`
+                    );
+                }
+                return signer.sendUncheckedTransaction({
+                    ...request,
+                    from: walletAddress,
+                    chainId: Number(sourceChain.chainId),
+                });
+            };
+
+            const sendAndWait = async (request, onSent = () => {}) => {
+                let timer;
+                try {
+                    return await waitForSuccess(
+                        send(request),
+                        walletProvider,
+                        (hash) => {
+                            onSent(hash);
+                            timer = setTimeout(
+                                () =>
+                                    setActionMessage(
+                                        `Still not confirmed on ${sourceChain.name}. Look for it in your wallet's activity or on the explorer before you try again. Transaction: ${hash}. This page keeps checking while your wallet is on ${sourceChain.name}.`
+                                    ),
+                                UNCONFIRMED_MS
+                            );
+                        }
+                    );
+                } finally {
+                    clearTimeout(timer);
+                }
+            };
 
             if (txData.approveCheck) {
                 const approveCheck = txData.approveCheck;
@@ -605,24 +662,23 @@ export default function Bridge({ location }) {
                 );
 
                 if (currentAllowance.lt(requiredAllowance)) {
-                    setActionMessage(
-                        spenderNotice ?? "Approving WanBridge token spend..."
-                    );
-                    const approve = async (amount) =>
-                        signer.sendUncheckedTransaction(
-                            await erc20.populateTransaction.approve(
-                                approveCheck.to,
-                                amount
-                            )
+                    const approve = async (amount) => {
+                        setActionMessage(
+                            spenderNotice ??
+                                "Approving WanBridge token spend..."
                         );
+                        approvalHash = await sendAndWait({
+                            to: approveCheck.token,
+                            data: erc20.interface.encodeFunctionData(
+                                "approve",
+                                [approveCheck.to, amount]
+                            ),
+                        });
+                    };
                     if (!currentAllowance.isZero()) {
-                        await waitForSuccess(approve(0), walletProvider);
+                        await approve(0);
                     }
-
-                    await waitForSuccess(
-                        approve(approveCheck.amount),
-                        walletProvider
-                    );
+                    await approve(approveCheck.amount);
                 }
             }
 
@@ -643,13 +699,12 @@ export default function Bridge({ location }) {
                     : null;
 
             setActionMessage(targetNotice ?? "Sending bridge transaction...");
-            const minedHash = await waitForSuccess(
-                signer.sendUncheckedTransaction({
+            const minedHash = await sendAndWait(
+                {
                     to: txData.tx.to,
                     data: txData.tx.data,
                     value: ethers.BigNumber.from(txData.tx.value || "0"),
-                }),
-                walletProvider,
+                },
                 // Shown at once: a user who does not know that it was sent may
                 // send it again.
                 (hash) =>

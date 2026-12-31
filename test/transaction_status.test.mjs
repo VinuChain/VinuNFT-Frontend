@@ -474,11 +474,42 @@ async function openChain({ falseHead }) {
         }
         return chain.instead ? chain.instead(method, params, result) : result;
     };
+    // What the wallet answers while it is on another chain. The account has sent more
+    // there, and `chain.foreign` is a transaction with the same nonce in each block.
+    const elsewhere = (method, [first] = []) => {
+        switch (method) {
+            case "eth_chainId":
+                return "0x38";
+            case "eth_getTransactionCount":
+                return hexValue(99);
+            case "eth_getTransactionByHash":
+                return null;
+            case "eth_getTransactionReceipt":
+                return first === chain.foreign?.hash
+                    ? rawReceipt(first, { status: "0x1", blockNumber: hexValue(chain.head) })
+                    : null;
+            case "eth_getBlockByNumber":
+                return {
+                    ...answer(method, [first]),
+                    transactions: chain.foreign ? [raw({ ...sent, ...chain.foreign })] : [],
+                };
+            default:
+                return answer(method, [first]);
+        }
+    };
     const wallet = new ethers.providers.Web3Provider({
-        request: async ({ method, params }) =>
-            chain.wallet && method === (chain.walletMethod ?? "eth_getTransactionReceipt")
+        request: async ({ method, params }) => {
+            chain.onRequest?.(method, params);
+            if (chain.elsewhere) {
+                const result = elsewhere(method, params);
+                // Not at once: ethers keeps the network it read until the next tick.
+                await new Promise((resolve) => setTimeout(resolve, 2));
+                return result;
+            }
+            return chain.wallet && method === (chain.walletMethod ?? "eth_getTransactionReceipt")
                 ? chain.wallet(() => answer(method, params))
-                : answer(method, params),
+                : answer(method, params);
+        },
     });
     wallet.pollingInterval = 20;
 
@@ -504,6 +535,8 @@ async function openChain({ falseHead }) {
         clearInterval(growing);
         chain.instead = null;
         chain.failing = false;
+        chain.elsewhere = false;
+        chain.onRequest = null;
         mine();
         wallet.removeAllListeners();
         wallet.polling = false;
@@ -862,6 +895,101 @@ for (const [what, method, bad] of [
         });
     }
 }
+
+const FOREIGN = `0x${"f0".repeat(32)}`;
+
+for (const falseHead of [false, true]) {
+    test(`a wallet on another network says nothing about the transaction${
+        falseHead ? ", also after a false head" : ""
+    }`, async (t) => {
+        hurryChecks(t);
+        const { chain, wallet, sendForHash, mine, close } = await openChain({ falseHead });
+        try {
+            let ended = false;
+            const waiting = waitForSuccess(sendForHash(), wallet).finally(() => (ended = true));
+            // ethers and the app have both begun to look.
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            let counts = 0;
+            chain.foreign = { hash: FOREIGN, input: "0x1234" };
+            chain.elsewhere = true;
+            chain.onRequest = (method) => (counts += method === "eth_getTransactionCount");
+            await eventually(() => counts > 3);
+            assert.equal(ended, false);
+            // It is mined on its own network, which the wallet can't see from there.
+            mine();
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            assert.equal(ended, false);
+            chain.elsewhere = false;
+            assert.equal(await within(5000, waiting, "still waiting"), SENT.hash);
+        } finally {
+            close();
+        }
+    });
+}
+
+for (const [what, foreign] of [
+    ["is not taken for the replacement", { hash: FOREIGN, input: "0x1234" }],
+    ["does not hide the replacement", null],
+]) {
+    test(`a block of another network, read during the search, ${what}`, async (t) => {
+        hurryChecks(t);
+        const { chain, wallet, sendForHash, mine, close } = await openChain({
+            falseHead: true,
+        });
+        try {
+            const waiting = waitForSuccess(sendForHash(), wallet).catch((e) => e);
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            chain.foreign = foreign;
+            let lowest = Infinity;
+            // The wallet is switched as the search asks for its first block.
+            chain.onRequest = (method, params) => {
+                if (method === "eth_getBlockByNumber" && params[1]) {
+                    lowest = Math.min(lowest, Number(params[0]));
+                    chain.elsewhere = true;
+                }
+            };
+            mine({ hash: REPLACEMENT });
+            // Old enough for the search to remember its block.
+            chain.head += 30;
+            // Without the check the search would go on, past the replacement's block.
+            await new Promise((resolve) => setTimeout(resolve, foreign ? 300 : 1500));
+            chain.onRequest = null;
+            chain.elsewhere = false;
+            assert.equal(await within(5000, waiting, "still waiting"), REPLACEMENT);
+        } finally {
+            close();
+        }
+    });
+}
+
+test("a replacement on another network is not reported after switching back", async (t) => {
+    hurryChecks(t);
+    const { chain, wallet, sendForHash, mine, close } = await openChain({
+        falseHead: true,
+    });
+    try {
+        const waiting = waitForSuccess(sendForHash(), wallet).catch((e) => e);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        chain.foreign = { hash: FOREIGN };
+        let looked = false;
+        chain.onRequest = (method, params) => {
+            if (looked) return;
+            if (method === "eth_getBlockByNumber" && params[1]) chain.elsewhere = true;
+            if (method === "eth_getTransactionReceipt" && params[0] === FOREIGN) {
+                looked = true;
+                // The other network still answers this one.
+                setTimeout(() => (chain.elsewhere = false), 0);
+            }
+        };
+        mine({ hash: REPLACEMENT });
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        chain.onRequest = null;
+        chain.elsewhere = false;
+        assert.equal(await within(5000, waiting, "still waiting"), REPLACEMENT);
+    } finally {
+        close();
+    }
+});
 
 test("waiting for success ends at once when nothing was sent", async () => {
     const refused = Object.assign(new Error("User rejected"), { code: 4001 });
