@@ -20,6 +20,13 @@ const {
 } = await import("../src/common/transaction_status.js");
 const { defaultReadProvider } = await import("../src/common/provider.js");
 
+const eventually = async (check) => {
+    for (let i = 0; i < 400 && !check(); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(check());
+};
+
 const rawReceipt = (hash, fields) => ({
     ...chainReceipt(fields),
     transactionHash: hash,
@@ -231,7 +238,8 @@ test("a restored transaction is watched until it settles", async () => {
     );
     // The unsettled first entry must not starve the second: the loop used to
     // await each transaction in turn.
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await eventually(() => updates.length > 0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
 
     assert.deepEqual(updates, [[2, "success"]]);
     // A single receipt query gives up too early, and a settled one is not re-watched.
@@ -382,11 +390,11 @@ const HEAD = 14_700_000;
 const SENDER = ethers.utils.getAddress(`0x${"a1".repeat(20)}`);
 const SHOP = ethers.utils.getAddress(`0x${"b2".repeat(20)}`);
 const { hexValue } = ethers.utils;
-const eventually = async (check) => {
-    for (let i = 0; i < 400 && !check(); i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    assert.ok(check());
+/** What `promise` gives, or `late` after `ms`. No timer is left behind. */
+const within = (ms, promise, late) => {
+    let timer;
+    const limit = new Promise((resolve) => (timer = setTimeout(resolve, ms, late)));
+    return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 };
 
 /**
@@ -555,12 +563,9 @@ for (const [ending, tx, minedStatus, code, reason, status] of ENDINGS) {
                 );
                 await new Promise((resolve) => setTimeout(resolve, 100));
                 mine(tx, minedStatus);
-                const { receipt, error } = await Promise.race([
-                    waiting,
-                    new Promise((resolve) =>
-                        setTimeout(resolve, 5000, { error: new Error("still waiting") })
-                    ),
-                ]);
+                const { receipt, error } = await within(5000, waiting, {
+                    error: new Error("still waiting"),
+                });
 
                 assert.notEqual(error?.message, "still waiting");
                 assert.equal(error?.code, code);
@@ -597,7 +602,7 @@ test("a transaction restored after a false head is resolved", async () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.deepEqual(updates, []);
     mine();
-    await Promise.race([watching, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    await within(5000, watching);
     close();
     assert.deepEqual(updates, [[1, "success"]]);
 });
@@ -658,10 +663,7 @@ async function endOf(chain, before = () => {}, after = () => {}, ms = 5000) {
         );
         await new Promise((resolve) => setTimeout(resolve, 100));
         await after();
-        return await Promise.race([
-            waiting,
-            new Promise((resolve) => setTimeout(resolve, ms, "still waiting")),
-        ]);
+        return await within(ms, waiting, "still waiting");
     } finally {
         chain.close();
     }
@@ -835,10 +837,7 @@ test("a page learns that its mint was mined, and which token, after a false head
         await eventually(() => seen.length === 2);
         await new Promise((resolve) => setTimeout(resolve, 100));
         mine();
-        const result = await Promise.race([
-            handling,
-            new Promise((resolve) => setTimeout(resolve, 5000, "still waiting")),
-        ]);
+        const result = await within(5000, handling, "still waiting");
 
         assert.equal(result.success, true);
         assert.deepEqual(seen, [
