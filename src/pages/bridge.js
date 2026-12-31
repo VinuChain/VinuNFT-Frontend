@@ -1,8 +1,13 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
-import { useWalletProvider } from "../common/provider";
+import {
+    forgetPendingBridge,
+    readPendingBridge,
+    storePendingBridge,
+} from "../common/pendingBridge";
+import { createWalletProvider, useWalletProvider } from "../common/provider";
 import { holdReload } from "../common/reloadHold";
 import { waitForSuccess } from "../common/transaction_status";
 import {
@@ -232,11 +237,27 @@ export default function Bridge({ location }) {
     const [actionMessage, setActionMessage] = useState(null);
     const [lastTx, setLastTx] = useState(null);
     const [lastSubmission, setLastSubmission] = useState(null);
+    // Left by this tab before a reload.
+    const [unresolved, setUnresolved] = useState(null);
+    useEffect(() => setUnresolved(readPendingBridge()), []);
+    const unresolvedChain = getBridgeEvmChain(unresolved?.chainType);
 
-    useEffect(() => {
-        holdReload(sending);
+    // A layout effect, to be in place before the wallet answers the switch.
+    useLayoutEffect(() => {
+        holdReload(busy);
         // Also when the user leaves the page, where a wait may never end.
         return () => holdReload(false);
+    }, [busy]);
+
+    useEffect(() => {
+        if (!sending) return undefined;
+        const ask = (event) => {
+            event.preventDefault();
+            // Some browsers only ask if this is set.
+            event.returnValue = true;
+        };
+        window.addEventListener("beforeunload", ask);
+        return () => window.removeEventListener("beforeunload", ask);
     }, [sending]);
 
     useEffect(() => {
@@ -496,9 +517,15 @@ export default function Bridge({ location }) {
         try {
             await switchToBridgeChain(walletProvider, sourceChain);
 
+            // ethers refuses a provider made before the switch.
+            const provider = createWalletProvider(
+                walletProvider.provider,
+                walletAddress
+            );
+
             // Re-read the active chain after the switch to guard against the
             // wallet ignoring or rejecting the switch request silently.
-            const activeNetwork = await walletProvider.getNetwork();
+            const activeNetwork = await provider.getNetwork();
             if (Number(activeNetwork.chainId) !== Number(sourceChain.chainId)) {
                 throw new Error(
                     `Wallet is on chain ${activeNetwork.chainId}, expected ${sourceChain.chainId} (${sourceChain.name}). Switch networks and retry.`
@@ -575,7 +602,7 @@ export default function Bridge({ location }) {
             setSending(true);
             setActionMessage("Checking bridge allowance...");
 
-            const signer = walletProvider.getSigner();
+            const signer = provider.getSigner();
             let confirmedHash = null;
 
             // The user can switch the wallet's network or account while the page
@@ -585,7 +612,7 @@ export default function Bridge({ location }) {
                 try {
                     // Before the gas estimate, which would fail on another
                     // network, and once more when the wallet is asked.
-                    await walletProvider.checkWallet(chainId);
+                    await provider.checkWallet(chainId);
                     return await signer.sendUncheckedTransaction({
                         ...request,
                         from: walletAddress,
@@ -609,13 +636,20 @@ export default function Bridge({ location }) {
                 }
             };
 
-            const sendAndWait = async (request, onSent = () => {}) => {
+            const sendAndWait = async (what, request, onSent = () => {}) => {
                 let timer;
+                let sentHash = null;
                 try {
                     return await waitForSuccess(
                         send(request),
-                        walletProvider,
+                        provider,
                         (hash) => {
+                            storePendingBridge({
+                                hash,
+                                chainType: sourceChain.chainType,
+                                what,
+                            });
+                            sentHash = hash;
                             onSent(hash);
                             timer = setTimeout(
                                 () =>
@@ -627,6 +661,8 @@ export default function Bridge({ location }) {
                         }
                     );
                 } finally {
+                    // Once sent, it ends only with a result.
+                    if (sentHash) forgetPendingBridge(sentHash);
                     clearTimeout(timer);
                 }
             };
@@ -677,7 +713,7 @@ export default function Bridge({ location }) {
                             spenderNotice ??
                                 "Approving WanBridge token spend..."
                         );
-                        confirmedHash = await sendAndWait({
+                        confirmedHash = await sendAndWait("approval", {
                             to: approveCheck.token,
                             data: erc20.interface.encodeFunctionData(
                                 "approve",
@@ -710,6 +746,7 @@ export default function Bridge({ location }) {
 
             setActionMessage(targetNotice ?? "Sending bridge transaction...");
             const minedHash = await sendAndWait(
+                "bridge transaction",
                 {
                     to: txData.tx.to,
                     data: txData.tx.data,
@@ -954,6 +991,31 @@ export default function Bridge({ location }) {
                         >
                             Continue in the official WanBridge app
                         </a>
+                        {unresolvedChain ? (
+                            <div className="notification is-warning">
+                                <button
+                                    type="button"
+                                    className="delete"
+                                    aria-label="Dismiss the earlier transaction"
+                                    onClick={() => {
+                                        forgetPendingBridge(unresolved.hash);
+                                        setUnresolved(null);
+                                    }}
+                                />
+                                This page was still waiting for your last{" "}
+                                {unresolved.what} on {unresolvedChain.name} when
+                                it closed. Check it before you bridge again:{" "}
+                                <a
+                                    href={`${unresolvedChain.explorerUrl}/tx/${unresolved.hash}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                >
+                                    {unresolved.hash}
+                                </a>
+                            </div>
+                        ) : (
+                            <></>
+                        )}
                         {actionMessage ? (
                             <p className="notification is-info">
                                 {actionMessage}

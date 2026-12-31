@@ -15,6 +15,7 @@ import {
     walletCalls,
     waitUntil,
     waitForWalletCalls,
+    waitForHydration,
     appConfig,
 } from "./helpers/browserHarness.mjs";
 
@@ -115,6 +116,7 @@ async function runBridge(browser, origin, createBody, options = {}) {
         // the wallet prompt — which is what the disclosure test needs.
         chain: options.chain ?? {},
         chainId: options.walletChainId,
+        reject: options.reject,
     });
     await routeOffline(page, origin);
     // Registered after routeOffline: Playwright gives the most recently added
@@ -125,6 +127,12 @@ async function runBridge(browser, origin, createBody, options = {}) {
     await page.goto(`${origin}/bridge/?direction=${into ? "into" : "out"}`, {
         waitUntil: "domcontentloaded",
     });
+    await submitBridge(page, into, options.beforeSubmit);
+    // Each caller waits for the outcome it is about to assert on.
+    return page;
+}
+
+async function submitBridge(page, into, beforeSubmit) {
     await connectWallet(page);
     await page
         .locator("button", {
@@ -138,15 +146,13 @@ async function runBridge(browser, origin, createBody, options = {}) {
     // First input is the amount; the destination is prefilled with the connected
     // account because the target chain is EVM.
     await page.locator("input").first().fill("5");
-    await options.beforeSubmit?.(page);
+    await beforeSubmit?.(page);
     // No wait needed: the fees on this route are flat, so nothing rendered is
     // computed from the amount.
     await page
         .locator("button", { hasText: /Bridge with WanBridge/i })
         .first()
         .click();
-    // Each caller waits for the outcome it is about to assert on.
-    return page;
 }
 
 test(
@@ -302,6 +308,190 @@ test(
                     chainId: "0x38",
                 },
             ]);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+const INTO = {
+    direction: "into",
+    // At 18 decimals.
+    quotas: [String(10n ** 21n)],
+};
+const INTO_CREATE_TX = {
+    success: true,
+    data: {
+        tx: { to: BRIDGE_TARGET, data: "0x", value: "0x7" },
+        approveCheck: {
+            token: ROUTES.find((route) => route.direction === "into").fromToken
+                .address,
+            to: SPENDER,
+            amount: AMOUNT_RAW,
+        },
+    },
+};
+
+test(
+    "one click switches the wallet to the route's network and bridges, and the form stays",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, INTO_CREATE_TX, {
+                ...INTO,
+                beforeSubmit: (page) =>
+                    page.evaluate(() => {
+                        window.__samePage = true;
+                        let chain = "0xcf";
+                        const request = window.ethereum.request.bind(window.ethereum);
+                        window.ethereum.request = async (call) => {
+                            if (call.method === "eth_chainId") return chain;
+                            if (call.method === "wallet_switchEthereumChain") {
+                                chain = call.params[0].chainId;
+                                for (const handler of window.ethereum._events.chainChanged) {
+                                    handler(chain);
+                                }
+                                // The page has heard of it before this is answered.
+                                await new Promise((resolve) => setTimeout(resolve, 200));
+                            }
+                            return request(call);
+                        };
+                    }),
+            });
+            await waitForBody(page, /Confirmed on BNB/, "the confirmation");
+            assert.deepEqual(
+                (await sendsOf(page)).map(({ params: [tx] }) => tx.chainId),
+                ["0x38", "0x38"]
+            );
+            assert.equal(await page.evaluate(() => window.__samePage), true);
+            assert.equal(await page.locator("input").first().inputValue(), "5");
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "a refused network switch sends nothing, and a later one reloads the page again",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, INTO_CREATE_TX, {
+                ...INTO,
+                reject: ["wallet_switchEthereumChain"],
+                beforeSubmit: holdWallet,
+            });
+            await waitForBody(page, /User rejected the request/, "the refusal");
+            assert.deepEqual(await sendsOf(page), []);
+            assert.equal(page.seen.createTx, 0);
+            assert.equal(await reloads(page, () => switchNetwork(page, "0x38")), true);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+for (const [what, sentBefore, hash] of [
+    ["approval", 1, `0x${"ab".repeat(31)}00`],
+    ["bridge transaction", 2, BRIDGE_TX_HASH],
+]) {
+    test(
+        `a reload while the ${what} is pending asks first, and keeps its hash`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                    beforeSubmit: (page) =>
+                        page.evaluate((hash) => {
+                            const request = window.ethereum.request.bind(window.ethereum);
+                            window.ethereum.request = async (call) =>
+                                call.method === "eth_getTransactionReceipt" &&
+                                call.params[0] === hash
+                                    ? null
+                                    : request(call);
+                        }, hash),
+                });
+                const asked = [];
+                page.on("dialog", (dialog) => {
+                    asked.push(dialog.type());
+                    dialog.accept();
+                });
+                await waitForWalletCalls(page, "eth_sendTransaction", sentBefore);
+                await waitUntil(
+                    () => page.evaluate(() => sessionStorage.length > 0),
+                    { label: "the stored hash" }
+                );
+                await page.reload({ waitUntil: "domcontentloaded" });
+                assert.deepEqual(asked, ["beforeunload"]);
+
+                const note = page.locator(".notification", {
+                    hasText: `your last ${what} on VinuChain`,
+                });
+                await note.waitFor();
+                const link = `${appConfig.blockExplorer.url}/tx/${hash}`;
+                assert.equal(await note.locator("a").getAttribute("href"), link);
+                assert.deepEqual(await sendsOf(page), []);
+
+                // A next try that sends nothing does not forget it.
+                await submitBridge(page, false, (page) =>
+                    page.evaluate(() => {
+                        const request = window.ethereum.request.bind(window.ethereum);
+                        window.ethereum.request = async (call) => {
+                            if (call.method === "eth_sendTransaction") {
+                                throw Object.assign(new Error("User denied"), { code: 4001 });
+                            }
+                            return request(call);
+                        };
+                    })
+                );
+                await waitForBody(page, /user rejected|denied/i, "the refusal");
+                await page.reload({ waitUntil: "domcontentloaded" });
+                await note.waitFor();
+
+                await waitForHydration(page);
+                await note.getByRole("button").click();
+                await note.waitFor({ state: "detached" });
+                await page.reload({ waitUntil: "domcontentloaded" });
+                await waitForHydration(page);
+                await page.waitForTimeout(300);
+                assert.equal(await note.count(), 0);
+                assert.deepEqual(asked, ["beforeunload"], "it asked with nothing pending");
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
+
+test(
+    "after a confirmed bridge a reload does not ask, and shows no old hash",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX);
+            await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+            const asked = [];
+            page.on("dialog", (dialog) => {
+                asked.push(dialog.type());
+                dialog.accept();
+            });
+            await page.reload({ waitUntil: "domcontentloaded" });
+            await waitForHydration(page);
+            await page.waitForTimeout(300);
+            assert.deepEqual(asked, []);
+            assert.equal(await page.getByText("Check it before you bridge").count(), 0);
         } finally {
             await browser.close();
             server.close();

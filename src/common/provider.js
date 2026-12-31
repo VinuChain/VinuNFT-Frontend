@@ -24,9 +24,10 @@ var defaultReadProvider = paceProvider(
     )
 );
 
-export const createWalletProvider = (wallet) =>
+/** Keeps to `account`, or without one to the first account that it reads. */
+export const createWalletProvider = (wallet, account = null) =>
     guardSends(withReadDeadline(new ethers.providers.Web3Provider(wallet)), {
-        account: null,
+        account,
         // The wallet, not this provider: a network switch replaces the provider
         // while the bridge is still working with the old one.
         isCurrent: () => _walletProvider?.provider === wallet,
