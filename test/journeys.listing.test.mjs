@@ -281,7 +281,7 @@ test(
                 ([key, answer]) => {
                     window.__chainState.answers[key] = answer;
                 },
-                [approval, nftIface.getAbiCoder().encode(["bool"], [true])]
+                [approval, ethers.utils.defaultAbiCoder.encode(["bool"], [true])]
             );
             await footerButton(page).press("Enter");
             await waitUntil(() => fees.length === 2, { label: "the retry" });

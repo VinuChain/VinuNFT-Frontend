@@ -61,7 +61,7 @@ export function useSettlementTerms({ isOpen, nftType, nftId }) {
         let stale = false;
         (async () => {
             const isStale = () => stale;
-            // The page can be on the wallet's node because the public one is out.
+            // The public node can be out while the wallet's works.
             const terms = await readTerms(
                 defaultReadProvider,
                 nftType,
