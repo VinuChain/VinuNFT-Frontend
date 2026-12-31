@@ -13,6 +13,7 @@ import {
     useWalletProvider,
 } from "../common/provider";
 import config from "../config";
+import { notSent } from "../common/sendGuard";
 import { useTransactionHelper } from "../common/transaction_status";
 import { formatFee, formatTokenAmount } from "../common/utils";
 import {
@@ -22,7 +23,6 @@ import {
     endStep,
     moveStep,
     noteFailure,
-    notSent,
     openSteps,
     planPurchase,
     purchaseStepsState,

@@ -21,6 +21,8 @@ import {
     holdNetwork,
     installMockWallet,
     waitForWalletCalls,
+    walletCalls,
+    sends,
     nftPageAnswers,
 } from "./helpers/browserHarness.mjs";
 
@@ -2103,7 +2105,10 @@ test(
     }
 );
 
-/** /mint/ filled in, with a wallet that has just failed to mint if `fails`. */
+/**
+ * /mint/ filled in, with a wallet that has just failed to mint if `fails`. On
+ * another `network` the page has the alert and refuses to mint.
+ */
 async function openMint({ network, reason, fails = true, ...viewport }) {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -2134,6 +2139,10 @@ async function openMint({ network, reason, fails = true, ...viewport }) {
         await mint.click();
         await error.waitFor({ timeout: CONDITION_TIMEOUT });
         await mint.waitFor();
+    }
+    if (network) {
+        assert.match(await error.innerText(), /on another network/);
+        assert.deepEqual(await sends(page), []);
     }
     await page.evaluate(() => scrollTo(0, 0));
     return { page, context, mint, error };
@@ -2249,14 +2258,18 @@ for (const { how, menu, expand, ...options } of [
         width: 320,
         height: 256,
         network: "0x1",
-        reason: LONG_REASON,
     },
     { how: "with the alert", width: 1280, height: 650, network: "0x1" },
     {
-        how: "with the alert and the whole message",
+        how: "on a phone with the alert",
         width: 375,
         height: 540,
         network: "0x1",
+    },
+    {
+        how: "with the whole message",
+        width: 375,
+        height: 540,
         reason: LONG_REASON,
         expand: true,
     },
@@ -3242,7 +3255,6 @@ test(
             width: 375,
             height: 180,
             network: "0x1",
-            reason: LONG_REASON,
         });
         const toggle = error.locator("[aria-expanded]");
         try {
@@ -3668,7 +3680,15 @@ for (const { how, menu, ...options } of [
                             .locator(".vinunft-header-shell")
                             .boundingBox(),
                     ]);
-                let sent = 1;
+                // On another network the page checks the wallet, and sends nothing.
+                const asked = options.network
+                    ? "eth_accounts"
+                    : "eth_sendTransaction";
+                let pressed = 0;
+                const timesAsked = async () =>
+                    (await walletCalls(page)).filter(
+                        ({ method }) => method === asked
+                    ).length;
                 for (const y of [40, 100, 140, 200, 240, 600]) {
                     // A visitor typed in a field, then scrolled to the button.
                     await page
@@ -3683,6 +3703,7 @@ for (const { how, menu, ...options } of [
                     await frames();
                     if ((await coveredBy(mint)) !== null) continue;
 
+                    const count = await timesAsked();
                     const before = await places();
                     const [{ x, y: top, width, height }] = before;
                     await page.mouse.move(x + width / 2, top + height / 2);
@@ -3691,17 +3712,15 @@ for (const { how, menu, ...options } of [
                     assert.deepEqual(await places(), before, `at ${y}`);
                     assert.equal(await coveredBy(mint), null, `at ${y}`);
                     await page.mouse.up();
-                    await waitForWalletCalls(
-                        page,
-                        "eth_sendTransaction",
-                        ++sent,
-                        { timeout: 10000 }
-                    );
+                    await waitForWalletCalls(page, asked, count + 1, {
+                        timeout: 10000,
+                    });
+                    pressed++;
                     await waitUntil(() => mint.isEnabled(), {
                         label: "the button to be ready again",
                     });
                 }
-                assert.ok(sent > 1, "the button was never in view");
+                assert.ok(pressed > 0, "the button was never in view");
                 assert.equal(
                     await page
                         .locator(".vinunft-header__menu.is-active")
@@ -3813,11 +3832,10 @@ test(
 );
 
 // On a phone toasts are as wide as the window, and three do not fit above the
-// error. From 560px, such as a phone on its side, they fit beside it. A wallet
-// on another network adds an alert to the header.
-for (const { toasts = 1, network, ...viewport } of [
+// error. From 560px, such as a phone on its side, they fit beside it.
+for (const { toasts = 1, ...viewport } of [
     PHONE,
-    { width: 375, height: 553, toasts: 3, network: "0x1" },
+    { width: 375, height: 553, toasts: 3 },
     { width: 568, height: 320 },
     { width: 667, height: 375, toasts: 2 },
     { width: 1280, height: 800 },
@@ -3830,17 +3848,11 @@ for (const { toasts = 1, network, ...viewport } of [
             const page = await context.newPage();
             try {
                 await installMockWallet(page, {
-                    chainId: network,
                     reject: ["eth_sendTransaction"],
                 });
                 await routeOffline(page, origin);
                 await page.goto(`${origin}/mint/`);
                 await connectWallet(page);
-                if (network) {
-                    await page
-                        .locator(".vinunft-header__network-alert")
-                        .waitFor();
-                }
                 await page.setViewportSize(viewport);
                 await page.locator("select#content").selectOption("text/plain");
                 await page.locator('input[name="title"]').fill("Declined");

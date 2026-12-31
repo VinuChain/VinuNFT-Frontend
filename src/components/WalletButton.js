@@ -152,7 +152,12 @@ export default function WalletButton({ focusAfter }) {
         const handleAccountsChanged = async (accounts) => {
             // Accounts are read through ethers, not wallet.request: Web3Modal
             // still hands back legacy send/sendAsync providers that have none.
-            const regeneratedProvider = createWalletProvider(wallet);
+            // With the reported account: some wallets may still answer a read with
+            // the old one.
+            const regeneratedProvider = createWalletProvider(
+                wallet,
+                Array.isArray(accounts) ? accounts[0] : null
+            );
             let current = accounts;
             if (!Array.isArray(current)) {
                 const session = currentWalletProvider();
@@ -180,8 +185,12 @@ export default function WalletButton({ focusAfter }) {
         const handleChainChanged = async () => {
             // A chain change does not bring back a session that has ended,
             // e.g. a wallet that reported no accounts when it locked.
-            if (!currentWalletProvider()) return;
-            const regeneratedProvider = createWalletProvider(wallet);
+            const session = currentWalletProvider();
+            if (!session) return;
+            const regeneratedProvider = createWalletProvider(
+                wallet,
+                session.page.account
+            );
             setWalletProvider(regeneratedProvider);
             await readThrough(regeneratedProvider);
         };
@@ -217,6 +226,8 @@ export default function WalletButton({ focusAfter }) {
                 handleDisconnect();
                 return;
             }
+            // The wallet reported the choice itself, so the page has it already.
+            if (currentWalletProvider() !== session) return;
         }
 
         setWalletProvider(newProvider);

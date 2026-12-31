@@ -3,6 +3,7 @@ import { ethers } from "ethers";
 import config from "../config";
 import { withReadDeadline } from "./readDeadline";
 import { paceProvider } from "./rpcPacer";
+import { guardSends } from "./sendGuard";
 
 // Every call to the public RPC goes through one pacer. ethers would retry a 429
 // itself, up to 12 times and unpaced, so that is off and the pacer retries
@@ -23,8 +24,15 @@ var defaultReadProvider = paceProvider(
     )
 );
 
-export const createWalletProvider = (wallet) =>
-    withReadDeadline(new ethers.providers.Web3Provider(wallet));
+/** Keeps to `account`, or without one to the first account that it reads. */
+export const createWalletProvider = (wallet, account = null) =>
+    guardSends(withReadDeadline(new ethers.providers.Web3Provider(wallet)), {
+        account,
+        // The wallet, not this provider: a network switch replaces the provider
+        // while the bridge is still working with the old one.
+        isCurrent: () => _walletProvider?.provider === wallet,
+        shownAccount: () => _walletProvider?.page.account,
+    });
 
 var _readProvider = defaultReadProvider;
 var _walletProvider = null;
@@ -60,13 +68,18 @@ const useReadProvider = (wallet) => {
     return [pending ? null : _readProvider, setReadProvider];
 };
 
-const useWalletProvider = () => {
-    const update = _useForceUpdate(_writeListeners);
+const setWalletProvider = (newProvider) => {
+    _walletProvider = newProvider;
+    // Settles the account that this provider keeps to. If the read fails, the
+    // next one does.
+    newProvider?.listAccounts().catch((e) => console.log(e));
+    for (const listener of Array.from(_writeListeners)) {
+        listener();
+    }
+};
 
-    const setWalletProvider = (newProvider) => {
-        _walletProvider = newProvider;
-        update();
-    };
+const useWalletProvider = () => {
+    _useForceUpdate(_writeListeners);
 
     return [_walletProvider, setWalletProvider];
 };
@@ -104,6 +117,7 @@ export {
     defaultReadProvider,
     ensProvider,
     restoreDefaultReadProvider,
+    setWalletProvider,
     useReadProvider,
     useWalletProvider,
 };

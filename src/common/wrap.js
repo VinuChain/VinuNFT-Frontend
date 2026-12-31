@@ -2,6 +2,12 @@ import { ethers } from "ethers";
 import { atom } from "recoil";
 import config from "../config";
 import { readHead } from "./eventScan";
+import {
+    guardSends,
+    notSent,
+    OTHER_ACCOUNT,
+    requireVinuChain,
+} from "./sendGuard";
 import { parseTokenAmount } from "./utils";
 
 /**
@@ -151,25 +157,11 @@ export async function quoteFees(provider, owner, { amount, total, approved }) {
     }
 }
 
-const NO_ANSWER = "Your wallet or VinuChain didn't answer. Try again.";
+const NO_ANSWER =
+    "Your wallet or VinuChain didn't answer, so nothing was sent. Try again.";
 
-/** An error raised before the wallet was asked to send anything. */
-export const notSent = (message) =>
-    Object.assign(new Error(message), { code: "NOT_SENT" });
-
-/**
- * Refuse to sign on another network, where these addresses are not ours: VC's
- * place there is taken by another coin, and a deposit would be lost. Asked of
- * the wallet each time, because it can switch without telling the page.
- */
-export async function requireVinuChain(walletProvider) {
-    const chainId = await walletProvider.send("eth_chainId", []);
-    if (Number(chainId) !== config.networks.main.chainId) {
-        throw notSent(
-            "Your wallet is on another network. Switch it to VinuChain and try again."
-        );
-    }
-}
+/** For after "The wrap was not sent." */
+const why = (message) => message.replace(", so nothing was sent", "");
 
 /**
  * How many transactions the account has sent. Refuses while one of them still
@@ -186,7 +178,7 @@ export async function requireNothingPending(walletProvider, owner) {
     ]);
     if (sent > mined) {
         throw notSent(
-            "Your account has a transaction still waiting on VinuChain. Try again once it finishes."
+            "Your account has a transaction still waiting on VinuChain, so nothing was sent. Try again once it finishes."
         );
     }
     return sent;
@@ -233,6 +225,8 @@ export function sendThroughWallet(
         onHash(hash);
         return hash;
     };
+    // Outermost: a check that refuses comes before `onAsk`.
+    guardSends(provider, walletProvider.page);
     return new Promise((resolve, reject) => {
         timer = setTimeout(() => {
             gaveUp = true;
@@ -247,7 +241,7 @@ export function sendThroughWallet(
 /**
  * Wrap exactly `amount` of `owner`'s VC into WVC, unless the account has sent
  * anything since `sentBefore` was counted. Naming the owner makes ethers refuse
- * if the wallet has moved to another account.
+ * if the page has taken another account since.
  */
 export const sendDeposit = (
     walletProvider,
@@ -260,16 +254,14 @@ export const sendDeposit = (
     sendThroughWallet(
         walletProvider,
         async (provider) => {
-            await requireVinuChain(provider);
             if ((await requireNothingPending(provider, owner)) !== sentBefore) {
                 throw notSent(
-                    "Your account sent another transaction in the meantime. Try again."
+                    "Your account sent another transaction in the meantime, so nothing was sent. Try again."
                 );
             }
             return provider.getSigner().sendTransaction({
                 ...depositRequest(amount),
                 from: owner,
-                chainId: config.networks.main.chainId,
             });
         },
         reports,
@@ -287,16 +279,14 @@ export const sendApproval = (
 ) =>
     sendThroughWallet(
         walletProvider,
-        async (provider) => {
-            await requireVinuChain(provider);
-            return new ethers.Contract(
+        (provider) =>
+            new ethers.Contract(
                 config.tokens[tokenId].address,
                 approveInterface,
                 provider.getSigner()
             ).approve(config.contractAddresses.v1.marketplace, total, {
                 from: owner,
-            });
-        },
+            }),
         reports,
         ms
     );
@@ -432,7 +422,7 @@ const causesOf = (e, depth = 0) =>
 
 /** Why the wallet or the node refused to send, or null if that isn't sure. */
 function refusal(error) {
-    if (error?.code === "NOT_SENT") return error.message;
+    if (error?.code === "NOT_SENT") return why(error.message);
     const causes = causesOf(error);
     const text = causes.map(({ message }) => message).join(" ");
     if (
@@ -453,7 +443,7 @@ function refusal(error) {
         /from address mismatch/.test(text) ||
         error?.operation === "overrides.from"
     ) {
-        return "Your wallet is on another account. Close this dialog and open it again.";
+        return why(OTHER_ACCOUNT);
     }
     if (error?.code === "UNPREDICTABLE_GAS_LIMIT") {
         return "VinuChain said it would fail. Reload the page and try again.";
@@ -501,7 +491,7 @@ export function stepOutcome(
     }
     const hash = sentHash ?? error?.transactionHash;
     if (hash) return { phase: "unknown", hash };
-    const reason = refusal(error) ?? (asked ? null : NO_ANSWER);
+    const reason = refusal(error) ?? (asked ? null : why(NO_ANSWER));
     return reason
         ? { phase: "failed", message: `The ${name} was not sent. ${reason}` }
         : {

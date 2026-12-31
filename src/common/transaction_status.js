@@ -5,7 +5,8 @@ import { v1 } from "./abi";
 import config from "../config";
 import { formatError } from "./error";
 import { readHead } from "./eventScan";
-import { defaultReadProvider } from "./provider";
+import { currentWalletProvider, defaultReadProvider } from "./provider";
+import { requireVinuChain } from "./sendGuard";
 
 /** The deployed contracts, by the address a receipt log carries. */
 const INTERFACES = Object.fromEntries(
@@ -621,6 +622,13 @@ const useTransactionHelper = () => {
                     ? await contentFunction("pending")
                     : null,
             });
+            // The provider checks again right before it asks the wallet. This one
+            // comes before the gas estimate, which fails on another network or
+            // account for reasons that mislead.
+            const wallet = currentWalletProvider();
+            if (wallet) {
+                await requireVinuChain(wallet);
+            }
             transaction = await transactionFunction();
             updateTransactionStatus(transactionId, {
                 status: "approved",

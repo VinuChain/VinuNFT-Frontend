@@ -7,6 +7,7 @@ import { v1 } from "./abi";
 import Decimal from "decimal.js";
 import { clearUploadCache, uploadFileToIpfs, uploadJSONToIpfs } from "./ipfs";
 import { formatError } from "./error";
+import { requireVinuChain } from "./sendGuard";
 import { estimateFee } from "./utils";
 
 async function getContentFunction(nftType) {
@@ -213,6 +214,9 @@ async function mintNft(
     ensProvider,
     handleTransaction
 ) {
+    // Before an image is uploaded, which asks for signatures.
+    await requireVinuChain(walletProvider);
+
     const effectiveRoyaltyPercentage = new Decimal(royaltyPercentage)
         .mul("100")
         .toNumber();

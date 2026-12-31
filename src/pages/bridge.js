@@ -577,37 +577,37 @@ export default function Bridge({ location }) {
             setActionMessage("Checking bridge allowance...");
 
             const signer = walletProvider.getSigner();
-            let confirmedHash = null;
+            // { did, notSent, hash } of the last confirmed approval.
+            let confirmed = null;
 
             // The user can switch the wallet's network or account while the page
-            // waits, and the signer would follow it.
+            // waits. An approval that was confirmed by then has to be named.
             const send = async (request) => {
-                const [account] = await walletProvider.listAccounts();
-                const chainId = Number(
-                    await walletProvider.send("eth_chainId", [])
-                );
-                const switched =
-                    chainId !== Number(sourceChain.chainId)
-                        ? "network"
-                        : account?.toLowerCase() !== walletAddress.toLowerCase()
-                        ? "account"
-                        : null;
-                if (switched) {
+                const chainId = Number(sourceChain.chainId);
+                try {
+                    // Before the gas estimate, which would fail on another
+                    // network, and once more when the wallet is asked.
+                    await walletProvider.checkWallet(chainId);
+                    return await signer.sendUncheckedTransaction({
+                        ...request,
+                        from: walletAddress,
+                        chainId,
+                    });
+                } catch (e) {
+                    if (e?.code !== "NOT_SENT") throw e;
+                    const reason = e.moved
+                        ? `Your wallet is on another ${e.moved} now, so nothing was sent. Switch back to ${sourceChain.name} and account ${walletAddress}, then try again.`
+                        : e.message;
                     throw new Error(
-                        `Your wallet is on another ${switched} now, so nothing more was sent. Switch back to ${
-                            sourceChain.name
-                        } and account ${walletAddress}, then try again.${
-                            confirmedHash
-                                ? ` Already confirmed on ${sourceChain.name}: ${confirmedHash}`
-                                : ""
-                        }`
+                        confirmed
+                            ? `${reason.replace(", so nothing was sent", "")} ${
+                                  confirmed.did
+                              } on ${sourceChain.name}, but ${
+                                  confirmed.notSent
+                              } not sent. Transaction: ${confirmed.hash}`
+                            : reason
                     );
                 }
-                return signer.sendUncheckedTransaction({
-                    ...request,
-                    from: walletAddress,
-                    chainId: Number(sourceChain.chainId),
-                });
             };
 
             const sendAndWait = async (request, onSent = () => {}) => {
@@ -678,13 +678,26 @@ export default function Bridge({ location }) {
                             spenderNotice ??
                                 "Approving WanBridge token spend..."
                         );
-                        confirmedHash = await sendAndWait({
+                        const hash = await sendAndWait({
                             to: approveCheck.token,
                             data: erc20.interface.encodeFunctionData(
                                 "approve",
                                 [approveCheck.to, amount]
                             ),
                         });
+                        confirmed =
+                            amount === 0
+                                ? {
+                                      did: "The reset of your old approval was confirmed",
+                                      notSent:
+                                          "the new approval and the bridge transaction were",
+                                      hash,
+                                  }
+                                : {
+                                      did: "Your approval was confirmed",
+                                      notSent: "the bridge transaction was",
+                                      hash,
+                                  };
                     };
                     if (!currentAllowance.isZero()) {
                         await approve(0);

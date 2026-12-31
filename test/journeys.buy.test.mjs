@@ -1887,13 +1887,17 @@ test(
     async () => {
         const next = "0x000000000000000000000000000000000000bEEF";
         for (const [balance, label, message] of [
-            ["0", wrapLabel, /moved to another account, so nothing was sent/],
+            ["0", wrapLabel, /wrap was not sent\. Your wallet is on another account\. Switch back/],
             [
                 PRICE_RAW.toString(),
                 approveLabel,
-                /approval was not sent\. Your wallet is on another account/,
+                /approval was not sent\. Your wallet is on another account\. Switch back/,
             ],
-            [PLENTY, /^Buy$/, /another account, so nothing was sent/],
+            [
+                PLENTY,
+                /^Buy$/,
+                /Could not check the listing before buying: Your wallet is on another account, so nothing was sent/,
+            ],
         ]) {
             const buying = balance === PLENTY;
             const answers = {
@@ -1917,8 +1921,8 @@ test(
                 await footerReads(page, label);
                 await moveWallet(page, next, { announce: false });
                 await clickFooter(page, label);
-                // The dialog closes on the last step, so a toast says it.
-                if (buying) await toastReads(page, message);
+                // The dialog closes on the last step, so the page says it.
+                if (buying) await waitForTextMatch(page.locator("body"), message);
                 else await waitForTextMatch(alerts(page), message);
                 assert.deepEqual(await sends(page), []);
             } finally {

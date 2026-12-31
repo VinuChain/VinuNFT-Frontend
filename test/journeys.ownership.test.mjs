@@ -1663,7 +1663,9 @@ for (const [name, label] of [
             await waitUntil(() => action.isEnabled(), { label: `${label} ready` });
             await changeAccount(page, STRANGER, { announce: false });
             await action.click();
-            await waitForTextMatch(page.locator(".Toastify__toast").first(),
+            // Edit reads the listing first, and says it in its dialog.
+            await waitForTextMatch(
+                name === "Edit" ? modalBody(page) : page.locator(".Toastify__toast").first(),
                 /another account, so nothing was sent/);
             assert.deepEqual(await sends(page), []);
         } finally {
