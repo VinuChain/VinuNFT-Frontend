@@ -3,6 +3,8 @@ import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
 import { useWalletProvider } from "../common/provider";
+import { holdReload } from "../common/reloadHold";
+import { waitForSuccess } from "../common/transaction_status";
 import {
     decimalAmountToRaw,
     feeLabel,
@@ -35,6 +37,9 @@ const APPROVE_ABI = [
     "function allowance(address owner, address spender) view returns (uint256)",
     "function approve(address spender, uint256 amount) returns (bool)",
 ];
+
+/** How long a sent transaction may take before the page says to look it up. */
+const UNCONFIRMED_MS = 2 * 60 * 1000;
 
 const FEATURED_SYMBOLS = ["USDT", "VINU", "VC"];
 
@@ -222,9 +227,17 @@ export default function Bridge({ location }) {
     const [quotaLoading, setQuotaLoading] = useState(false);
     const [quotaError, setQuotaError] = useState(null);
     const [busy, setBusy] = useState(false);
+    // From the first send until the last transaction has its result.
+    const [sending, setSending] = useState(false);
     const [actionMessage, setActionMessage] = useState(null);
     const [lastTx, setLastTx] = useState(null);
     const [lastSubmission, setLastSubmission] = useState(null);
+
+    useEffect(() => {
+        holdReload(sending);
+        // Also when the user leaves the page, where a wait may never end.
+        return () => holdReload(false);
+    }, [sending]);
 
     useEffect(() => {
         let cancelled = false;
@@ -559,9 +572,64 @@ export default function Bridge({ location }) {
                 throw new Error(rejection);
             }
 
+            setSending(true);
             setActionMessage("Checking bridge allowance...");
 
             const signer = walletProvider.getSigner();
+            let confirmedHash = null;
+
+            // The user can switch the wallet's network or account while the page
+            // waits, and the signer would follow it.
+            const send = async (request) => {
+                const [account] = await walletProvider.listAccounts();
+                const chainId = Number(
+                    await walletProvider.send("eth_chainId", [])
+                );
+                const switched =
+                    chainId !== Number(sourceChain.chainId)
+                        ? "network"
+                        : account?.toLowerCase() !== walletAddress.toLowerCase()
+                        ? "account"
+                        : null;
+                if (switched) {
+                    throw new Error(
+                        `Your wallet is on another ${switched} now, so nothing more was sent. Switch back to ${
+                            sourceChain.name
+                        } and account ${walletAddress}, then try again.${
+                            confirmedHash
+                                ? ` Already confirmed on ${sourceChain.name}: ${confirmedHash}`
+                                : ""
+                        }`
+                    );
+                }
+                return signer.sendUncheckedTransaction({
+                    ...request,
+                    from: walletAddress,
+                    chainId: Number(sourceChain.chainId),
+                });
+            };
+
+            const sendAndWait = async (request, onSent = () => {}) => {
+                let timer;
+                try {
+                    return await waitForSuccess(
+                        send(request),
+                        walletProvider,
+                        (hash) => {
+                            onSent(hash);
+                            timer = setTimeout(
+                                () =>
+                                    setActionMessage(
+                                        `Still not confirmed on ${sourceChain.name}. Look for it in your wallet's activity or on the explorer before you try again. Transaction: ${hash}. This page keeps checking while your wallet is on ${sourceChain.name}.`
+                                    ),
+                                UNCONFIRMED_MS
+                            );
+                        }
+                    );
+                } finally {
+                    clearTimeout(timer);
+                }
+            };
 
             if (txData.approveCheck) {
                 const approveCheck = txData.approveCheck;
@@ -604,19 +672,23 @@ export default function Bridge({ location }) {
                 );
 
                 if (currentAllowance.lt(requiredAllowance)) {
-                    setActionMessage(
-                        spenderNotice ?? "Approving WanBridge token spend..."
-                    );
+                    const approve = async (amount) => {
+                        setActionMessage(
+                            spenderNotice ??
+                                "Approving WanBridge token spend..."
+                        );
+                        confirmedHash = await sendAndWait({
+                            to: approveCheck.token,
+                            data: erc20.interface.encodeFunctionData(
+                                "approve",
+                                [approveCheck.to, amount]
+                            ),
+                        });
+                    };
                     if (!currentAllowance.isZero()) {
-                        const resetTx = await erc20.approve(approveCheck.to, 0);
-                        await resetTx.wait();
+                        await approve(0);
                     }
-
-                    const approveTx = await erc20.approve(
-                        approveCheck.to,
-                        approveCheck.amount
-                    );
-                    await approveTx.wait();
+                    await approve(approveCheck.amount);
                 }
             }
 
@@ -637,14 +709,21 @@ export default function Bridge({ location }) {
                     : null;
 
             setActionMessage(targetNotice ?? "Sending bridge transaction...");
-            const bridgeTx = await signer.sendTransaction({
-                to: txData.tx.to,
-                data: txData.tx.data,
-                value: ethers.BigNumber.from(txData.tx.value || "0"),
-            });
-            await bridgeTx.wait();
+            const minedHash = await sendAndWait(
+                {
+                    to: txData.tx.to,
+                    data: txData.tx.data,
+                    value: ethers.BigNumber.from(txData.tx.value || "0"),
+                },
+                // Shown at once: a user who does not know that it was sent may
+                // send it again.
+                (hash) =>
+                    setActionMessage(
+                        `Sent on ${sourceChain.name}, waiting for confirmation. Transaction: ${hash}`
+                    )
+            );
             setLastSubmission({
-                hash: bridgeTx.hash,
+                hash: minedHash,
                 explorerUrl: sourceChain.explorerUrl,
                 toChainName: selectedRoute.toChain.chainName,
             });
@@ -657,6 +736,7 @@ export default function Bridge({ location }) {
         } catch (error) {
             setActionMessage(getErrorMessage(error));
         } finally {
+            setSending(false);
             setBusy(false);
         }
     }

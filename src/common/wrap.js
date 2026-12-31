@@ -1,6 +1,7 @@
 import { ethers } from "ethers";
 import { atom } from "recoil";
 import config from "../config";
+import { readHead } from "./eventScan";
 import { parseTokenAmount } from "./utils";
 
 /**
@@ -108,7 +109,9 @@ export async function readFunds(
     for (let attempt = 0; attempt < attempts; attempt++) {
         if (attempt > 0) await sleep(delayMs);
         try {
-            const head = await provider.getBlockNumber();
+            // Not `getBlockNumber()`: ethers never lets that go down, so one head
+            // that was too high would fail every attempt.
+            const head = await readHead(provider);
             if (head >= minBlock) return await readAt(head);
             failure = new Error(`Block ${minBlock} is not available yet.`);
         } catch (e) {

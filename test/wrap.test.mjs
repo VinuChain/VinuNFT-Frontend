@@ -170,6 +170,10 @@ function fakeProvider(answer) {
     return { provider, tags };
 }
 const word = (n) => ethers.utils.hexZeroPad(ethers.utils.hexlify(n), 32);
+// The block a step mined in, and what a node at `head` answers for a block.
+const MINED = 14_700_010;
+const hex = ethers.utils.hexValue;
+const blockAt = (head, number) => (Number(number) <= head ? { number } : null);
 
 test("funds are read at the latest block when no step has mined", async () => {
     const { provider, tags } = fakeProvider((method, tag, [call]) =>
@@ -186,46 +190,77 @@ test("funds are read at the latest block when no step has mined", async () => {
 });
 
 test("after a step mines, an older node's answer is never used", async () => {
-    const heads = ["0x9", "0x9", "0xa"];
-    const { provider, tags } = fakeProvider((method, tag) => {
-        if (method === "eth_blockNumber") return heads.shift() ?? "0xa";
-        return tag === "0xa" ? word(100) : word(0);
+    const heads = [MINED - 1, MINED - 1, MINED];
+    const { provider, tags } = fakeProvider((method, tag, [number]) => {
+        if (method === "eth_blockNumber") return hex(heads.shift() ?? MINED);
+        if (method === "eth_getBlockByNumber") return blockAt(MINED, number);
+        return tag === hex(MINED) ? word(100) : word(0);
     });
     const read = await readFunds(provider, OWNER, "wvc", {
-        minBlock: 10,
+        minBlock: MINED,
         delayMs: 0,
     });
     assert.equal(read.balance.toNumber(), 100);
-    assert.deepEqual([...new Set(tags)], ["0xa"]);
+    assert.deepEqual([...new Set(tags)], [hex(MINED)]);
+    assert.equal(heads.length, 0);
 });
+
+// `falseHeads` is how many head reads in a row are 5,000 blocks too high.
+// `readHead` reads three heads before it fails, so four take a second attempt.
+for (const falseHeads of [1, 4]) {
+    test(`funds are read at the real head after ${falseHeads} false one(s)`, async () => {
+        const real = MINED + 1;
+        let heads = 0;
+        const { provider, tags } = fakeProvider((method, tag, [number]) => {
+            if (method === "eth_blockNumber") {
+                return hex(++heads <= falseHeads ? real + 5000 : real);
+            }
+            if (method === "eth_getBlockByNumber") return blockAt(real, number);
+            if (Number(tag) > real) throw new Error("header not found");
+            return word(100);
+        });
+        const read = await readFunds(provider, OWNER, "wvc", {
+            minBlock: MINED,
+            delayMs: 0,
+        });
+        assert.equal(read.balance.toNumber(), 100);
+        assert.deepEqual([...new Set(tags)], [hex(real)]);
+        assert.equal(heads, falseHeads + 1);
+    });
+}
 
 test("a node that lacks the block is asked again, and then reported", async () => {
     let failures = 1;
-    const answer = (method) => {
-        if (method === "eth_blockNumber") return "0xa";
+    const answer = (method, tag, [number]) => {
+        if (method === "eth_blockNumber") return hex(MINED);
+        if (method === "eth_getBlockByNumber") return blockAt(MINED, number);
         if (failures > 0) throw new Error("header not found");
         return word(100);
     };
-    const recovering = fakeProvider((method) => {
+    const recovering = fakeProvider((method, ...rest) => {
         try {
-            return answer(method);
+            return answer(method, ...rest);
         } finally {
             if (method === "eth_getBalance") failures--;
         }
     });
-    const options = { minBlock: 10, delayMs: 0, attempts: 3 };
+    const options = { minBlock: MINED, delayMs: 0, attempts: 3 };
     const read = await readFunds(recovering.provider, OWNER, "wvc", options);
     assert.equal(read.balance.toNumber(), 100);
 
     failures = Infinity;
     await assert.rejects(
-        readFunds(fakeProvider(answer).provider, OWNER, "wvc", options)
+        readFunds(fakeProvider(answer).provider, OWNER, "wvc", options),
+        /header not found/
     );
-    const behind = fakeProvider(() => "0x9");
+    const behind = fakeProvider((method, tag, [number]) =>
+        method === "eth_blockNumber" ? hex(MINED - 1) : blockAt(MINED - 1, number)
+    );
     await assert.rejects(
         readFunds(behind.provider, OWNER, "wvc", options),
         /not available yet/
     );
+    assert.deepEqual(behind.tags, []);
 });
 
 test("the fees are quoted for this owner and these amounts, and never guessed", async () => {

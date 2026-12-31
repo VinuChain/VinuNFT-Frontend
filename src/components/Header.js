@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { RoutingLink, WalletButton } from ".";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
 import { followFocus } from "../common/keepInView";
+import { isReloadHeld } from "../common/reloadHold";
 import config from "../config";
 import { switchToVinuChain } from "../common/network";
 
@@ -47,6 +48,8 @@ export default function Header() {
             return;
         }
 
+        // As it was when the wallet changed: the bridge may stop while this waits.
+        const held = isReloadHeld();
         const network = await walletProvider.getNetwork().catch(() => null);
         // A lookup for a wallet that has since gone or been replaced would
         // write its chain back over the newer state, alert included. A failed
@@ -54,7 +57,7 @@ export default function Header() {
         if (!network || currentWalletProvider() !== walletProvider) return;
         const newChainId = network.chainId;
 
-        if (chainId !== null && newChainId !== chainId) {
+        if (chainId !== null && newChainId !== chainId && !held) {
             // Chain ID changed. Following ethers.js recommendations, reload.
             window.location.reload();
         }

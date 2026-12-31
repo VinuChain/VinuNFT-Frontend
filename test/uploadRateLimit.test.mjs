@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ethers } from "ethers";
-import { response, signUpload } from "./helpers/browserHarness.mjs";
+import { response, signUpload, withEnv } from "./helpers/browserHarness.mjs";
 
 // Set before the handler is imported: it reads its limits at module load.
 process.env.PINATA_MAX_UPLOADS_PER_WINDOW = "1";
@@ -70,24 +70,6 @@ function jsonResponse(status, body) {
 
 function useFetch(fn) {
     globalThis.fetch = fn;
-}
-
-async function withEnv(overrides, run) {
-    const previous = {};
-    for (const [name, value] of Object.entries(overrides)) {
-        previous[name] = process.env[name];
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-    }
-
-    try {
-        return await run();
-    } finally {
-        for (const [name, value] of Object.entries(previous)) {
-            if (value === undefined) delete process.env[name];
-            else process.env[name] = value;
-        }
-    }
 }
 
 function configuredStore(store) {

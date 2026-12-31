@@ -4,6 +4,7 @@ import { atom, useRecoilState } from "recoil";
 import { v1 } from "./abi";
 import config from "../config";
 import { formatError } from "./error";
+import { readHead } from "./eventScan";
 import { defaultReadProvider } from "./provider";
 
 /** The deployed contracts, by the address a receipt log carries. */
@@ -49,6 +50,247 @@ const withParsedEvents = (receipt) => {
         }
     });
     return { ...receipt, events };
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const logger = new ethers.utils.Logger("transaction_status");
+const formatter = new ethers.providers.Formatter();
+
+/** The receipt as ethers formats it, or null while there is none. */
+const readReceipt = async (hash, provider) => {
+    const receipt = await provider.send("eth_getTransactionReceipt", [hash]);
+    // Some nodes give a receipt before its block is final, without a hash.
+    return receipt?.blockHash ? formatter.receipt(receipt) : null;
+};
+
+/** How long `waitForResult` leaves a transaction to ethers between its own checks. */
+const RESULT_CHECK_MS = 10 * 1000;
+// How far before the wait a replacement may have been mined, in seconds.
+const REPLACEMENT_MARGIN_S = 60;
+// Blocks this close to the head may still change, or be new to a node that lags.
+const UNSETTLED_BLOCKS = 16;
+
+/** Why ethers would say that `mined` took the place of `transaction`. */
+const replacementReason = (transaction, mined) => {
+    if (
+        mined.data === transaction.data &&
+        mined.to === transaction.to &&
+        mined.value.eq(transaction.value)
+    ) {
+        return "repriced";
+    }
+    return mined.data === "0x" &&
+        mined.from === mined.to &&
+        mined.value.isZero()
+        ? "cancelled"
+        : "replaced";
+};
+
+/**
+ * The transaction that was mined with this one's nonce, or null. The newest blocks
+ * come first, because it has only just been mined when the nonce shows it. `seen`
+ * holds the blocks that don't have it and are too old to change.
+ *
+ * It goes back `waitedMs`, to when the wait began, and a little further. That is counted
+ * from the newest block's own time, so a computer with a wrong clock looks as far.
+ */
+const findReplacement = async (
+    transaction,
+    provider,
+    waitedMs,
+    seen,
+    watch
+) => {
+    const { from, nonce, hash } = transaction;
+    const count = await provider.send("eth_getTransactionCount", [
+        from.toLowerCase(),
+        "latest",
+    ]);
+    if (Number(count) <= nonce) {
+        return null;
+    }
+    const head = await readHead(provider);
+    const seconds = waitedMs / 1000 + REPLACEMENT_MARGIN_S;
+    let oldest = null;
+    for (let number = head; number >= 0 && !watch.done; number -= 1) {
+        if (seen.has(number)) {
+            continue;
+        }
+        const block = await provider.send("eth_getBlockByNumber", [
+            ethers.utils.hexValue(number),
+            true,
+        ]);
+        // Throws if the wallet has been switched to another network. Its blocks say
+        // nothing about this transaction, and must not count as seen.
+        await provider.getNetwork();
+        if (!block) {
+            // The node that answers may not have the newest blocks yet.
+            if (number > head - UNSETTLED_BLOCKS) {
+                continue;
+            }
+            return null;
+        }
+        oldest ??= Number(block.timestamp) - seconds;
+        const mined = block.transactions.find(
+            (other) =>
+                other.from.toLowerCase() === from.toLowerCase() &&
+                Number(other.nonce) === nonce
+        );
+        if (mined) {
+            // The transaction itself, if it was mined since its receipt was read.
+            return mined.hash === hash
+                ? null
+                : formatter.transactionResponse(mined);
+        }
+        if (Number(block.timestamp) < oldest) {
+            return null;
+        }
+        if (number <= head - UNSETTLED_BLOCKS) {
+            seen.add(number);
+        }
+    }
+    return null;
+};
+
+/** The receipt, or the error `wait` ends with, once the chain has either. */
+const watchResult = async (transaction, provider, everyMs, watch) => {
+    const { hash } = transaction;
+    let checkedAt = Date.now();
+    let waitedMs = 0;
+    const seen = new Set();
+
+    const look = async () => {
+        const receipt = await readReceipt(hash, provider);
+        if (receipt?.status === 0) {
+            return {
+                error: logger.makeError(
+                    "transaction failed",
+                    ethers.errors.CALL_EXCEPTION,
+                    { transactionHash: hash, transaction, receipt }
+                ),
+            };
+        }
+        if (receipt) {
+            return { receipt: withParsedEvents(receipt) };
+        }
+        const mined = await findReplacement(
+            transaction,
+            provider,
+            waitedMs,
+            seen,
+            watch
+        );
+        const minedReceipt = mined && (await readReceipt(mined.hash, provider));
+        if (!minedReceipt) {
+            return null;
+        }
+        const reason = replacementReason(transaction, mined);
+        return {
+            error: logger.makeError(
+                "transaction was replaced",
+                ethers.errors.TRANSACTION_REPLACED,
+                {
+                    cancelled: reason !== "repriced",
+                    reason,
+                    replacement: mined,
+                    hash,
+                    receipt: minedReceipt,
+                }
+            ),
+        };
+    };
+
+    while (!watch.done) {
+        await sleep(everyMs);
+        if (watch.done) {
+            break;
+        }
+        // At least the sleep, in case the computer's clock was set back.
+        const now = Date.now();
+        waitedMs += Math.max(everyMs, now - checkedAt);
+        checkedAt = now;
+        // No answer says nothing about the transaction, so it is asked for again.
+        const result = await look().catch((e) => console.log(e));
+        if (result?.error) {
+            throw result.error;
+        }
+        if (result) {
+            return result.receipt;
+        }
+    }
+};
+
+/**
+ * `transaction.wait(1)`, which also ends if the RPC once gave a head that was far
+ * too high. ethers looks for the receipt, and for a replacement, only when its block
+ * number changes, and that never goes down: after such a head it would wait until the
+ * chain gets there. So every `everyMs` this asks `provider`, on the transaction's
+ * chain, itself. Whichever knows first decides, and both end the same way.
+ */
+const waitForResult = async (
+    transaction,
+    provider,
+    everyMs = RESULT_CHECK_MS
+) => {
+    const watch = { done: false };
+    try {
+        return await Promise.race([
+            transaction.wait(1),
+            watchResult(transaction, provider, everyMs, watch),
+        ]);
+    } finally {
+        watch.done = true;
+    }
+};
+
+const LOOKUP_MS = 2 * 1000;
+
+/** The transaction with this hash, asked for until the RPC gives it. */
+const findSent = async (hash, provider) => {
+    for (;;) {
+        const transaction = await provider
+            .getTransaction(hash)
+            .catch((e) => console.log(e));
+        if (transaction) {
+            return transaction;
+        }
+        await sleep(LOOKUP_MS);
+    }
+};
+
+/**
+ * Waits for the transaction whose hash `sending` gives, and answers the hash it was
+ * mined under, which is another one if the wallet sped it up. Throws if it was not
+ * sent or did not succeed. `onSent` gets the hash as soon as the wallet gives it.
+ *
+ * `sending` is ethers' `sendUncheckedTransaction`. Its `sendTransaction` keeps the hash
+ * back until the RPC knows the transaction, and its `wait` ends if the first read gets
+ * no answer. Neither says anything about the transaction, so this goes on.
+ */
+const waitForSuccess = async (sending, provider, onSent = () => {}) => {
+    const sent = await sending;
+    onSent(sent);
+    const transaction = await findSent(sent, provider);
+    try {
+        await waitForResult(transaction, provider).catch((e) => {
+            if (
+                classifyTransactionError(e, transaction).status !== "approved"
+            ) {
+                throw e;
+            }
+            console.log(e);
+            return watchResult(transaction, provider, RESULT_CHECK_MS, {
+                done: false,
+            });
+        });
+        return transaction.hash;
+    } catch (e) {
+        const { status, hash } = classifyTransactionError(e, transaction);
+        if (status === "success") {
+            return hash;
+        }
+        throw e;
+    }
 };
 
 const transactionListenersState = atom({
@@ -187,7 +429,8 @@ const writeStoredTransaction = (transactionId, status) => {
  * `tx.wait()` died with the page, so nothing else is watching these. A single
  * `getTransactionReceipt` is not enough: a transaction still in the mempool has
  * no receipt yet, and the recovery used to end there and leave the notification
- * "approved" forever even after it mined. `waitForTransaction` keeps asking.
+ * "approved" forever even after it mined. So this keeps asking, and not with
+ * ethers' `waitForTransaction`: see `waitForResult`.
  *
  * In parallel, because one transaction that never mines would otherwise starve
  * every entry behind it, and bounded, because a dropped transaction would poll
@@ -196,19 +439,19 @@ const writeStoredTransaction = (transactionId, status) => {
  * only unresolved transactions are stored.
  */
 const RESTORE_WATCH_MS = 10 * 60 * 1000;
-const RESTORE_RETRY_MS = 15 * 1000;
+const RESTORE_CHECK_MS = 4 * 1000;
 
-/** The receipt, asked for again when the RPC does not answer, or null. */
-const watchReceipt = async (hash, provider, retryMs) => {
+/** The receipt, asked for until there is one, or null once the time is up. */
+const watchReceipt = async (hash, provider, everyMs) => {
     const deadline = Date.now() + RESTORE_WATCH_MS;
-    // ethers takes a wait of 0 or less as "for ever", so none is ever passed.
-    for (let left; (left = deadline - Date.now()) > 0; ) {
-        try {
-            return await provider.waitForTransaction(hash, 1, left);
-        } catch (e) {
-            console.log(e);
-            await new Promise((resolve) => setTimeout(resolve, retryMs));
+    while (Date.now() < deadline) {
+        const receipt = await readReceipt(hash, provider).catch((e) =>
+            console.log(e)
+        );
+        if (receipt) {
+            return receipt;
         }
+        await sleep(everyMs);
     }
     return null;
 };
@@ -217,7 +460,7 @@ const restoreUnresolved = (
     entries,
     provider,
     update,
-    retryMs = RESTORE_RETRY_MS
+    everyMs = RESTORE_CHECK_MS
 ) =>
     Promise.all(
         entries
@@ -228,7 +471,7 @@ const restoreUnresolved = (
             .map(async (entry) => {
                 const resolved = statusFromReceipt(
                     entry,
-                    await watchReceipt(entry.hash, provider, retryMs)
+                    await watchReceipt(entry.hash, provider, everyMs)
                 );
                 if (resolved) {
                     update(entry.id, resolved);
@@ -388,7 +631,10 @@ const useTransactionHelper = () => {
                     : null,
             });
 
-            const receipt = await transaction.wait(1);
+            const receipt = await waitForResult(
+                transaction,
+                defaultReadProvider
+            );
 
             updateTransactionStatus(transactionId, {
                 status: "success",
@@ -486,6 +732,8 @@ export {
     restoreUnresolved,
     RESTORE_WATCH_MS,
     useTransactionHelper,
+    waitForResult,
+    waitForSuccess,
     classifyTransactionError,
     pruneTransactions,
     statusFromReceipt,
