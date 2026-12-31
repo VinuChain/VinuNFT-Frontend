@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ethers } from "ethers";
-import { png, response, signUpload } from "./helpers/browserHarness.mjs";
+import { png, response, signUpload, withEnv } from "./helpers/browserHarness.mjs";
 
 process.env.PINATA_MAX_UPLOADS_PER_WINDOW = "500";
 process.env.PINATA_MAX_GLOBAL_UPLOADS_PER_WINDOW = "500";
@@ -29,33 +29,86 @@ function request(body, remoteAddress = "203.0.113.10") {
     return { method: "POST", headers: {}, socket: { remoteAddress }, body };
 }
 
+// Calls must not overlap: each one puts back the globals it found.
 async function post(wallet, payload, auth, onPin = () => {}) {
     const res = response();
     const { fetch } = globalThis;
-    const { PINATA_API_JWT, PINATA_ALLOWED_UPLOAD_ADDRESSES } = process.env;
     const { warn, info } = console;
-    process.env.PINATA_API_JWT = "pinata.jwt.secret";
-    process.env.PINATA_ALLOWED_UPLOAD_ADDRESSES = wallet.address;
     globalThis.fetch = async () => {
         onPin();
-        return { ok: true, status: 200, text: async () => '{"IpfsHash":"QmOk"}' };
+        return {
+            ok: true,
+            status: 200,
+            text: async () => '{"IpfsHash":"QmOk"}',
+        };
     };
-    console.warn = () => {}; console.info = () => {};
+    console.warn = () => {};
+    console.info = () => {};
     try {
-        await handler(request({ ...payload, auth }), res);
+        await withEnv(
+            {
+                PINATA_API_JWT: "pinata.jwt.secret",
+                PINATA_ALLOWED_UPLOAD_ADDRESSES: wallet.address,
+            },
+            () => handler(request({ ...payload, auth }), res)
+        );
     } finally {
-        console.warn = warn; console.info = info;
+        console.warn = warn;
+        console.info = info;
         globalThis.fetch = fetch;
-        for (const [key, value] of Object.entries({
-            PINATA_API_JWT,
-            PINATA_ALLOWED_UPLOAD_ADDRESSES,
-        })) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
-        }
     }
     return res;
 }
+
+for (const before of [undefined, "set before"]) {
+    test(`post puts back what it replaces, with the settings ${
+        before ?? "absent"
+    }`, async () => {
+        const wallet = ethers.Wallet.createRandom();
+        const auth = await signUpload(wallet, jsonBody());
+        const fail = () => {
+            throw new Error("the request failed");
+        };
+        const { fetch } = globalThis;
+        const { warn, info } = console;
+        const settings = {
+            PINATA_API_JWT: before,
+            PINATA_ALLOWED_UPLOAD_ADDRESSES: before,
+        };
+        await withEnv(settings, async () => {
+            const assertRestored = () => {
+                assert.equal(globalThis.fetch, fetch);
+                assert.equal(console.warn, warn);
+                assert.equal(console.info, info);
+                for (const [name, value] of Object.entries(settings))
+                    assert.equal(process.env[name], value, name);
+            };
+
+            const accepted = await post(wallet, jsonBody(), auth);
+            assert.equal(accepted.statusCode, 200);
+            assertRestored();
+
+            const rejected = await post(wallet, jsonBody(), auth, fail);
+            assert.equal(rejected.statusCode, 400);
+            assertRestored();
+
+            const unreadable = Object.defineProperty({}, "type", {
+                enumerable: true,
+                get: fail,
+            });
+            await assert.rejects(post(wallet, unreadable, auth), /failed/);
+            assertRestored();
+        });
+    });
+}
+
+test("a request that is not a POST is refused in JSON", async () => {
+    const res = response();
+    await handler({ method: "GET", headers: {} }, res);
+    assert.equal(res.statusCode, 405);
+    assert.equal(res.headers["content-type"], "application/json");
+    assert.equal(res.body, '{"error":"Method not allowed"}');
+});
 
 // --- canonical digest -------------------------------------------------------
 
