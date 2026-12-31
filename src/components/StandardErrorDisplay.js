@@ -51,7 +51,11 @@ function PageError({ message, onClose }) {
                 document.querySelector(".vinunft-header__home")?.focus();
             }
             keepInViewNextFrame(document.activeElement);
-        } else if (["mouse", ""].includes(nativeEvent.pointerType)) {
+        } else if (
+            !["touch", "pen"].includes(nativeEvent.pointerType) &&
+            // An iPhone calls the click of a tap a mouse's: WebKit bug 282988.
+            !window.matchMedia("(pointer: coarse)").matches
+        ) {
             // A screen reader can send the same click as a mouse. The focus
             // goes back, but the page stays where it is. After a tap it does
             // not: in a field it would open the phone's keyboard.

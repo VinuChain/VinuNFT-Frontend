@@ -3309,6 +3309,7 @@ for (const [how, lands, moves] of [
     // A screen reader can send the same events.
     ["a mouse", "title", false],
     ["a tap", null, false],
+    ["a tap on an iPhone", null, false],
     ["Enter after a click on the page", null, false],
     ["a mouse after another field and a click on the page", null, false],
     ["assistive technology from another field", "description", false],
@@ -3357,8 +3358,13 @@ for (const [how, lands, moves] of [
                     await close.click();
                 } else if (how.startsWith("assistive"))
                     await close.evaluate((node) => node.click());
-                else if (how === "a tap")
-                    await close.evaluate((node) => {
+                else if (how.startsWith("a tap"))
+                    await close.evaluate((node, isPhone) => {
+                        // An iPhone says "mouse" for the click alone.
+                        if (isPhone)
+                            window.matchMedia = (query) => ({
+                                matches: query === "(pointer: coarse)",
+                            });
                         for (const type of [
                             "pointerdown",
                             "pointerup",
@@ -3369,10 +3375,13 @@ for (const [how, lands, moves] of [
                                     bubbles: true,
                                     detail: type === "click" ? 1 : 0,
                                     pointerId: 42,
-                                    pointerType: "touch",
+                                    pointerType:
+                                        isPhone && type === "click"
+                                            ? "mouse"
+                                            : "touch",
                                 })
                             );
-                    });
+                    }, how.endsWith("iPhone"));
                 else {
                     if (how !== "Enter") {
                         await leave();
