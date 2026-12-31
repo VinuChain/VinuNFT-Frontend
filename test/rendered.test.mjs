@@ -3302,19 +3302,21 @@ test(
     }
 );
 
-for (const [how, returns, moves] of [
-    ["Enter", true, true],
+// It is reached from the title field. `lands` names the field that has the focus
+// afterwards, if any.
+for (const [how, lands, moves] of [
+    ["Enter", "title", true],
     // A screen reader can send the same events.
-    ["a mouse", true, false],
-    ["a tap", false, false],
-    ["Enter after a click on the page", false, false],
+    ["a mouse", "title", false],
+    ["a tap", null, false],
+    ["Enter after a click on the page", null, false],
+    ["a mouse after another field and a click on the page", null, false],
+    ["assistive technology from another field", "description", false],
 ])
     test(
-        `closing an open error by ${how} ${
-            returns ? "returns" : "does not return"
-        } the focus and ${
-            moves ? "brings it into view" : "keeps the page still"
-        }`,
+        `closing an open error by ${how} leaves the focus on ${
+            lands ? `the ${lands}` : "no field"
+        } and ${moves ? "brings it into view" : "keeps the page still"}`,
         { skip: !hasBuild },
         async () => {
             const { page, context, error } = await openMint({
@@ -3333,16 +3335,28 @@ for (const [how, returns, moves] of [
                     close.evaluate((node) =>
                         node.focus({ preventScroll: true })
                     );
-                await focusClose();
-                // What the browser sends when the visitor goes to another
-                // window and comes back.
-                await close.evaluate((node) => {
-                    for (const type of ["focusout", "focusin"])
-                        node.dispatchEvent(
-                            new FocusEvent(type, { bubbles: true })
-                        );
-                });
-                if (how === "a mouse") await close.click();
+                const other = page.locator('input[name="description"]');
+                const leave = () =>
+                    page.evaluate(() => document.activeElement.blur());
+                if (how !== "a mouse") await focusClose();
+                if (how === "Enter")
+                    // What the browser sends when the visitor goes to another
+                    // window and comes back.
+                    await close.evaluate((node) => {
+                        for (const type of ["focusout", "focusin"])
+                            node.dispatchEvent(
+                                new FocusEvent(type, { bubbles: true })
+                            );
+                    });
+                if (how.includes("another field"))
+                    await other.evaluate((node) =>
+                        node.focus({ preventScroll: true })
+                    );
+                if (how.startsWith("a mouse")) {
+                    if (how !== "a mouse") await leave();
+                    await close.click();
+                } else if (how.startsWith("assistive"))
+                    await close.evaluate((node) => node.click());
                 else if (how === "a tap")
                     await close.evaluate((node) => {
                         for (const type of [
@@ -3361,9 +3375,7 @@ for (const [how, returns, moves] of [
                     });
                 else {
                     if (how !== "Enter") {
-                        await page.evaluate(() =>
-                            document.activeElement.blur()
-                        );
+                        await leave();
                         await focusClose();
                     }
                     await page.keyboard.press("Enter");
@@ -3371,10 +3383,10 @@ for (const [how, returns, moves] of [
                 await error.waitFor({ state: "detached" });
                 const after = await scrolledTo(page);
                 assert.equal(
-                    await field.evaluate(
-                        (node) => node === document.activeElement
+                    await page.evaluate(
+                        () => document.activeElement.name || null
                     ),
-                    returns
+                    lands
                 );
                 const { y } = await field.boundingBox();
                 if (moves) assert.ok(y >= 80, `the field is at ${y}`);

@@ -4,6 +4,7 @@ import { standardErrorState } from "../common/error";
 import { keepInViewNextFrame } from "../common/keepInView";
 
 function PageError({ message, onClose }) {
+    const strip = useRef(null);
     const body = useRef(null);
     const text = useRef(null);
     const toggle = useRef(null);
@@ -34,27 +35,34 @@ function PageError({ message, onClose }) {
         return () => observer.disconnect();
     }, [isOpen, message]);
 
-    const close = (event) => {
-        // After a key the focus goes back to where it came from, or to the top
-        // of the page if that is gone or hidden. A key's click has no count in
-        // `detail`.
-        if (event.detail === 0) {
-            cameFrom.current?.focus();
-            if (document.activeElement !== cameFrom.current) {
+    const close = ({ detail, nativeEvent }) => {
+        // Moving the focus out of here clears it.
+        const from = cameFrom.current;
+        const active = document.activeElement;
+        if (active !== document.body && !strip.current.contains(active)) {
+            // Assistive technology can press the button from elsewhere on the
+            // page. The focus stays there.
+        } else if (detail === 0) {
+            // After a key, whose click has no count, the focus goes back to
+            // where it came from, or to the top of the page if that is gone or
+            // hidden.
+            from?.focus();
+            if (document.activeElement !== from) {
                 document.querySelector(".vinunft-header__home")?.focus();
             }
             keepInViewNextFrame(document.activeElement);
-        } else if (["mouse", ""].includes(event.nativeEvent.pointerType)) {
+        } else if (["mouse", ""].includes(nativeEvent.pointerType)) {
             // A screen reader can send the same click as a mouse. The focus
             // goes back, but the page stays where it is. After a tap it does
             // not: in a field it would open the phone's keyboard.
-            cameFrom.current?.focus({ preventScroll: true });
+            from?.focus({ preventScroll: true });
         }
         onClose();
     };
 
     return (
         <article
+            ref={strip}
             className={"message is-danger" + (isOpen ? " is-open" : "")}
             onFocus={({ currentTarget, relatedTarget }) => {
                 // Null when the window gets its focus back, for example.
@@ -62,10 +70,13 @@ function PageError({ message, onClose }) {
                     cameFrom.current = relatedTarget;
                 }
             }}
-            onBlur={({ target, relatedTarget }) => {
-                // Left for the page itself. When the window loses its focus,
-                // the control stays the active one.
-                if (!relatedTarget && document.activeElement !== target) {
+            onBlur={({ currentTarget, target, relatedTarget }) => {
+                // When the window loses its focus, the control stays the
+                // active one.
+                if (
+                    !currentTarget.contains(relatedTarget) &&
+                    document.activeElement !== target
+                ) {
                     cameFrom.current = null;
                 }
             }}
@@ -83,11 +94,13 @@ function PageError({ message, onClose }) {
                     <span className="standard-error-body">{message}</span>
                 </p>
             </div>
+            {/* Safari on a Mac focuses a clicked button only with a tabindex. */}
             <div className="page-error__buttons">
                 {isLong ? (
                     <button
                         type="button"
                         ref={toggle}
+                        tabIndex={0}
                         className="page-error__toggle"
                         aria-label="Show the whole message"
                         aria-expanded={isOpen}
@@ -97,6 +110,7 @@ function PageError({ message, onClose }) {
                 <button
                     type="button"
                     ref={closeButton}
+                    tabIndex={0}
                     className="delete"
                     aria-label="Close the error"
                     onClick={close}
