@@ -152,8 +152,10 @@ scanned: the index is shown as it is, with no scan.
 **What is never stored:**
 
 - Anything read through a wallet's own RPC, because those answers are unchecked.
-  Such a tab can start from the stored index. It cannot change or delete it, and
-  going back to our RPC drops what the wallet answered.
+  Such a tab can start from the stored index, but cannot change or delete it, and
+  going back to our RPC drops what the wallet answered. Another wallet's provider
+  gets none of it either: not the index, not its logs, and not a load or scan that
+  is still running.
 - An empty or zero-address creator, or a fee split whose receipt was missing. A
   node may have been asked before it had the block, so the next load asks again,
   also in the same tab.

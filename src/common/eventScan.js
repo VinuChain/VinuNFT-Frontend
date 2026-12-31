@@ -254,6 +254,9 @@ function lastGoodEntry(key) {
     return entry;
 }
 
+/** In place of a wallet's provider, for logs that came through two of them. */
+const SEVERAL_WALLETS = {};
+
 /** `targets` is [{ contract, fromBlock }]; resolves to one list per target. */
 function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     const addresses = targets.map(({ contract }) =>
@@ -263,12 +266,15 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
         ({ fromBlock }, i) => `${addresses[i]}:${fromBlock}`
     );
     // Only this app's own provider paces itself. What a wallet's RPC answered is
-    // unchecked, and `rescanTail`'s caller stores what it folds, so its scans
-    // through our RPC never build on it.
-    const ownRpc = retriesItself(targets[0].contract.provider);
+    // unchecked, and `rescanTail`'s caller keeps what it folds, so its scans
+    // build on it only through that same wallet.
+    const { provider } = targets[0].contract;
+    const wallet = retriesItself(provider) ? null : provider;
     const pending = keys.map((key) => {
         const entry = lastGoodEntry(key);
-        return rescanTail && ownRpc && entry?.fromWallet ? undefined : entry;
+        return rescanTail && entry?.wallet && entry.wallet !== wallet
+            ? undefined
+            : entry;
     });
     const waitAs = (waiting) =>
         pending.forEach((entry) => {
@@ -310,6 +316,7 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
         });
     return Promise.all(
         keys.map((key, i) => {
+            const before = pending[i]?.wallet ?? wallet;
             const entry = {
                 address: addresses[i],
                 fromBlock: targets[i].fromBlock,
@@ -317,7 +324,7 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
                 toBlock,
                 previous: pending[i],
                 pass,
-                fromWallet: !ownRpc || Boolean(pending[i]?.fromWallet),
+                wallet: wallet && before !== wallet ? SEVERAL_WALLETS : before,
             };
             entry.promise = events.then((lists) => {
                 entry.previous = null;

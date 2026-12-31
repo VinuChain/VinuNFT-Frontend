@@ -28,6 +28,41 @@ const BOB = "0x90e839B02e0285bf3dC52FaeB96a967352e4f2f4";
 
 const wei = (n) => ethers.utils.parseUnits(String(n), 18).toString();
 
+test("sale fees accept the largest safe integer as a quantity", () => {
+    const state = foldFixture();
+    const { id } = state.sales[0];
+    state.events[id] = {
+        ...state.events[id],
+        price: "2",
+        amount: Number.MAX_SAFE_INTEGER,
+    };
+    const result = annotateSale(state, id, { platformFeeBps: 0 });
+    assert.equal(result.settlements[id].total, "18014398509481982");
+});
+
+test("volume accepts the largest safe integer as a quantity", () => {
+    const sale = {
+        paymentToken: WVC,
+        amount: Number.MAX_SAFE_INTEGER,
+        price: "2",
+    };
+    const { byPaymentToken } = marketplaceMetrics({
+        listings: {},
+        sales: [sale],
+    });
+    assert.equal(byPaymentToken.wvc.volume, "18014398509481982");
+});
+
+test("units sold stay exact when two sales cross the safe integer limit", () => {
+    const sales = ["9007199254740991", "2"].map((amount) => ({
+        paymentToken: WVC,
+        price: "1",
+        amount,
+    }));
+    const { byPaymentToken } = marketplaceMetrics({ listings: {}, sales });
+    assert.equal(String(byPaymentToken.wvc.unitsSold), "9007199254740993");
+});
+
 function rawLog(address, name, values, blockNumber, logIndex = 0) {
     const { data, topics } = marketplaceIface.encodeEventLog(
         marketplaceIface.getEvent(name),

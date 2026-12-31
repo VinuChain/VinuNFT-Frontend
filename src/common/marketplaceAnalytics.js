@@ -1,4 +1,5 @@
 import { ethers } from "ethers";
+import { exactNumber } from "./indexer";
 import { tokenAddressToId } from "./user";
 
 /**
@@ -34,7 +35,7 @@ function emptyBucket(paymentToken) {
         salesCount: 0,
         // UNITS SOLD: SUM(_amount), the number of NFT editions that changed
         // hands, which is not the sale count.
-        unitsSold: 0,
+        unitsSold: BigInt(0),
         // VOLUME: SUM(_price x _amount). `_price` is the PER-UNIT price
         // (Marketplace.sol:196 reads the listing's unit price, :211 charges
         // `price * _amount`), so summing `_price` alone under-reports any
@@ -83,9 +84,11 @@ export function marketplaceMetrics(state) {
         }
 
         const bucket = bucketFor(paymentToken);
-        const total = ethers.BigNumber.from(sale.price).mul(sale.amount);
+        const total = ethers.BigNumber.from(sale.price).mul(
+            String(sale.amount)
+        );
         bucket.salesCount += 1;
-        bucket.unitsSold += Number(sale.amount);
+        bucket.unitsSold += BigInt(sale.amount);
         bucket.volume = bucket.volume.add(total);
 
         // Sales arrive in block order from the fold, so the last one wins.
@@ -145,6 +148,7 @@ export function marketplaceMetrics(state) {
     }
 
     for (const bucket of Object.values(byPaymentToken)) {
+        bucket.unitsSold = exactNumber(bucket.unitsSold);
         bucket.volume = bucket.volume.toString();
         bucket.platformFees = bucket.platformFees.toString();
         bucket.royalties = bucket.royalties.toString();

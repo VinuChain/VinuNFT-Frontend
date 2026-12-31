@@ -180,6 +180,19 @@ export function normaliseEvent(log) {
     }
 }
 
+/**
+ * A uint256 as a Number up to the safe integer limit, then a BigInt from 2^53 up.
+ *
+ * Both compare with `<`, `>` and `<=`. Adding them needs BigInt() on each side,
+ * and JSX needs String(): React renders a bare BigInt as nothing.
+ */
+export function exactNumber(value) {
+    const number = Number(value);
+    return Number.isSafeInteger(number) || Number.isNaN(number)
+        ? number
+        : BigInt(value);
+}
+
 export function emptyState() {
     return withDerived({
         version: INDEX_SCHEMA_VERSION,
@@ -244,7 +257,7 @@ function withDerived(state) {
                     seller: record.seller,
                     paymentToken: record.paymentToken,
                     price: record.price,
-                    amount: Number(record.amount),
+                    amount: exactNumber(record.amount),
                     updatedAtBlock: record.blockNumber,
                 };
                 break;
@@ -269,12 +282,11 @@ function withDerived(state) {
                 // reports 4 for text:1:1 where the chain says 3.
                 const previous = listings[lKey];
                 if (previous) {
+                    const left =
+                        BigInt(previous.amount) - BigInt(record.amount);
                     listings[lKey] = {
                         ...previous,
-                        amount: Math.max(
-                            0,
-                            previous.amount - Number(record.amount)
-                        ),
+                        amount: left > 0 ? exactNumber(left) : 0,
                         updatedAtBlock: record.blockNumber,
                     };
                 }
@@ -287,17 +299,18 @@ function withDerived(state) {
             }
             default: {
                 const owners = balances[key] ?? {};
-                const value = Number(record.value);
-                supplies[key] ??= ethers.constants.Zero;
+                const value = BigInt(record.value);
+                supplies[key] ??= BigInt(0);
                 if (record.from !== ZERO) {
-                    owners[record.from] = (owners[record.from] ?? 0) - value;
+                    owners[record.from] =
+                        BigInt(owners[record.from] ?? 0) - value;
                 } else {
-                    supplies[key] = supplies[key].add(record.value);
+                    supplies[key] += value;
                 }
                 if (record.to !== ZERO) {
-                    owners[record.to] = (owners[record.to] ?? 0) + value;
+                    owners[record.to] = BigInt(owners[record.to] ?? 0) + value;
                 } else {
-                    supplies[key] = supplies[key].sub(record.value);
+                    supplies[key] -= value;
                 }
                 balances[key] = owners;
             }
@@ -306,14 +319,16 @@ function withDerived(state) {
 
     for (const [key, owners] of Object.entries(balances)) {
         balances[key] = Object.fromEntries(
-            Object.entries(owners).filter(([, amount]) => amount !== 0)
+            Object.entries(owners)
+                .map(([owner, amount]) => [owner, exactNumber(amount)])
+                .filter(([, amount]) => amount !== 0)
         );
     }
 
     const creators = {};
     for (const [key, token] of Object.entries(tokens)) {
         // Unknown for a collection whose transfers are not scanned.
-        token.exists = supplies[key] ? supplies[key].gt(0) : null;
+        token.exists = key in supplies ? supplies[key] > 0 : null;
         // The contract gives an id once, and deletes the author when the last
         // copy is burnt. So a creator that was read holds while the token
         // exists, and no longer.
@@ -599,7 +614,9 @@ export function annotateSale(state, saleEventId, inputs) {
         throw new Error(`annotateSale: ${saleEventId} is not an indexed sale`);
     }
 
-    const total = ethers.BigNumber.from(record.price).mul(record.amount);
+    const total = ethers.BigNumber.from(record.price).mul(
+        String(record.amount)
+    );
     const derived = settlementBreakdown({
         total,
         platformFeeBps,
@@ -675,12 +692,12 @@ export async function reconcile(state, reads) {
         );
         if (onChain === undefined) continue;
 
-        if (Number(onChain.amount) !== listing.amount) {
+        if (exactNumber(onChain.amount) !== listing.amount) {
             note({
                 check: "listing.amount",
                 subject: key,
                 expected: listing.amount,
-                actual: Number(onChain.amount),
+                actual: exactNumber(onChain.amount),
             });
         }
         if (
@@ -720,12 +737,12 @@ export async function reconcile(state, reads) {
             const onChain = await read(`balanceOf:${address}`, key, () =>
                 reads.balanceOf(token.nftAddress, address, token.tokenId)
             );
-            if (onChain !== undefined && Number(onChain) !== balance) {
+            if (onChain !== undefined && exactNumber(onChain) !== balance) {
                 note({
                     check: "balanceOf",
                     subject: `${key}:${address}`,
                     expected: balance,
-                    actual: Number(onChain),
+                    actual: exactNumber(onChain),
                 });
             }
         }

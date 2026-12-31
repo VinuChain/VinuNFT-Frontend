@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Runs one shard of `yarn verify:rendered`, so CI can spread the Chromium
- * checks over parallel jobs.
+ * Runs one shard of `yarn verify:rendered`, so CI can run the Chromium checks
+ * as parallel processes on one runner.
  *
  *   node scripts/rendered-shards.mjs <index> <total>     (index is 0-based)
  *
  * package.json's `verify:rendered` stays the single source of truth: the file
- * list and the node flags (including --test-concurrency=1, so each file still
- * runs alone on its machine) are read from it, never copied here. Every file
+ * list and the node flags (including --test-concurrency=1, so each shard runs
+ * one file at a time) are read from it, never copied here. Every file
  * lands in exactly one shard, so running shards 0..total-1 runs exactly the
  * files `yarn verify:rendered` runs, with the same flags.
  *
@@ -18,18 +18,21 @@ import { readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-/** Seconds per file, all measured in CI run 51890369279 (ubuntu-latest). */
+/**
+ * Seconds per file, measured in CI run 51890369279 (ubuntu-latest).
+ * marketplacePage is from run 51891819248, marketplaceIndex from 51892435379.
+ */
 export const WEIGHTS = {
     "test/journeys.buy.test.mjs": 193,
-    "test/marketplacePage.test.mjs": 118,
     "test/rendered.test.mjs": 88,
     "test/wallet.test.mjs": 72,
+    "test/marketplaceIndex.test.mjs": 70,
     "test/perf.test.mjs": 65,
     "test/nftDetail.test.mjs": 33,
+    "test/marketplacePage.test.mjs": 31,
     "test/modals.test.mjs": 27,
     "test/journeys.tx.test.mjs": 19,
     "test/journeys.listing.test.mjs": 16,
-    "test/marketplaceIndex.test.mjs": 14,
     "test/journeys.mint.test.mjs": 8,
     "test/journeys.ownership.test.mjs": 7,
     "test/bridgeApproval.test.mjs": 6,
@@ -85,7 +88,7 @@ export function parseRenderedScript(script) {
 /**
  * Longest-processing-time-first: heaviest file to the currently lightest
  * shard. Deterministic for a given file list (ties break by name, then by
- * shard number), so every matrix job computes the same partition.
+ * shard number), so every shard computes the same partition.
  */
 export function planShards(files, total, weights = WEIGHTS) {
     if (!Number.isInteger(total) || total < 1)

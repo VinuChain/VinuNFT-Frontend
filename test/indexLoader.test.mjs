@@ -1911,6 +1911,92 @@ test("a wallet that switches chains before a receipt is read leaves the fee spli
     assert.deepEqual(state.settlements, {});
 });
 
+/** Two wallets one after the other. Only the first one's RPC has listing 670. */
+const twoWallets = () => ({
+    first: fakeProvider({ logs: [...ALL_LOGS, listedAt(HEAD - 1000, 670)] }),
+    second: fakeProvider(),
+    hasFirst: ({ state }) => "text:1:670" in state.listings,
+});
+
+test("a new wallet does not get the load that still runs through the one before", async (t) => {
+    withStorage(t);
+    const { first, second, hasFirst } = twoWallets();
+    let answerHead;
+    first.getBlockNumber = () =>
+        new Promise((resolve) => (answerHead = resolve));
+    const through = loadIndex(first);
+    // Asked for by both pages at once, it is still one load.
+    const next = loadIndex(second);
+    assert.equal(await loadIndex(second), await next);
+    assert.ok(!hasFirst(await next));
+    assert.equal(second.counts.getLogs, RANGES);
+
+    // What the first wallet still answers does not replace the second's index.
+    answerHead(HEAD);
+    assert.ok(hasFirst(await through));
+    assert.ok(!hasFirst(await loadIndex(second)));
+    assert.equal(second.counts.getLogs, RANGES + 1);
+});
+
+test("a new wallet does not get the logs of a scan that still runs through the one before", async (t) => {
+    withStorage(t);
+    const { first, second, hasFirst } = twoWallets();
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    let started;
+    const scanning = new Promise((resolve) => (started = resolve));
+    const { getLogs } = first;
+    first.getLogs = async (filter) => {
+        started();
+        await held;
+        return getLogs(filter);
+    };
+    const through = loadIndex(first);
+    await scanning;
+    const next = loadIndex(second);
+    release();
+    assert.ok(hasFirst(await through));
+    assert.ok(!hasFirst(await next));
+    assert.equal(second.counts.getLogs, RANGES);
+});
+
+test("a new wallet does not continue the index read through the one before", async (t) => {
+    withStorage(t);
+    const { first, second, hasFirst } = twoWallets();
+    assert.ok(hasFirst(await loadIndex(first)));
+    // The same wallet does continue its own.
+    assert.ok(hasFirst(await loadIndex(first)));
+    assert.equal(first.counts.getLogs, RANGES + 1);
+
+    assert.ok(!hasFirst(await loadIndex(second)));
+    assert.equal(second.counts.getLogs, RANGES);
+});
+
+test("item history that a new wallet continued from the one before is not folded into its index", async (t) => {
+    withStorage(t);
+    const { first, second, hasFirst } = twoWallets();
+    // Every contract, or the index scan would start from the first block anyway.
+    const readHistory = async (wallet) => {
+        for (const [name, iface] of [
+            ["marketplace", marketplaceIface],
+            ["text", textIface],
+            ["image", new ethers.utils.Interface(abi("ImageNFT"))],
+        ]) {
+            const { address, firstBlock } = fixture.contracts[name];
+            const contract = new ethers.Contract(address, iface, wallet);
+            await queryFilterChunked(contract, {}, firstBlock, wallet.head);
+        }
+    };
+    await readHistory(first);
+    const before = first.counts.getLogs;
+    assert.ok(hasFirst(await loadIndex(first)));
+    assert.equal(first.counts.getLogs, before + 1);
+
+    second.head = HEAD + 10;
+    await readHistory(second);
+    assert.ok(!hasFirst(await loadIndex(second)));
+});
+
 test("connecting a wallet during a load shares that load", async (t) => {
     withStorage(t);
     const own = loadIndex(ownRpc());

@@ -640,15 +640,14 @@ test("scanContracts: a stopped scan does not go on for one that has failed", { t
     const [a, b] = ["0xaa", "0xbb"].map((address) =>
         fakeContract(HEAD_AT_AUDIT + 1, [], address)
     );
-    b.provider.getLogs = async () => {
-        throw new Error("refused");
-    };
     // Nothing is answered before the scan that waits for both has failed.
     let answer;
     const failed = new Promise((resolve) => (answer = resolve));
     t.after(() => answer());
     const { getLogs } = a.provider;
+    b.provider = a.provider;
     a.provider.getLogs = async (params) => {
+        if (params.address === b.address) throw new Error("refused");
         await failed;
         return getLogs(params);
     };

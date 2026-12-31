@@ -13,7 +13,6 @@ import {
     rawLog,
     ifaces,
     appConfig as config,
-    DEFAULT_BLOCK,
     ZERO_WORD,
 } from "./helpers/browserHarness.mjs";
 
@@ -23,7 +22,9 @@ const {
     LISTINGS_PAGE_SIZE: PAGE_SIZE,
 } = await import("../src/common/marketplaceDiscovery.js");
 
-const HEAD = parseInt(DEFAULT_BLOCK, 16);
+// Just above the newest fixture log, so the paced scan is a few ranges and each
+// test doesn't wait 12 s for it. marketplaceIndex.test.mjs keeps the full scan.
+const HEAD = 3100100;
 const TEXT = config.contractAddresses.v1.text;
 const MARKETPLACE = config.contractAddresses.v1.marketplace;
 const WVC = config.tokens.wvc.address;
@@ -237,37 +238,53 @@ useBrowser();
 
 async function openMarketplace({ logs = MIXED_LOGS, failLogs = false } = {}) {
     const context = await browser.newContext();
-    const page = await context.newPage();
-    const misses = [];
-    const counts = { eth_getLogs: 0 };
-    const chain = { head: HEAD };
+    try {
+        const page = await context.newPage();
+        const misses = [];
+        const counts = { eth_getLogs: 0 };
+        const served = new Set();
+        const chain = { head: HEAD };
 
-    await routeOffline(page, origin, {
-        rpc: {
-            eth_blockNumber: () => ethers.utils.hexValue(chain.head),
-            eth_call: (body) => callAnswer(body, misses),
-            eth_getTransactionReceipt: (body) =>
-                RECEIPTS[body.params[0]] ?? null,
-            eth_getLogs: (body) => {
-                counts.eth_getLogs += 1;
-                return answerLogs(logs, body);
+        await routeOffline(page, origin, {
+            rpc: {
+                eth_blockNumber: () => ethers.utils.hexValue(chain.head),
+                eth_call: (body) => callAnswer(body, misses),
+                eth_getTransactionReceipt: (body) =>
+                    RECEIPTS[body.params[0]] ?? null,
+                eth_getLogs: (body) => {
+                    counts.eth_getLogs += 1;
+                    const answer = answerLogs(logs, body);
+                    answer.forEach((log) => served.add(log));
+                    return answer;
+                },
             },
-        },
-    });
+        });
 
-    if (failLogs) await failLogScans(page);
+        if (failLogs) await failLogScans(page);
 
-    await page.goto(`${origin}/marketplace/`, { waitUntil: "domcontentloaded" });
-    // The scan ends in exactly one of two renders: the row count that heads
-    // the grid, or the notice that says the scan failed. Either one means the
-    // "Loading listings..." state is over and the rows below are the whole of
-    // what the index found.
-    await page
-        .locator(".marketplace-listings__count, .notification.is-danger")
-        .first()
-        .waitFor({ timeout: 60000 });
+        await page.goto(`${origin}/marketplace/`, { waitUntil: "domcontentloaded" });
+        // The scan ends in exactly one of two renders: the row count that heads
+        // the grid, or the notice that says the scan failed. Either one means the
+        // "Loading listings..." state is over and the rows below are the whole of
+        // what the index found.
+        await page
+            .locator(".marketplace-listings__count, .notification.is-danger")
+            .first()
+            .waitFor({ timeout: 60000 });
+        if (!failLogs) {
+            assert.equal(
+                served.size,
+                logs.length,
+                "a fixture log is outside the scanned range"
+            );
+        }
 
-    return { page, context, misses, counts, chain };
+        return { page, context, misses, counts, chain };
+    } catch (error) {
+        // The caller never gets this context, so nothing else would close it.
+        await context.close().catch(() => {});
+        throw error;
+    }
 }
 
 const cardFor = (page, tokenId) =>

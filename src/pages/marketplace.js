@@ -137,7 +137,7 @@ function Metrics({ metrics, coverage }) {
                             <Count label="Sales" value={bucket.salesCount} />
                             <Count
                                 label="Units sold"
-                                value={bucket.unitsSold}
+                                value={String(bucket.unitsSold)}
                             />
                             {covered > 0 ? (
                                 <>
@@ -527,10 +527,10 @@ function Listing({ listing }) {
                             is stated too: a bare unit price beside "Amount 3"
                             reads as the total. */}
                         <p className="marketplace-listing__total">
-                            Total for {listing.amount}:{" "}
+                            Total for {String(listing.amount)}:{" "}
                             {amount(
                                 ethers.BigNumber.from(listing.priceRaw).mul(
-                                    listing.amount
+                                    String(listing.amount)
                                 ),
                                 listing.paymentToken
                             )}
@@ -549,11 +549,11 @@ function Listing({ listing }) {
             </div>
             <div>
                 <p className="marketplace-listing__label">Amount</p>
-                <p>{listing.amount}</p>
+                <p>{String(listing.amount)}</p>
             </div>
             <div>
                 <p className="marketplace-listing__label">Supply</p>
-                <p>{listing.supply ?? "unknown"}</p>
+                <p>{String(listing.supply ?? "unknown")}</p>
             </div>
             <div>
                 <p className="marketplace-listing__label">Seller</p>

@@ -71,7 +71,7 @@ const CALL_TABLE = chainAnswers([
 
 useBrowser();
 
-async function openMarketplace({ failLogs = false } = {}) {
+async function openMarketplace({ failLogs = false, logs = LOGS } = {}) {
     const context = await browser.newContext();
     const page = await context.newPage();
     const counts = { eth_getLogs: 0 };
@@ -81,7 +81,7 @@ async function openMarketplace({ failLogs = false } = {}) {
             eth_call: (body) => answerCall(CALL_TABLE, body),
             eth_getLogs: (body) => {
                 counts.eth_getLogs += 1;
-                return answerLogs(LOGS, body);
+                return answerLogs(logs, body);
             },
         },
     });
@@ -102,6 +102,48 @@ async function openMarketplace({ failLogs = false } = {}) {
 
     return { page, context, counts };
 }
+
+test(
+    "the marketplace shows the lot total at the largest safe integer",
+    { skip: !hasBuild },
+    async () => {
+        const quantity = "9007199254740991";
+        const logs = [
+            rawLog(
+                "text",
+                TEXT,
+                "TransferSingle",
+                [TEST_ACCOUNT, ZERO, TEST_ACCOUNT, OUTSIDE_WINDOW_ID, quantity],
+                3000000
+            ),
+            rawLog(
+                "marketplace",
+                MARKETPLACE,
+                "TokenListed",
+                [
+                    TEXT,
+                    OUTSIDE_WINDOW_ID,
+                    TEST_ACCOUNT,
+                    0,
+                    quantity,
+                    WVC,
+                    LISTED_PRICE,
+                ],
+                3000001
+            ),
+        ];
+        const { page, context } = await openMarketplace({ logs });
+        try {
+            const total = page.locator(".marketplace-listing__total");
+            assert.equal(
+                await total.textContent({ timeout: 5000 }),
+                "Total for 9007199254740991: 63050394783186937.0 WVC"
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
 
 test(
     "the marketplace lists a token the bounded window could never reach",

@@ -20,6 +20,7 @@ import {
     rewind,
     tokenKey,
     withoutEarlyReads,
+    exactNumber,
 } from "./indexer";
 import { deriveTokenType } from "./nftInfo";
 import { retriesItself } from "./rpcPacer";
@@ -65,13 +66,14 @@ const RANGES_WITHOUT_A_TURN = 4;
 /** How often one load scans because other tabs keep storing an index. */
 const MAX_SCANS = 3;
 
-// The index this tab holds: { state, storedId, fromWallet, formats }.
+// The index this tab holds: { state, storedId, wallet, formats }.
 //
 // `storedId` is the id under which it is stored. If it is not, it is the id of the
 // copy that was stored when its scan started, or null.
 //
-// `fromWallet` says whether any part of it was read through a wallet's RPC. Those
-// answers are unchecked, so they are never stored and our RPC never adds to them.
+// `wallet` is the wallet's provider that any part of it was read through, or null.
+// Those answers are unchecked, so they are never stored, and only a load through
+// that same provider adds to them.
 //
 // `formats` is the content type per token. Not folded state: it comes from
 // `textURI`, a read, and only the listing card consumes it.
@@ -94,15 +96,16 @@ export function _resetIndex() {
  * set-assignment on the canonical event id, so folding what is already indexed
  * again cannot double-count.
  *
- * A load through a wallet's RPC is not shared with a caller that uses our own:
- * the wallet may have been disconnected because of what it answers.
+ * A load through a wallet's RPC is shared only with callers that use the same
+ * provider: the wallet may have been disconnected, or replaced, because of what it
+ * answers. A load through our own RPC is shared with everyone.
  *
  * Rejects with a message fit to show: the pages render it as it is.
  */
 export async function loadIndex(readProvider) {
     if (
         !load ||
-        (retriesItself(readProvider) && !retriesItself(load.provider))
+        (load.provider !== readProvider && !retriesItself(load.provider))
     ) {
         const started = { provider: readProvider };
         load = started;
@@ -218,7 +221,7 @@ async function startingPoint(readProvider, progress = () => {}) {
         // What eventScan read then is no better.
         _resetLogCache();
     }
-    if (ownRpc && own?.fromWallet) {
+    if (own?.wallet && own.wallet !== readProvider) {
         own = null;
     }
     const start =
@@ -302,14 +305,14 @@ async function extend(start, readProvider, keep, progress) {
     next = await resolveSettlements(next, readProvider, progress);
 
     progress();
-    // Our RPC never continues a wallet's index: see `startingPoint`.
-    const fromWallet = !retriesItself(readProvider);
+    // Nothing else continues a wallet's index: see `startingPoint`.
+    const wallet = retriesItself(readProvider) ? null : readProvider;
     // Shown now, but asked for again by the next load, here or after a reload.
     const state = withoutEarlyReads(next);
-    const own = { state, storedId: start.storedId, fromWallet, formats };
+    const own = { state, storedId: start.storedId, wallet, formats };
     keep(own);
     let overtaken = false;
-    if (!fromWallet && !behind) {
+    if (!wallet && !behind) {
         const result = await storeIndex(state, start.storedId);
         own.storedId = result.storedId;
         overtaken = result.overtaken;
@@ -406,7 +409,9 @@ async function resolveSettlements(state, readProvider, progress) {
                 blockTag,
             });
             progress();
-            const total = ethers.BigNumber.from(sale.price).mul(sale.amount);
+            const total = ethers.BigNumber.from(sale.price).mul(
+                String(sale.amount)
+            );
             const remainder = total.sub(total.mul(platformFeeBps).div(10000));
             const [royaltyReceiver, royaltyAmount] = await nftContract(
                 sale.nftAddress,
@@ -583,7 +588,12 @@ export function listingRowsFromIndex(state, formats = {}) {
             // burns. Not the listed amount, and not a `totalSupply` read — the
             // scan that found the listing already carries the answer.
             supply: owners
-                ? Object.values(owners).reduce((sum, held) => sum + held, 0)
+                ? exactNumber(
+                      Object.values(owners).reduce(
+                          (sum, held) => sum + BigInt(held),
+                          BigInt(0)
+                      )
+                  )
                 : null,
             creator: state.tokens[key]?.creator ?? null,
             // Whether that null is an answer or a failed read. The content
