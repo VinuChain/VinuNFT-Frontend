@@ -53,9 +53,10 @@ const approvalProgressState = atom({
 });
 // Approvals known to be there, counted so an older read can't undo one.
 const approvalsSeen = {};
-// Approvals being asked for. A second click can come before the state above
-// reaches the button.
-const approvalsAsked = new Set();
+// The latest open request for each approval. A second click can come before the
+// state above reaches the button, and an older request can end after a newer
+// one has begun.
+const approvalRequests = {};
 
 export default function ListModal({
     nftType,
@@ -224,8 +225,10 @@ export default function ListModal({
             setStandardError("No id specified.");
             return;
         }
-        if (approvalsAsked.has(approvalKey)) return;
-        approvalsAsked.add(approvalKey);
+        if (approvalRequests[approvalKey]) return;
+        const request = {};
+        approvalRequests[approvalKey] = request;
+        const isLatest = () => approvalRequests[approvalKey] === request;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -246,27 +249,24 @@ export default function ListModal({
         const update = (state) =>
             setProgress((current) => ({ ...current, [approvalKey]: state }));
         update("pending");
-        const slow = setTimeout(
-            () =>
-                setProgress((current) =>
-                    current[approvalKey] === "pending"
-                        ? { ...current, [approvalKey]: "late" }
-                        : current
-                ),
-            APPROVAL_WAIT_MS
-        );
+        const slow = setTimeout(() => {
+            if (isLatest()) update("late");
+        }, APPROVAL_WAIT_MS);
         const { success, error } = await handleTransaction(
             transactionFunction,
             "Approve Marketplace"
         );
         clearTimeout(slow);
-        approvalsAsked.delete(approvalKey);
-        // A reverted approval carries its receipt.
-        const unread = error?.transactionHash && !error.receipt;
-        if (success) noteApproval();
-        update(success ? "mined" : unread ? "late" : undefined);
+        if (isLatest()) {
+            delete approvalRequests[approvalKey];
+            // A reverted approval carries its receipt.
+            const unread = error?.transactionHash && !error.receipt;
+            update(unread ? "late" : undefined);
+        }
 
         if (success) {
+            noteApproval();
+            update("mined");
             setApprovals((current) => ({ ...current, [walletAddress]: true }));
             if (onUpdate) {
                 onUpdate();
@@ -275,7 +275,7 @@ export default function ListModal({
     };
     const noteApproval = () => {
         approvalsSeen[approvalKey] = (approvalsSeen[approvalKey] ?? 0) + 1;
-        approvalsAsked.delete(approvalKey);
+        delete approvalRequests[approvalKey];
     };
     const checkApproval = async (isReplaced, quiet) => {
         if (!needed || !id || !walletAddress) return;

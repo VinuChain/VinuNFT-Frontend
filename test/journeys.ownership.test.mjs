@@ -1781,6 +1781,59 @@ for (const outcome of ["never answered", "unread", "unread while the dialog is c
     });
 }
 
+test("an old approval request cannot undo a newer one", { skip: !hasBuild }, async () => {
+    const owned = (approved) => nftPageAnswers({
+        balances: { [TEST_ACCOUNT]: 5 },
+        approvals: { [TEST_ACCOUNT]: approved },
+    });
+    const { page, context } = await openNft(owned(false));
+    try {
+        await walletRead(page, balanceKey);
+        await hurry(page, 60000, 500);
+        await page.evaluate(() => {
+            const wallet = window.ethereum;
+            const request = wallet.request.bind(wallet);
+            window.declines = [];
+            wallet.request = (args) => args.method === "eth_sendTransaction"
+                ? new Promise((_, reject) => window.declines.push(() =>
+                    reject(Object.assign(new Error("User rejected the request."), { code: 4001 }))))
+                : request(args);
+        });
+        const asked = (count) => page.waitForFunction((n) => window.declines.length === n, count);
+        await openModal(page, /^List$/);
+        const action = footerButton(page);
+        await waitForTextMatch(action, /^Approve Marketplace$/);
+        await waitUntil(() => action.isEnabled(), { label: "ready to approve" });
+        await action.click();
+        await asked(1);
+        // Approved from somewhere else, while the first request is still open.
+        await waitForTextMatch(action, /^Check again$/);
+        await setAnswers(page, owned(true));
+        await action.click();
+        await waitForTextMatch(action, /^List$/);
+
+        // Revoked there too, and the page reads that as the wallet reconnects.
+        await setAnswers(page, owned(false));
+        await changeAccount(page, null);
+        await page.getByText("Not listed: 5", { exact: true }).waitFor({ state: "detached" });
+        await changeAccount(page, TEST_ACCOUNT);
+        await page.getByText("Not listed: 5", { exact: true }).waitFor();
+        await openModal(page, /^List$/);
+        await waitForTextMatch(action, /^Approve Marketplace$/);
+        await waitUntil(() => action.isEnabled(), { label: "ready to approve again" });
+        await action.click();
+        await asked(2);
+        await waitForTextMatch(action, /^Check again$/);
+
+        await page.evaluate(() => window.declines[0]());
+        await page.locator(".Toastify__toast", { hasText: /rejected|denied|cancel/i }).first().waitFor();
+        await page.waitForTimeout(300);
+        assert.match(await action.textContent(), /^Check again$/, "the second request is still open");
+    } finally {
+        await context.close();
+    }
+});
+
 test("focus stays in Edit when the amount to confirm changes back", { skip: !hasBuild }, async () => {
     const fixture = (amount) => nftPageAnswers({
         listings: [{ paymentToken: "wvc", price: "1", seller: TEST_ACCOUNT, amount }],

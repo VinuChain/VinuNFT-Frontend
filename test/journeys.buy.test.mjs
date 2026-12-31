@@ -1126,7 +1126,7 @@ for (const press of ["Space", "mouse", "touch"]) {
 }
 heldPurchase("Space", true);
 
-for (const before of ["", " after a press was dragged off"]) test("a tap that began beside Buy cannot land on it" + before, { skip: !hasBuild }, async () => {
+for (const start of ["beside Buy, after a press was dragged off", "on something that covered Buy"]) test("a tap cannot land on Buy if it began " + start, { skip: !hasBuild }, async () => {
     const { page, context, errors } = await openNft(
         { ...buyFixture({ allowance: PLENTY }), ...paymentBalance(PLENTY) },
         {}, undefined, { hasTouch: true }
@@ -1136,7 +1136,8 @@ for (const before of ["", " after a press was dragged off"]) test("a tap that be
         await footerReads(page, /^Buy$/);
         const action = footerButton(page);
         await waitUntil(() => action.isEnabled(), { label: "ready to buy" });
-        if (before) {
+        const covered = start.endsWith("covered Buy");
+        if (!covered) {
             await action.hover();
             await page.mouse.down();
             await page.mouse.move(1, 1);
@@ -1146,10 +1147,18 @@ for (const before of ["", " after a press was dragged off"]) test("a tap that be
         const touch = (type, touchPoints) =>
             cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
         const box = await action.boundingBox();
-        const finger = { x: box.x + box.width + 40, y: box.y + box.height / 2 };
+        const finger = { x: box.x + (covered ? box.width / 2 : box.width + 40), y: box.y + box.height / 2 };
+        // Like a toast at the bottom of a phone.
+        if (covered) await page.evaluate(() => {
+            window.cover = document.body.appendChild(document.createElement("div"));
+            window.cover.style.cssText = "position:fixed;inset:0;z-index:99999";
+        });
         await touch("touchStart", [finger]);
-        // The dialog moves under the finger, as when a balance arrives.
-        await action.evaluate((button) => { button.style.transform = "translateX(60px)"; });
+        await action.evaluate((button, covered) => {
+            if (covered) window.cover.remove();
+            // The dialog moves under the finger, as when a balance arrives.
+            else button.style.transform = "translateX(60px)";
+        }, covered);
         const moved = await action.boundingBox();
         assert.ok(moved.x < finger.x && finger.x < moved.x + moved.width, "the button is under the finger");
         await touch("touchEnd", []);
@@ -1185,7 +1194,7 @@ test("a near miss or a screen reader's counted click still buys", { skip: !hasBu
     }
 });
 
-test("a held Buy press cannot finish at a price that changed", { skip: !hasBuild }, async () => {
+for (const press of ["Space", "Control+Enter"]) test("a Buy press at an old price does not count for the new one " + press, { skip: !hasBuild }, async () => {
     const at = (price) => buyFixture({
         listings: [{ paymentToken: "wvc", price, seller: SELLER, amount: 4 }],
         balances: { [SELLER]: 10, [TEST_ACCOUNT]: 3 },
@@ -1205,18 +1214,21 @@ test("a held Buy press cannot finish at a price that changed", { skip: !hasBuild
         const action = footerButton(page);
         await waitUntil(() => action.isEnabled(), { label: "ready at the first price" });
         await action.focus();
-        await page.keyboard.down("Space");
+        if (press === "Space") await page.keyboard.down("Space");
+        // This one does not click, so it must not count against a later press.
+        else await page.keyboard.press(press);
         await setChainAnswers(page, at("4.5"));
         await release();
         await waitForTextMatch(modalBody(page), /4\.5 WVC/);
         await footerReads(page, /^Buy$/);
         await waitUntil(() => action.isEnabled(), { label: "ready at the second price" });
-        await page.keyboard.up("Space");
+        if (press === "Space") await page.keyboard.up("Space");
         await waitForWalletCalls(page, "eth_sendTransaction", 2, { timeout: 1000 })
             .catch((error) => { if (error.name !== "TimeoutError") throw error; });
         assert.equal((await sends(page)).length, 1, "only the Burn was sent");
 
-        await action.press("Space");
+        if (press === "Space") await action.press("Space");
+        else await action.click();
         await waitForWalletCalls(page, "eth_sendTransaction", 2);
         const { data } = (await sends(page))[1].params[0];
         assert.equal(data, marketplaceIface.encodeFunctionData("buyToken", [NFT, 1, 0, 1, vc("4.5")]));
