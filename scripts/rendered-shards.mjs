@@ -20,21 +20,22 @@ import { fileURLToPath } from "node:url";
 
 /**
  * Seconds per file, measured in CI run 51890369279 (ubuntu-latest).
- * marketplacePage is from run 51891819248, marketplaceIndex from 51892435379.
+ * marketplacePage is from run 51891819248. The buy, listing and ownership
+ * journeys and marketplaceIndex are from run 52970214218.
  */
 export const WEIGHTS = {
-    "test/journeys.buy.test.mjs": 193,
-    "test/rendered.test.mjs": 88,
+    "test/rendered.test.mjs": 287, // From run 52977779543.
+    "test/journeys.buy.test.mjs": 254,
+    "test/journeys.ownership.test.mjs": 131,
+    "test/marketplaceIndex.test.mjs": 95,
     "test/wallet.test.mjs": 72,
-    "test/marketplaceIndex.test.mjs": 70,
     "test/perf.test.mjs": 65,
+    "test/journeys.listing.test.mjs": 53,
     "test/nftDetail.test.mjs": 33,
     "test/marketplacePage.test.mjs": 31,
     "test/modals.test.mjs": 27,
     "test/journeys.tx.test.mjs": 19,
-    "test/journeys.listing.test.mjs": 16,
     "test/journeys.mint.test.mjs": 8,
-    "test/journeys.ownership.test.mjs": 7,
     "test/bridgeApproval.test.mjs": 6,
     "test/harness.test.mjs": 1,
     "test/journeys.textcontent.test.mjs": 1,
