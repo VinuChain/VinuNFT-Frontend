@@ -31,7 +31,7 @@ export const WEIGHTS = {
     "test/wallet.test.mjs": 72,
     "test/perf.test.mjs": 65,
     "test/journeys.listing.test.mjs": 53,
-    "test/journeys.network.test.mjs": 48, // An estimate, not measured yet.
+    "test/journeys.network.test.mjs": 44, // From run 53011604537.
     "test/nftDetail.test.mjs": 33,
     "test/marketplacePage.test.mjs": 31,
     "test/modals.test.mjs": 27,
