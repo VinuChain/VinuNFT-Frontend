@@ -539,6 +539,7 @@ test("scanContracts: a scan stopped by its caller goes on for the reads that wai
         scanContracts(targets, HEAD_AT_AUDIT + 1, stop),
     ]);
     assert.ok(ends.every(({ status }) => status === "rejected"));
+    assert.equal(c.asked[0][0], 0, "it scans from the start, not a cached tail");
     assert.ok(c.asked.length <= 2 * (1 + SCAN_CONCURRENCY));
 });
 
