@@ -37,6 +37,16 @@ export function enterWalletPicker(opener, focusAfter) {
     closeButton.addEventListener("click", close);
     card.append(closeButton);
 
+    // The picker opens under the pointer, where a double click on the button
+    // that opened it would close it or choose a wallet.
+    picker.addEventListener(
+        "click",
+        (event) => {
+            if (event.detail > 1) event.stopPropagation();
+        },
+        true
+    );
+
     const controls = [...options, closeButton];
     controls[0].focus();
     // Starting from the toasts covers everything around them: the whole page.

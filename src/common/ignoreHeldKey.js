@@ -1,4 +1,5 @@
 const onKey = (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
     const isNew = event.type === "keydown" && !event.repeat;
     if (!isNew) event.preventDefault();
     if (event.repeat) return;
@@ -7,8 +8,8 @@ const onKey = (event) => {
 };
 
 /**
- * A key that is still down when the focus moves would press the control that
- * gets it. Until it is released, or another key goes down, it does nothing.
+ * Enter or Space that is still down when the focus moves would press the
+ * control that gets it. Until it is let go, it does nothing.
  */
 export default function ignoreHeldKey() {
     document.addEventListener("keydown", onKey, true);

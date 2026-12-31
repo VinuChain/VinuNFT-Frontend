@@ -79,9 +79,9 @@ export default function WalletButton({ focusAfter }) {
     };
 
     const connectWallet = async ({ currentTarget }) => {
-        // Safari does not focus a clicked button, so it could not pass the
-        // focus on when it goes away.
-        if (document.activeElement === document.body) {
+        // Safari focuses what is around a clicked button instead, so the button
+        // could not pass the focus on when it goes away.
+        if (document.activeElement?.contains(currentTarget)) {
             currentTarget.focus({ preventScroll: true });
         }
 

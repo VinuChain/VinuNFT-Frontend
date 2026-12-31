@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { RoutingLink, WalletButton } from ".";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
 import ignoreHeldKey from "../common/ignoreHeldKey";
-import { followFocus } from "../common/keepInView";
+import { followFocus, keepInViewNextFrame } from "../common/keepInView";
 import { isReloadHeld } from "../common/reloadHold";
 import config from "../config";
 import { switchToVinuChain } from "../common/network";
@@ -80,6 +80,17 @@ export default function Header() {
             }),
         []
     );
+
+    const isWrongNetwork =
+        chainId !== null && chainId !== config.networks.main.chainId;
+
+    // The alert makes the header taller, and can cover what has the focus.
+    useLayoutEffect(() => {
+        if (!isWrongNetwork) return;
+        const node = document.activeElement;
+        const { top, bottom } = node.getBoundingClientRect();
+        if (bottom > 0 && top < window.innerHeight) keepInViewNextFrame(node);
+    }, [isWrongNetwork]);
 
     // The wallet picker needs the menu's place, whichever of the page's wallet
     // buttons opens it. The one in the menu goes with it, so the focus moves to
@@ -187,7 +198,7 @@ export default function Header() {
                     </div>
                 </div>
             </nav>
-            {chainId !== null && chainId !== config.networks.main.chainId ? (
+            {isWrongNetwork ? (
                 <div className="notification is-danger vinunft-header__network-alert">
                     <p>
                         Error: please switch to{" "}
