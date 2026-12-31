@@ -2197,6 +2197,39 @@ test("a quantity Edit interrupted by a balance change explains why and keeps the
     }
 });
 
+test("a failed final listing check is explained in Edit, which keeps the draft for another try", { skip: !hasBuild }, async () => {
+    const answers = ownerFixture();
+    const { page, context, errors } = await openNft(answers);
+    try {
+        await ownerReady(page);
+        await openModal(page, /^Edit$/);
+        const modal = modalBody(page);
+        await modal.getByLabel("Edit Price").check();
+        const price = modal.locator('[name="price"]');
+        await price.fill("7");
+        await setAnswers(page, { [editCheckKey]: "0x" });
+        await footerButton(page).click();
+        await waitForTextMatch(
+            modal.getByRole("alert"),
+            /Could not check the listing before editing/
+        );
+        assert.equal(await price.inputValue(), "7");
+        assert.deepEqual(await sends(page), []);
+
+        await setAnswers(page, { [editCheckKey]: answers[editCheckKey] });
+        await footerButton(page).click();
+        await waitForWalletCalls(page, "eth_sendTransaction", 1);
+        assert.deepEqual((await sends(page)).map((tx) => tx.params[0].data), [
+            marketIface.encodeFunctionData("editListing", [
+                NFT, 1, 0, ethers.utils.parseUnits("7", config.tokens.usdt.decimals), -1, -1,
+            ]),
+        ]);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
 test("closing Edit during the final listing read cancels the submission", { skip: !hasBuild }, async () => {
     const { page, context } = await openNft();
     try {
