@@ -157,7 +157,11 @@ export async function quoteFees(provider, owner, { amount, total, approved }) {
     }
 }
 
-const NO_ANSWER = "Your wallet or VinuChain didn't answer. Try again.";
+const NO_ANSWER =
+    "Your wallet or VinuChain didn't answer, so nothing was sent. Try again.";
+
+/** For after "The wrap was not sent." */
+const why = (message) => message.replace(", so nothing was sent", "");
 
 /**
  * How many transactions the account has sent. Refuses while one of them still
@@ -174,7 +178,7 @@ export async function requireNothingPending(walletProvider, owner) {
     ]);
     if (sent > mined) {
         throw notSent(
-            "Your account has a transaction still waiting on VinuChain. Try again once it finishes."
+            "Your account has a transaction still waiting on VinuChain, so nothing was sent. Try again once it finishes."
         );
     }
     return sent;
@@ -252,7 +256,7 @@ export const sendDeposit = (
         async (provider) => {
             if ((await requireNothingPending(provider, owner)) !== sentBefore) {
                 throw notSent(
-                    "Your account sent another transaction in the meantime. Try again."
+                    "Your account sent another transaction in the meantime, so nothing was sent. Try again."
                 );
             }
             return provider.getSigner().sendTransaction({
@@ -418,8 +422,6 @@ const causesOf = (e, depth = 0) =>
 
 /** Why the wallet or the node refused to send, or null if that isn't sure. */
 function refusal(error) {
-    // The caller already says that it was not sent.
-    const why = (message) => message.replace(", so nothing was sent", "");
     if (error?.code === "NOT_SENT") return why(error.message);
     const causes = causesOf(error);
     const text = causes.map(({ message }) => message).join(" ");
@@ -489,7 +491,7 @@ export function stepOutcome(
     }
     const hash = sentHash ?? error?.transactionHash;
     if (hash) return { phase: "unknown", hash };
-    const reason = refusal(error) ?? (asked ? null : NO_ANSWER);
+    const reason = refusal(error) ?? (asked ? null : why(NO_ANSWER));
     return reason
         ? { phase: "failed", message: `The ${name} was not sent. ${reason}` }
         : {

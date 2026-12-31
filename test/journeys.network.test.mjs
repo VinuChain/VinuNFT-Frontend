@@ -9,6 +9,7 @@ import {
     routeOffline,
     installMockWallet,
     connectWallet,
+    pickInjectedWallet,
     waitUntil,
     waitForWalletCalls,
     walletCalls,
@@ -173,28 +174,54 @@ const assertRefused = async (page, why) => {
     assert.equal(await page.locator('.Toastify__toast a[href*="/tx/"]').count(), 0);
 };
 
-test(
-    "an account switch works although the wallet still answers with the old account at first",
-    { skip: !hasBuild },
-    async () => {
-        const { page, context } = await open(ACTIONS.mint);
-        try {
+for (const [how, change] of [
+    [
+        "in the wallet",
+        (page) => page.evaluate((account) => window.__report(account), OTHER_ACCOUNT),
+    ],
+    [
+        "through Change Wallet",
+        async (page) => {
             await page.evaluate((account) => {
-                for (const handler of window.ethereum._events.accountsChanged) {
-                    handler([account]);
-                }
+                const request = window.ethereum.request;
+                window.ethereum.request = async (call) => {
+                    if (call.method === "wallet_requestPermissions") window.__report(account);
+                    return request(call);
+                };
             }, OTHER_ACCOUNT);
-            await page.waitForTimeout(300);
-            await moveWallet(page, { account: OTHER_ACCOUNT });
-            await ACTIONS.mint.fill(page);
-            await ACTIONS.mint.click(page);
-            await waitForWalletCalls(page, "eth_sendTransaction", 1);
-            assert.equal((await sends(page))[0].params[0].from, OTHER_ACCOUNT);
-        } finally {
-            await context.close();
+            await page.locator("button", { hasText: /change wallet/i }).first().click();
+            await pickInjectedWallet(page);
+            await waitForWalletCalls(page, "wallet_requestPermissions", 1);
+        },
+    ],
+]) {
+    test(
+        `an account switch ${how} works although reads still give the old account at first`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await open(ACTIONS.mint);
+            try {
+                await page.evaluate(() => {
+                    window.__report = (account) => {
+                        for (const handler of window.ethereum._events.accountsChanged) {
+                            handler([account]);
+                        }
+                    };
+                });
+                await change(page);
+                // The page's own reads after it still give the old account.
+                await page.waitForTimeout(500);
+                await moveWallet(page, { account: OTHER_ACCOUNT });
+                await ACTIONS.mint.fill(page);
+                await ACTIONS.mint.click(page);
+                await waitForWalletCalls(page, "eth_sendTransaction", 1);
+                assert.equal((await sends(page))[0].params[0].from, OTHER_ACCOUNT);
+            } finally {
+                await context.close();
+            }
         }
-    }
-);
+    );
+}
 
 const PNG =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";

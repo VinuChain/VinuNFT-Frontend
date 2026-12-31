@@ -30,6 +30,7 @@ export const createWalletProvider = (wallet, account = null) =>
         account,
         // The wallet, not this provider: the bridge has one of its own.
         isCurrent: () => _walletProvider?.provider === wallet,
+        shownAccount: () => _walletProvider?.page.account,
     });
 
 var _readProvider = defaultReadProvider;
