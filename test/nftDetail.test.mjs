@@ -944,8 +944,12 @@ async function openTwoReads(browser, origin, { onHead, onLogs }) {
         },
     });
     let heads = 0;
+    // The first read asks for the head twice, before and during its scan. The second
+    // read starts only after that, so its own is the third.
+    let scanning = false;
     await page.route("**://**", async (route) => {
         const sent = route.request().postData() ?? "";
+        scanning ||= /eth_getLogs/.test(sent);
         const answered = /eth_getLogs/.test(sent)
             ? await onLogs()
             : /eth_blockNumber/.test(sent)
@@ -956,6 +960,7 @@ async function openTwoReads(browser, origin, { onHead, onLogs }) {
     await page.goto(`${origin}/nft/?type=image&id=1`, {
         waitUntil: "domcontentloaded",
     });
+    await waitUntil(() => scanning, { label: "the first read to scan" });
     await page.locator("button.nft-media-retry").click();
     await page.getByRole("tab", { name: "History" }).click();
     return page;
@@ -979,7 +984,7 @@ test(
             let refused = 0;
             const page = await openTwoReads(browser, origin, {
                 onHead: async (n) => {
-                    if (n > 1) await secondHead.opened;
+                    if (n > 2) await secondHead.opened;
                     return true;
                 },
                 // One range, sent three times, and then the first read fails.
@@ -1014,8 +1019,7 @@ test(
             const firstLogs = gate();
             let answered = 0;
             const page = await openTwoReads(browser, origin, {
-                // Refused for the second read, but not after the first one's logs.
-                onHead: (n) => n === 1 || answered > 0,
+                onHead: (n) => n <= 2,
                 onLogs: async () => {
                     await firstLogs.opened;
                     answered += 1;
@@ -1064,8 +1068,8 @@ test(
                     eth_getLogs: (body) => answerLogs([mint], body),
                 },
             });
-            // The scan reads the head before and after its logs. The third read only
-            // says how old the feed is.
+            // The scan reads the head twice. The third read only says how old the
+            // feed is.
             let heads = 0;
             await page.route("**://**", (route) => {
                 const sent = route.request().postData() ?? "";

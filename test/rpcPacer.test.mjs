@@ -163,8 +163,8 @@ test("a card read and a scan draw on one limiter, and no call asks for the chain
     const methods = requests.map((request) => request.method);
     assert.equal(methods.filter((m) => m === "eth_getLogs").length, RANGES);
     assert.equal(methods.filter((m) => m === "eth_call").length, 1);
-    // The scan reads the head once its logs are in.
-    assert.equal(methods.at(-1), "eth_blockNumber");
+    // The scan reads the head before it asks for the last range.
+    assert.equal(methods.at(-2), "eth_blockNumber");
     assert.equal(methods.length, RANGES + 2, `also sent ${methods}`);
 
     assert.ok(Math.max(...requests.map((r) => r.open)) <= 4);

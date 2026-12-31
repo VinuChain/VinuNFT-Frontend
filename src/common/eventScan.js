@@ -1,5 +1,6 @@
 import { ethers } from "ethers";
 import config from "../config";
+import { isTransportFailure } from "./error";
 import { MAX_IN_FLIGHT, retriesItself, withRetry } from "./rpcPacer";
 
 /**
@@ -189,7 +190,8 @@ function logsOf(provider) {
  * is its check that a wallet has not switched chains.
  *
  * Logs that this RPC gave up to a head further past this one than a reorg reaches are
- * not built on again, also once the chain has caught up with them.
+ * not built on again, also once the chain has caught up with them. `watchHeads` lets
+ * the index follow the same rule.
  */
 export async function readHead(provider) {
     const head = await readWithRetry(provider, async () => {
@@ -200,10 +202,41 @@ export async function readHead(provider) {
     });
     logsOf(provider).forEach((last) => {
         for (let entry = last; entry; entry = entry.previous) {
-            entry.isTooFar ||= entry.toBlock > head + REORG_RESCAN_DEPTH;
+            entry.pass.isTooFar ||= entry.toBlock > head + REORG_RESCAN_DEPTH;
         }
     });
+    headWatcher?.(provider, head);
     return head;
+}
+
+let headWatcher = null;
+
+/** Call `watcher(provider, head)` for each head that `readHead` reads. */
+export function watchHeads(watcher) {
+    headWatcher = watcher;
+}
+
+/** Scans in one load before the last one's result, or error, is final. */
+const MAX_SCANS = 3;
+
+/**
+ * Run `scan`, and again, up to MAX_SCANS times in all, while the head it scanned to
+ * turns out to have been far too high, or its result has `isOutdated` set. `scan`
+ * reads a new head each time. What a scan up to a false head read is not used again.
+ */
+export async function repeatScan(scan) {
+    for (let scans = 1; ; scans += 1) {
+        try {
+            const { isOutdated, ...result } = await scan();
+            if (!isOutdated || scans === MAX_SCANS) {
+                return result;
+            }
+        } catch (error) {
+            if (!error.headFellBack || scans === MAX_SCANS) {
+                throw error;
+            }
+        }
+    }
 }
 
 export function _resetLogCache() {
@@ -211,8 +244,10 @@ export function _resetLogCache() {
     walletLogs = new WeakMap();
 }
 
-// A pass is { onRange, waiting, stopped, ended, failed }. `waiting` holds the
-// passes that wait for this one, and `stopped` what `onRange` threw.
+// A pass is { onRange, waiting, stopped, ended, failed, isTooFar, read }. `waiting`
+// holds the passes that wait for this one, and `stopped` what `onRange` threw.
+// `isTooFar` is set once the RPC gives a head far below the one it scans to. `read` is
+// what it has if its last range, or the read of the head before that, got no answer.
 
 /** Waits for a pass on behalf of a read that takes its logs as they are. */
 const PLAIN_READ = { waiting: new Set() };
@@ -293,7 +328,7 @@ function lastGoodEntry(cache, key, toBlock) {
     let entry = cache.get(key);
     while (
         entry &&
-        (entry.isTooFar ||
+        (entry.pass.isTooFar ||
             entry.toBlock > toBlock + REORG_RESCAN_DEPTH ||
             (entry.pass.ended ? entry.pass.failed : isAbandoned(entry.pass)))
     ) {
@@ -315,7 +350,7 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     // A wallet's reads can build on our logs, unless its own do as well or better.
     const pending = entries.map((entry, i) => {
         const ours = lastGoodEntry(ownLogs, keys[i], toBlock);
-        const isEnough = entry?.pass.ended && entry.toBlock >= toBlock;
+        const isEnough = entry?.toBlock >= toBlock;
         return !ours || isEnough || entry?.toBlock > ours.toBlock
             ? entry
             : ours;
@@ -355,6 +390,25 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
         addresses.forEach((address) => dropOldTails(cache, address));
     }
 
+    let started = [];
+    // Only the end of the scan got no answer, so the next one need not start again.
+    const keepWhatWasRead = () =>
+        started.forEach((entry, i) => {
+            if (pass.read && cache.get(keys[i]) === entry) {
+                cache.set(keys[i], {
+                    ...entry,
+                    toBlock: pass.read.toBlock,
+                    previous: null,
+                    pass: {
+                        ...pass,
+                        waiting: new Set(),
+                        ended: true,
+                        failed: false,
+                    },
+                    promise: Promise.resolve(pass.read.lists[i]),
+                });
+            }
+        });
     const events = fetchContractEvents(
         targets,
         toBlock,
@@ -365,6 +419,7 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     )
         .catch((error) => {
             pass.failed = true;
+            keepWhatWasRead();
             throw error;
         })
         .finally(() => {
@@ -373,24 +428,23 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
             pass.onRange = null;
             pass.waiting.clear();
         });
-    return Promise.all(
-        keys.map((key, i) => {
-            const entry = {
-                address: addresses[i],
-                fromBlock: targets[i].fromBlock,
-                isScan: rescanTail,
-                toBlock,
-                previous: entries[i],
-                pass,
-            };
-            entry.promise = events.then((lists) => {
-                entry.previous = null;
-                return lists[i];
-            });
-            cache.set(key, entry);
-            return entry.promise;
-        })
-    ).then((lists) => {
+    started = keys.map((key, i) => {
+        const entry = {
+            address: addresses[i],
+            fromBlock: targets[i].fromBlock,
+            isScan: rescanTail,
+            toBlock,
+            previous: entries[i],
+            pass,
+        };
+        entry.promise = events.then((lists) => {
+            entry.previous = null;
+            return lists[i];
+        });
+        cache.set(key, entry);
+        return entry;
+    });
+    return Promise.all(started.map((entry) => entry.promise)).then((lists) => {
         if (pass.stopped) {
             throw pass.stopped.error;
         }
@@ -446,43 +500,71 @@ async function fetchContractEvents(
         )
     );
     const addresses = targets.map(({ contract }) => contract.address);
-    const logs = await readRanges(
-        provider,
-        blockRanges(scanFrom, toBlock, maxSpan),
-        (range) => readRange(provider, addresses, range),
-        () => {
-            tell(pass, new Set());
-            endIfAbandoned();
+    const onAnswer = () => {
+        tell(pass, new Set());
+        endIfAbandoned();
+    };
+    const endIfTooFar = () => {
+        if (pass.isTooFar) {
+            throw Object.assign(
+                new Error(
+                    "The RPC's block height went back, so the events could not be read. Try again in a minute."
+                ),
+                { headFellBack: true }
+            );
         }
-    );
-
-    // The RPC answers for blocks it does not have with no logs and no error. After a
-    // head that was too high, what those blocks hold later would never be read.
-    if (toBlock > (await readHead(provider)) + REORG_RESCAN_DEPTH) {
-        throw Object.assign(
-            new Error(
-                "The RPC's block height went back, so the events could not be read. Try again in a minute."
-            ),
-            { headFellBack: true }
+    };
+    const read = (ranges) =>
+        readRanges(
+            provider,
+            ranges,
+            (range) => readRange(provider, addresses, range),
+            onAnswer
         );
-    }
-    tell(pass, new Set());
+    const listsOf = (logs) =>
+        targets.map(({ contract }, i) => {
+            // Everything at or above scanFrom was just fetched again; keeping the
+            // cached copies too would both resurrect orphaned logs and
+            // double-count the rescanned ones.
+            const kept = previous[i].events.filter(
+                (e) => e.blockNumber < scanFrom
+            );
+            const own =
+                targets.length === 1
+                    ? logs
+                    : logs.filter(
+                          (log) =>
+                              log.address.toLowerCase() ===
+                              contract.address.toLowerCase()
+                      );
+            return kept.concat(decodeLogs(contract, own));
+        });
 
-    return targets.map(({ contract }, i) => {
-        // Everything at or above scanFrom was just fetched again; keeping the
-        // cached copies too would both resurrect orphaned logs and double-count
-        // the rescanned ones.
-        const kept = previous[i].events.filter((e) => e.blockNumber < scanFrom);
-        const own =
-            targets.length === 1
-                ? logs
-                : logs.filter(
-                      (log) =>
-                          log.address.toLowerCase() ===
-                          contract.address.toLowerCase()
-                  );
-        return kept.concat(decodeLogs(contract, own));
-    });
+    const ranges = blockRanges(scanFrom, toBlock, maxSpan);
+    const last = ranges.pop();
+    const logs = await read(ranges);
+    if (!last) {
+        return listsOf(logs);
+    }
+    try {
+        // The RPC answers for blocks it does not have with no logs and no error.
+        // After a head that was too high, what those blocks hold later would never be
+        // read. So the last range is asked for only once the chain is known to be
+        // there. Asking for the head after it would not show what it was before.
+        const head = await readHead(provider);
+        pass.isTooFar ||= toBlock > head + REORG_RESCAN_DEPTH;
+        endIfTooFar();
+        onAnswer();
+        const all = logs.concat(await read([last]));
+        // Another read can have been given a lower head meanwhile.
+        endIfTooFar();
+        return listsOf(all);
+    } catch (error) {
+        if (ranges.length > 0 && isTransportFailure(error)) {
+            pass.read = { toBlock: last[0] - 1, lists: listsOf(logs) };
+        }
+        throw error;
+    }
 }
 
 function decodeLogs(contract, logs) {

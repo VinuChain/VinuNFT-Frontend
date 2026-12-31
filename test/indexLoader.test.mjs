@@ -15,6 +15,7 @@ const {
 const {
     _resetLogCache,
     queryFilterChunked,
+    readHead,
     scanContracts,
     SCAN_CONCURRENCY,
 } = await import(
@@ -2190,7 +2191,8 @@ test("a scan up to a head that was far too high is not kept, and runs again", as
     assert.equal(headBlock, HEAD);
     assert.equal(state.lastIndexedBlock, HEAD);
     assert.equal(storedBlock(data), HEAD);
-    assert.ok(provider.counts.getLogs >= 2 * RANGES);
+    // The last range is not asked for without the chain being there.
+    assert.equal(provider.counts.getLogs, 2 * RANGES - 1);
 
     logs.push(listedAt(HEAD + 500, 81));
     headsOf(provider, [HEAD + 900]);
@@ -2212,7 +2214,7 @@ test("nodes up to 128 blocks apart do not reject a scan, and nothing is missed",
         const reached = kept ? HEAD : HEAD - behind;
         assert.equal(state.lastIndexedBlock, reached, `${behind} behind`);
         assert.equal(storedBlock(data), reached, `${behind} behind`);
-        assert.equal(provider.counts.getLogs, kept ? RANGES : 2 * RANGES);
+        assert.equal(provider.counts.getLogs, kept ? RANGES : 2 * RANGES - 1);
 
         // What the node that is behind did not have yet comes with the next load.
         logs.push(listedAt(HEAD - behind + 1, 81));
@@ -2239,26 +2241,28 @@ test("a head that is too high before every scan ends in an error, and leaves the
 
     // Within reach of the stored index each time, and too high for the scan.
     const up = HEAD + 129;
-    headsOf(provider, [up, HEAD, up, HEAD, up, HEAD]);
+    let reads = 0;
+    provider.getBlockNumber = async () => (reads++ % 2 === 0 ? up : HEAD);
     await assert.rejects(loadIndex(provider), {
         message:
             "The RPC's block height went back, so the events could not be read. Try again in a minute.",
     });
-    assert.equal(provider.counts.getLogs, before + 3, "three scans at most");
+    assert.equal(reads, 6, "three scans at most");
+    assert.equal(provider.counts.getLogs, before);
     assert.equal(data.get(STORED), stored);
 
     headsOf(provider, [HEAD]);
     assert.equal((await loadIndex(provider)).state.lastIndexedBlock, HEAD);
-    assert.equal(provider.counts.getLogs, before + 4);
+    assert.equal(provider.counts.getLogs, before + 1);
 });
 
-test("a scan whose head cannot be checked afterwards fails, and nothing is stored", async (t) => {
+test("a scan whose head cannot be checked fails, and stores nothing, but need not start again", async (t) => {
     t.mock.method(console, "error", () => {});
     const data = withStorage(t);
     const provider = fakeProvider();
     let checks = 0;
     provider.getBlockNumber = async () => {
-        if (provider.counts.getLogs < RANGES) return HEAD;
+        if (provider.counts.getLogs < RANGES - 1) return HEAD;
         checks += 1;
         throw maskedThrottle();
     };
@@ -2266,14 +2270,196 @@ test("a scan whose head cannot be checked afterwards fails, and nothing is store
     paceProvider(provider, (send) => send());
     await assert.rejects(loadIndex(provider), { message: INDEX_BUSY });
     assert.equal(checks, 3);
-    assert.equal(provider.counts.getLogs, RANGES);
+    assert.equal(provider.counts.getLogs, RANGES - 1);
     assert.equal(JSON.parse(data.get(STORED)).index, undefined);
 
-    // Neither the tab's index nor its logs are left for the next load.
+    // The next load asks for the end alone, and shows the same as a whole scan.
     provider.getBlockNumber = async () => HEAD;
-    await loadIndex(provider);
-    assert.equal(provider.counts.getLogs, 2 * RANGES);
+    const { state } = await loadIndex(provider);
+    assert.ok(provider.counts.getLogs <= RANGES + 1);
     assert.equal(storedBlock(data), HEAD);
+    reset();
+    data.clear();
+    const whole = await loadIndex(ownRpc());
+    assert.deepEqual(comparable(state), comparable(whole.state));
+});
+
+test("a scan whose last range fails need not start again either, one that fails earlier does", async (t) => {
+    t.mock.method(console, "error", () => {});
+    for (const [fails, more] of [
+        [(from) => from > HEAD - 100001, 2],
+        [(from) => from === FIRST_BLOCK, RANGES],
+    ]) {
+        withStorage(t);
+        reset();
+        const provider = ownRpc();
+        provider.failLogs = (from) => (fails(from) ? maskedThrottle() : null);
+        await assert.rejects(loadIndex(provider), { message: INDEX_BUSY });
+        provider.failLogs = () => null;
+        const before = provider.counts.getLogs;
+        await loadIndex(provider);
+        assert.ok(provider.counts.getLogs - before <= more);
+        assert.ok(provider.counts.getLogs - before > more - 2);
+    }
+});
+
+test("the chain is known to be there before the last range is asked for", async (t) => {
+    withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs });
+    const falseHead = HEAD + 140;
+    let reads = 0;
+    provider.getBlockNumber = async () =>
+        ++reads <= 2 ? falseHead : provider.head;
+    // The chain comes near the false head just after the last range was answered.
+    const { getLogs } = provider;
+    provider.getLogs = async (filter) => {
+        const answer = await getLogs(filter);
+        if (filter.toBlock === falseHead) {
+            logs.push(listedAt(HEAD + 10, 81));
+            provider.head = HEAD + 12;
+        }
+        return answer;
+    };
+    await loadIndex(provider);
+    if (logs.length === ALL_LOGS.length) logs.push(listedAt(HEAD + 10, 81));
+    provider.head = HEAD + 145;
+    await loadIndex(provider);
+    provider.head = HEAD + 5000;
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+});
+
+/** The scan of item history and `/activity/`, for the marketplace alone. */
+const marketplaceTo = (provider) => ({
+    contract: new ethers.Contract(MARKETPLACE, marketplaceIface, provider),
+    fromBlock: fixture.contracts.marketplace.firstBlock,
+});
+
+test("item history repeats a scan up to a false head, and shows each event once", async () => {
+    reset();
+    const provider = ownRpc();
+    headsOf(provider, [HEAD + 1000, HEAD]);
+    const target = marketplaceTo(provider);
+    assert.equal(await scanToHead([target]), HEAD);
+    const events = await queryFilterChunked(
+        target.contract,
+        {},
+        target.fromBlock,
+        HEAD
+    );
+    const own = ALL_LOGS.filter(
+        ({ address }) => address === MARKETPLACE.toLowerCase()
+    );
+    assert.deepEqual(
+        events.map((e) => `${e.transactionHash}:${e.logIndex}`).sort(),
+        own.map((e) => `${e.transactionHash}:${e.logIndex}`).sort()
+    );
+});
+
+test("item history gives up after three false heads", async () => {
+    reset();
+    const provider = ownRpc();
+    let reads = 0;
+    provider.getBlockNumber = async () =>
+        reads++ % 2 === 0 ? HEAD + 1000 : HEAD;
+    await assert.rejects(scanToHead([marketplaceTo(provider)]), {
+        headFellBack: true,
+    });
+    assert.equal(reads, 6);
+});
+
+test("a false head is not repeated when the RPC refuses the scan", async () => {
+    reset();
+    const provider = ownRpc();
+    let reads = 0;
+    provider.getBlockNumber = async () => {
+        reads += 1;
+        return HEAD;
+    };
+    provider.failLogs = () => new Error("refused");
+    await assert.rejects(scanToHead([marketplaceTo(provider)]), {
+        message: "refused",
+    });
+    assert.equal(reads, 1);
+});
+
+test("a lower head that only item history sees rejects the index, here and in the store", async (t) => {
+    const data = withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs, head: HEAD + 1000 });
+    await loadIndex(provider);
+    assert.equal(storedBlock(data), HEAD + 1000);
+
+    provider.head = HEAD + 1;
+    await scanToHead([marketplaceTo(provider)]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(JSON.parse(data.get(STORED)).index, undefined);
+
+    logs.push(listedAt(HEAD + 500, 81));
+    provider.head = HEAD + 1001;
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+});
+
+test("a lower head that another read is given during the last range counts too", async (t) => {
+    const data = withStorage(t);
+    const provider = ownRpc();
+    const falseHead = HEAD + 1000;
+    provider.head = falseHead;
+    const { getLogs } = provider;
+    provider.getLogs = async (filter) => {
+        const answer = await getLogs(filter);
+        if (filter.toBlock === falseHead) {
+            provider.head = HEAD;
+            await readHead(provider);
+        }
+        return answer;
+    };
+    assert.equal((await loadIndex(provider)).state.lastIndexedBlock, HEAD);
+    assert.equal(storedBlock(data), HEAD);
+});
+
+test("a scan that must start again after a false head takes a turn", async (t) => {
+    withStorage(t);
+    const turns = withTurns(t);
+    const provider = ownRpc({ head: HEAD + 1000 });
+    await loadIndex(provider);
+    assert.equal(turns.granted, 1);
+    headsOf(provider, [HEAD + 1000, HEAD]);
+    const { state } = await loadIndex(provider);
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.equal(turns.granted, 2);
+});
+
+test("a head from a wallet that has switched chains is not used", async () => {
+    const wallet = fakeProvider();
+    assert.equal(await readHead(wallet), HEAD);
+    wallet.getNetwork = async () => {
+        throw new Error("underlying network changed");
+    };
+    await assert.rejects(readHead(wallet), /network changed/);
+});
+
+test("filters through one wallet share one scan while ours runs", async () => {
+    reset();
+    const own = ownRpc();
+    const { getLogs } = own;
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    own.getLogs = async (filter) => {
+        await held;
+        return getLogs(filter);
+    };
+    const ours = scanToHead([marketplaceTo(own)]);
+    await new Promise((resolve) => setImmediate(resolve));
+    const wallet = fakeProvider();
+    const { contract, fromBlock } = marketplaceTo(wallet);
+    const filters = Array.from({ length: 9 }, () =>
+        queryFilterChunked(contract, {}, fromBlock, HEAD)
+    );
+    release();
+    await ours;
+    await Promise.all(filters);
+    assert.equal(wallet.counts.getLogs, 1);
 });
 
 test("an index rejected as too far past the head stays rejected once the chain has caught up", async (t) => {
