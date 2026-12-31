@@ -4,6 +4,7 @@ import { v1 } from "./abi";
 import { formatError, isTransportFailure } from "./error";
 import {
     checkRunningScans,
+    headFellBack,
     MAX_LOG_BLOCK_RANGE,
     readHead,
     REORG_RESCAN_DEPTH,
@@ -85,31 +86,45 @@ export function _resetIndex() {
     index = null;
     load = null;
     rejectedId = null;
+    underWay.clear();
 }
 
 /** Whether `state` goes further past `head` than a reorg reaches. */
 const isTooFar = (state, head) =>
     state?.lastIndexedBlock > head + REORG_RESCAN_DEPTH;
 
+// The indexes that loads are building now: { lastBlock, wallet, isTooFar }.
+const underWay = new Set();
+
 // Item history and `/activity/` read the head too. An index too far past it is
 // forgotten for good, and so is the copy it was stored as: once the chain has caught
-// up, both would look right. A wallet's node may be behind, so it decides only about
-// its own index, which is not stored.
+// up, both would look right. The same goes for one that is still being built. A
+// wallet's node may be behind, so it decides only about its own index, which is not
+// stored.
 watchHeads((provider, head) => {
     const ownRpc = retriesItself(provider);
-    if (
-        index &&
-        isTooFar(index.state, head) &&
-        (ownRpc || index.wallet === provider)
-    ) {
-        if (!index.wallet && index.storedId) {
-            rejectedId = index.storedId;
+    const isRejected = (lastBlock, wallet) =>
+        lastBlock > head + REORG_RESCAN_DEPTH &&
+        (ownRpc || wallet === provider);
+    underWay.forEach((built) => {
+        built.isTooFar ||= isRejected(built.lastBlock, built.wallet);
+    });
+    if (index && isRejected(index.state.lastIndexedBlock, index.wallet)) {
+        if (!index.wallet) {
             // Now, because this tab may be closed before it loads the index again.
-            readStoredIndex(ownRpc, rejectedId);
+            rejectStored(index.storedId);
         }
         index = null;
     }
 });
+
+/** Delete the stored copy with this id, and never use it here. */
+async function rejectStored(id) {
+    if (id) {
+        rejectedId = id;
+        await readStoredIndex(true, id);
+    }
+}
 
 /**
  * The index, current to the head block it reports.
@@ -270,10 +285,27 @@ async function startingPoint(readProvider, progress = () => {}) {
  * stored: a tab whose node is behind cannot tell whether what it holds is still
  * on the chain. `progress` is called as answers arrive, and throws once another
  * tab has taken over the scan. `isOutdated` says whether another tab has stored an
- * index since `start` was read.
+ * index since `start` was read. Fails, for `repeatScan`, if the head turns out to be
+ * false meanwhile.
  */
 async function extend(start, readProvider, keep, progress) {
+    const built = {
+        lastBlock: Math.max(start.headBlock, start.state.lastIndexedBlock ?? 0),
+        // Nothing else continues a wallet's index: see `startingPoint`.
+        wallet: retriesItself(readProvider) ? null : readProvider,
+        isTooFar: false,
+    };
+    underWay.add(built);
+    try {
+        return await build(built, start, readProvider, keep, progress);
+    } finally {
+        underWay.delete(built);
+    }
+}
+
+async function build(built, start, readProvider, keep, progress) {
     const { headBlock } = start;
+    const { wallet } = built;
     let { state: next } = start;
     // A copy, because `resolveFormats` adds to it: `start` can be the index of a
     // load through our own RPC, and this one may use a wallet's.
@@ -317,8 +349,9 @@ async function extend(start, readProvider, keep, progress) {
     next = await resolveSettlements(next, readProvider, progress);
 
     progress();
-    // Nothing else continues a wallet's index: see `startingPoint`.
-    const wallet = retriesItself(readProvider) ? null : readProvider;
+    if (built.isTooFar) {
+        throw headFellBack();
+    }
     // Shown now, but asked for again by the next load, here or after a reload.
     const state = withoutEarlyReads(next);
     const own = { state, storedId: start.storedId, wallet, formats };
@@ -328,6 +361,11 @@ async function extend(start, readProvider, keep, progress) {
         const result = await storeIndex(state, start.storedId);
         own.storedId = result.storedId;
         isOutdated = result.overtaken;
+        if (built.isTooFar) {
+            // `watchHeads` forgot this tab's index, but could not know this copy yet.
+            await rejectStored(own.storedId);
+            throw headFellBack();
+        }
     }
     return { state: next, formats, headBlock, isOutdated };
 }

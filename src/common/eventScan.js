@@ -202,7 +202,7 @@ export async function readHead(provider) {
     });
     logsOf(provider).forEach((last) => {
         for (let entry = last; entry; entry = entry.previous) {
-            entry.pass.isTooFar ||= entry.toBlock > head + REORG_RESCAN_DEPTH;
+            entry.pass.isTooFar ||= entry.scannedTo > head + REORG_RESCAN_DEPTH;
         }
     });
     headWatcher?.(provider, head);
@@ -215,6 +215,15 @@ let headWatcher = null;
 export function watchHeads(watcher) {
     headWatcher = watcher;
 }
+
+/** What a scan up to a false head fails with, for `repeatScan`. */
+export const headFellBack = () =>
+    Object.assign(
+        new Error(
+            "The RPC's block height went back, so the events could not be read. Try again in a minute."
+        ),
+        { headFellBack: true }
+    );
 
 /** Scans in one load before the last one's result, or error, is final. */
 const MAX_SCANS = 3;
@@ -329,7 +338,7 @@ function lastGoodEntry(cache, key, toBlock) {
     while (
         entry &&
         (entry.pass.isTooFar ||
-            entry.toBlock > toBlock + REORG_RESCAN_DEPTH ||
+            entry.scannedTo > toBlock + REORG_RESCAN_DEPTH ||
             (entry.pass.ended ? entry.pass.failed : isAbandoned(entry.pass)))
     ) {
         entry = entry.previous;
@@ -392,23 +401,20 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
 
     let started = [];
     // Only the end of the scan got no answer, so the next one need not start again.
-    const keepWhatWasRead = () =>
-        started.forEach((entry, i) => {
-            if (pass.read && cache.get(keys[i]) === entry) {
-                cache.set(keys[i], {
-                    ...entry,
-                    toBlock: pass.read.toBlock,
-                    previous: null,
-                    pass: {
-                        ...pass,
-                        waiting: new Set(),
-                        ended: true,
-                        failed: false,
-                    },
-                    promise: Promise.resolve(pass.read.lists[i]),
-                });
-            }
-        });
+    // `scannedTo` stays: if that head was false, so may the end of these logs be.
+    const keepWhatWasRead = ({ toBlock, lists }) =>
+        started.forEach((entry, i) =>
+            Object.assign(entry, {
+                toBlock,
+                previous: null,
+                promise: Promise.resolve(lists[i]),
+                pass: {
+                    waiting: new Set(),
+                    ended: true,
+                    isTooFar: pass.isTooFar,
+                },
+            })
+        );
     const events = fetchContractEvents(
         targets,
         toBlock,
@@ -419,7 +425,9 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     )
         .catch((error) => {
             pass.failed = true;
-            keepWhatWasRead();
+            if (pass.read) {
+                keepWhatWasRead(pass.read);
+            }
             throw error;
         })
         .finally(() => {
@@ -434,6 +442,7 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
             fromBlock: targets[i].fromBlock,
             isScan: rescanTail,
             toBlock,
+            scannedTo: toBlock,
             previous: entries[i],
             pass,
         };
@@ -506,12 +515,7 @@ async function fetchContractEvents(
     };
     const endIfTooFar = () => {
         if (pass.isTooFar) {
-            throw Object.assign(
-                new Error(
-                    "The RPC's block height went back, so the events could not be read. Try again in a minute."
-                ),
-                { headFellBack: true }
-            );
+            throw headFellBack();
         }
     };
     const read = (ranges) =>

@@ -5,6 +5,7 @@ const {
     blockRanges,
     checkRunningScans,
     queryFilterChunked,
+    readHead,
     scanContracts,
     topicsMatch,
     _resetLogCache,
@@ -561,11 +562,13 @@ test("scanContracts: a scan stopped by its caller goes on for the reads that wai
 
 test("scanContracts: a scan stopped while it waits for another one sends nothing", async () => {
     _resetLogCache();
-    const c = fakeContract(HEAD_AT_AUDIT + 1, [log(10, SIG_A)]);
+    // Ten more ranges, all of which it could send at once.
+    const further = HEAD_AT_AUDIT + 1000010;
+    const c = fakeContract(further, [log(10, SIG_A)]);
     const history = queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
     const scan = scanContracts(
         [{ contract: c, fromBlock: 0 }],
-        HEAD_AT_AUDIT + 1,
+        further,
         () => {
             throw new Error("taken over");
         }
@@ -573,6 +576,64 @@ test("scanContracts: a scan stopped while it waits for another one sends nothing
     await assert.rejects(scan, { message: "taken over" });
     assert.equal((await history).length, 1);
     assert.equal(c.asked.length, 148);
+});
+
+test("scanContracts: what was read for a false head stays out of a later scan, though it ends lower", async () => {
+    _resetLogCache();
+    const logs = [log(10, SIG_A)];
+    const c = fakeContract(HEAD_AT_AUDIT, logs);
+    const scanTo = (toBlock) =>
+        scanContracts([{ contract: c, fromBlock: 0 }], toBlock);
+    const { send } = c.provider;
+    c.provider.send = async () => {
+        throw unanswered();
+    };
+    // All but its last range, which starts 300 blocks past the end of the chain.
+    await assert.rejects(scanTo(HEAD_AT_AUDIT + 100301), {
+        code: "SERVER_ERROR",
+    });
+
+    c.provider.send = send;
+    c.provider.head = HEAD_AT_AUDIT + 400;
+    logs.push(log(HEAD_AT_AUDIT + 10, SIG_B));
+    const [events] = await scanTo(HEAD_AT_AUDIT + 400);
+    assert.equal(events.length, 2);
+});
+
+test("scanContracts: a lower head read during the last range ends the scan", async () => {
+    _resetLogCache();
+    const falseHead = HEAD_AT_AUDIT + 1000;
+    const c = fakeContract(falseHead, [log(10, SIG_A)]);
+    const { getLogs } = c.provider;
+    c.provider.getLogs = async (params) => {
+        if (params.toBlock === falseHead) {
+            c.provider.head = HEAD_AT_AUDIT;
+            await readHead(c.provider);
+        }
+        return getLogs(params);
+    };
+    await assert.rejects(
+        scanContracts([{ contract: c, fromBlock: 0 }], falseHead),
+        { headFellBack: true }
+    );
+});
+
+test("scanContracts: a scan checks its own head too, though another one took its place", async () => {
+    for (const [ahead, isGood] of [
+        [128, true],
+        [129, false],
+    ]) {
+        _resetLogCache();
+        const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
+        const scan = scanContracts(
+            [{ contract: c, fromBlock: 0 }],
+            HEAD_AT_AUDIT + ahead
+        );
+        const history = queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT - 1);
+        if (isGood) await scan;
+        else await assert.rejects(scan, { headFellBack: true });
+        assert.equal((await history).length, 1);
+    }
 });
 
 test("scanContracts: a finished scan is built on, also when its caller has stopped since", async () => {

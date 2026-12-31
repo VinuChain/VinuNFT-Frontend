@@ -197,12 +197,14 @@ the next scan reads the last 128 again anyway. Item history and `/activity/` fol
 same rule (`repeatScan`).
 
 If the RPC does not answer that second read, or the last range, the load fails and
-nothing is stored, but the tab keeps the logs below that range for the next scan.
+nothing is stored, but the tab keeps the logs below that range for the next scan. If
+the first head turns out to be false, they are dropped with it.
 
 **What was read up to a false head stays rejected,** even when the chain gets there
 later. Once our RPC gives a head more than 128 blocks below them, the tab's logs and its
 index are not used again, and the stored copy of that index is deleted. That holds
-whichever page of the tab reads the head. A tab that has not loaded the index finds out
+whichever page of the tab reads the head. If it happens while an index is being built
+or stored, that index is dropped and scanned again. A tab that has not loaded the index finds out
 about a stored copy only when it does.
 
 A load reads the store first and the chain's head after. "Its own" is the index the
