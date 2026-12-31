@@ -214,9 +214,9 @@ export default function Header() {
                         type="button"
                         className="button is-small mt-2"
                         // The connected wallet, not whatever the page has
-                        // injected: Web3Modal also serves Frame and other
-                        // non-injected wallets, where the injected object is
-                        // absent or is a different wallet entirely.
+                        // injected: SafePal can be beside another wallet,
+                        // where the injected object is absent or is that other
+                        // wallet.
                         onClick={() =>
                             switchToVinuChain(walletProvider?.provider)
                         }

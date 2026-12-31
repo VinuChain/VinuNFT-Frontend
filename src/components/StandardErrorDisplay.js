@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
 import { standardErrorState } from "../common/error";
 import { keepInViewNextFrame } from "../common/keepInView";
@@ -124,11 +124,21 @@ function PageError({ message, onClose }) {
     );
 }
 
-export default function StandardErrorDisplay() {
+/**
+ * An error stays when the visitor goes to another page, which can then fail in
+ * the same way. `pageMessage` is what that page says itself: the same words are
+ * not shown twice.
+ */
+export default function StandardErrorDisplay({ pageMessage }) {
     const [standardError, setStandardError] =
         useRecoilState(standardErrorState);
 
-    return standardError ? (
+    const isRepeated = Boolean(standardError) && standardError === pageMessage;
+    useEffect(() => {
+        if (isRepeated) setStandardError(null);
+    }, [isRepeated]);
+
+    return standardError && !isRepeated ? (
         <PageError
             message={standardError}
             onClose={() => setStandardError(null)}

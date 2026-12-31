@@ -127,7 +127,7 @@ build.
   build resolves neither, so it is not in the browser bundle. The functions in
   `src/api/` load it through ethers but never open a `WebSocketProvider`.
 
-### `eth-provider` — 5
+### `eth-provider` — 5 (removed on 2027-01-01, see the end)
 
 `ws` high x2 + moderate x1, `cookiejar` moderate x1 (via `xhr2-cookies`), `uuid`
 moderate x1. All are the Node transport half of the package; the browser build
@@ -563,3 +563,14 @@ confirmed both versions. Neither package added a dependency.
 
 The same check then counted 9 low, 23 moderate, 22 high and 0 critical
 entries. The manifest and audit limits are unchanged.
+
+## 2027-01-01: `eth-provider` removed
+
+`eth-provider` was there only for the wallet picker's Frame option. That option
+connected to `127.0.0.1:1248`, which the content security policy does not
+allow, so it never worked on the site. Frame's browser extension is an injected
+wallet and connects like MetaMask, without the package.
+
+`ethereum-provider`, `oboe`, `http-https`, `xhr2-cookies` and `cookiejar` went
+with it. No open advisory was on these, so the counts and the baseline stay as
+they are. `ws` and `uuid` stay for their other parents.

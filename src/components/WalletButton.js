@@ -8,9 +8,9 @@ import {
     useWalletProvider,
 } from "../common/provider";
 import config from "../config";
-import ethProvider from "eth-provider";
-import { useRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
+import { useSetRecoilState } from "recoil";
+import { toast } from "react-toastify";
+import { standardErrorState } from "../common/error";
 import { safePalProviderOptions } from "../common/safepal";
 import { useReturnFocus } from "../common/returnFocus";
 import { enterWalletPicker } from "../common/walletPickerKeyboard";
@@ -21,6 +21,18 @@ import {
     requestAccountPicker,
 } from "../common/accountPicker";
 
+const NO_WALLET =
+    "No wallet found. Install MetaMask (metamask.io) or SafePal " +
+    "(safepal.com), then reload this page. On a phone, open this page in the " +
+    "wallet app's browser.";
+
+const NOT_CONNECTED =
+    "Your wallet did not connect. Unlock it, look for a request that is " +
+    "already open in it, then try again.";
+
+// What Web3Modal rejects with when the visitor closes the picker.
+const PICKER_CLOSED = "Modal closed by user";
+
 /**
  * Where the page drops the button once a wallet is connected, `focusAfter` is a
  * ref to what gets its focus.
@@ -28,7 +40,7 @@ import {
 export default function WalletButton({ focusAfter }) {
     const [, setReadProvider] = useReadProvider();
     const [walletProvider, setWalletProvider] = useWalletProvider();
-    const [, setStandardError] = useRecoilState(standardErrorState);
+    const setStandardError = useSetRecoilState(standardErrorState);
 
     const button = useReturnFocus(focusAfter);
 
@@ -43,12 +55,6 @@ export default function WalletButton({ focusAfter }) {
             leavePage();
         };
     }, []);
-
-    const providerOptions = {
-        frame: {
-            package: ethProvider,
-        },
-    };
 
     /**
      * Read through the wallet only while it is on VinuChain; otherwise keep the
@@ -85,6 +91,19 @@ export default function WalletButton({ focusAfter }) {
             currentTarget.focus({ preventScroll: true });
         }
 
+        // SafePal is added per click: it is often only on
+        // window.safepalProvider, which Web3Modal's injected entry never
+        // reads. See common/safepal.js.
+        const providerOptions = safePalProviderOptions();
+        const hasWallet =
+            window.ethereum ||
+            window.web3 ||
+            Object.keys(providerOptions).length > 0;
+        if (!hasWallet) {
+            setStandardError(NO_WALLET);
+            return;
+        }
+
         // The wallet the page is using now, if any. Picking it again below is a
         // request for a different account of it.
         const previousWallet = walletProvider?.provider;
@@ -100,19 +119,14 @@ export default function WalletButton({ focusAfter }) {
         const web3Modal = new Web3Modal({
             network: config.networks.main.chainId,
             cacheProvider: false,
-            // SafePal is added per click: it is often only on
-            // window.safepalProvider, which Web3Modal's injected entry never
-            // reads. See common/safepal.js.
-            providerOptions: {
-                ...providerOptions,
-                ...safePalProviderOptions(),
-            },
+            providerOptions,
             disableInjectedProvider: false,
         });
         // Force to prompt wallet selection
         web3Modal.clearCachedProvider();
 
         let wallet;
+        let newProvider;
 
         try {
             const connecting = web3Modal.connect();
@@ -120,18 +134,30 @@ export default function WalletButton({ focusAfter }) {
             if (web3Modal.show)
                 picker.current = enterWalletPicker(currentTarget, focusAfter);
             wallet = await connecting;
+            newProvider = createWalletProvider(wallet);
         } catch (e) {
-            if (e?.message) {
-                setStandardError(formatError(e));
-            } else {
-                // Some wallets reject the promise without actually throwing an error.
-                // In this situation we fail silently.
-                console.log(e);
-            }
+            // Web3Modal drops the wallet's own error, so there is no reason to
+            // give.
+            console.log(e);
+            if (e !== PICKER_CLOSED) setStandardError(NOT_CONNECTED);
             return;
         } finally {
             picker.current?.leave();
             picker.current = null;
+        }
+
+        // Some wallets answer the request without an account, e.g. while they
+        // are locked.
+        const isNewWallet = !isSameWallet(wallet, previousWallet);
+        if (isNewWallet) {
+            const accounts = await newProvider.listAccounts().catch((e) => {
+                console.log(e);
+                return [];
+            });
+            if (accounts.length === 0) {
+                setStandardError(NOT_CONNECTED);
+                return;
+            }
         }
 
         setStandardError(null);
@@ -207,8 +233,7 @@ export default function WalletButton({ focusAfter }) {
         // user can see, so re-picking it would change nothing. Ask it for its
         // account picker; see common/accountPicker.js. A different wallet has
         // just been through its own connection prompt instead.
-        const newProvider = createWalletProvider(wallet);
-        if (isSameWallet(wallet, previousWallet)) {
+        if (!isNewWallet) {
             const session = currentWalletProvider();
             await requestAccountPicker(wallet);
             // The picker can also end the connection: the user may remove this
@@ -231,6 +256,14 @@ export default function WalletButton({ focusAfter }) {
         }
 
         setWalletProvider(newProvider);
+        // The menu of a narrow page is closed by now, with the button in it.
+        // The bridge page says it in its form.
+        if (isNewWallet && !focusAfter && !currentTarget.offsetParent) {
+            toast.success("Wallet connected", {
+                position: "bottom-right",
+                toastId: "wallet-connected",
+            });
+        }
         await readThrough(newProvider);
     };
 

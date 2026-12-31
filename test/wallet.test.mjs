@@ -30,7 +30,8 @@ async function openPage(path = "/", walletOptions = {}, rpc = {}, options = {}) 
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    await installMockWallet(page, walletOptions);
+    // Null for a browser without a wallet.
+    if (walletOptions) await installMockWallet(page, walletOptions);
     await routeOffline(page, origin, { rpc });
     await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
@@ -229,7 +230,6 @@ test("declining the connection leaves the app usable and still offering to conne
     const { page, context, errors } = await openPage("/", { reject: ["eth_requestAccounts"] });
     try {
         await page.locator("button", { hasText: /connect wallet/i }).first().click();
-        await page.locator("text=Connect to your MetaMask Wallet").first().click();
         // The refusal the app has to survive is the answer to this request.
         await waitForWalletCalls(page, "eth_requestAccounts", 1);
 
@@ -702,7 +702,7 @@ const walletButton = (page) =>
 const menuButton = (page) => page.locator(".vinunft-header__burger");
 
 /**
- * A page that offers MetaMask, Frame and SafePal, with a page error open if
+ * A page that offers MetaMask and SafePal, with a page error open if
  * asked. `chainId` is the network of both injected wallets.
  */
 async function openWithPicker(viewport, { path = "/", error, chainId } = {}) {
@@ -767,8 +767,10 @@ async function openPicker(page, { key } = {}) {
     } else {
         await button.click();
     }
-    await pickerOptions(page).nth(2).waitFor();
+    await pickerOptions(page).nth(1).waitFor();
 }
+
+const pageError = (page) => page.locator(".standard-error-body");
 
 const pickerClosed = (page) =>
     pickerOptions(page).first().waitFor({ state: "hidden", timeout: 5000 });
@@ -819,7 +821,7 @@ async function focusIsBack(page) {
     await walletButton(page).waitFor({ state: "hidden" });
 }
 
-/** Run a check on a page with the three wallets, and close it. */
+/** Run a check on a page with the two wallets, and close it. */
 const pickerTest = (name, viewport, options, check) =>
     test(name, { skip: !hasBuild }, async () => {
         const { page, context, errors } = await openWithPicker(viewport, options);
@@ -883,6 +885,8 @@ for (const viewport of [PHONE, DESKTOP]) {
             await close();
             await pickerClosed(page);
             await focusIsBack(page);
+            // Changing one's mind is not an error.
+            assert.equal(await pageError(page).count(), 0);
         }
     });
 }
@@ -922,8 +926,8 @@ const KEYBOARD = {
     "keeps Tab on its controls, with a focus ring": async (page) => {
         await openPicker(page, { key: "Enter" });
         for (const [key, order] of [
-            ["Tab", [1, 2, 3, 0, 1]],
-            ["Shift+Tab", [0, 3, 2, 1, 0]],
+            ["Tab", [1, 2, 0, 1]],
+            ["Shift+Tab", [0, 2, 1, 0]],
         ]) {
             for (const at of order) {
                 await page.keyboard.press(key);
@@ -993,7 +997,6 @@ const KEYBOARD = {
         assert.equal(await dialog.getAttribute("aria-modal"), "true");
         for (const name of [
             "MetaMask Connect to your MetaMask Wallet",
-            "Frame Connect with your Frame account",
             "SafePal Connect to your SafePal Wallet",
             "Close",
         ]) {
@@ -1048,11 +1051,11 @@ for (const key of ["Enter", "Space"]) {
         assert.equal(await pickerOptions(page).first().isVisible(), false);
         // The next press works.
         await page.keyboard.press(key);
-        await pickerOptions(page).nth(2).waitFor();
+        await pickerOptions(page).nth(1).waitFor();
     });
 }
 
-pickerTest("a wallet that refuses closes the picker and connects nothing", PHONE, {}, async (page) => {
+pickerTest("a wallet that refuses closes the picker, says so and connects nothing", PHONE, {}, async (page) => {
     await page.evaluate(() => {
         window.ethereum.request = async () => {
             throw Object.assign(new Error("User rejected"), { code: 4001 });
@@ -1062,7 +1065,7 @@ pickerTest("a wallet that refuses closes the picker and connects nothing", PHONE
     await page.keyboard.press("Enter");
     await pickerClosed(page);
     await focusIsBack(page);
-    assert.match(await walletButton(page).textContent(), /Connect Wallet/);
+    await saysNotConnected(page);
 });
 
 test("Enter held on Connect Wallet leaves the menu closed when no picker opens", { skip: !hasBuild }, async () => {
@@ -1090,7 +1093,7 @@ test("Enter held on Connect Wallet leaves the menu closed when no picker opens",
 pickerTest("Enter held on a wallet presses nothing when Shift+Tab is let go", DESKTOP, {}, async (page) => {
     await openPicker(page, { key: "Enter" });
     await page.keyboard.press("Tab");
-    await focusIsOn(page, 1, "Tab to reach Frame");
+    await focusIsOn(page, 1, "Tab to reach SafePal");
     await page.keyboard.down("Shift");
     await page.keyboard.down("Tab");
     await focusIsOn(page, 0, "Shift+Tab to reach MetaMask");
@@ -1104,7 +1107,7 @@ pickerTest("Enter held on a wallet presses nothing when Shift+Tab is let go", DE
     assert.equal(await pickerOptions(page).first().isVisible(), false);
     // Let go, it works again.
     await page.keyboard.press("Enter");
-    await pickerOptions(page).nth(2).waitFor();
+    await pickerOptions(page).nth(1).waitFor();
 });
 
 for (const viewport of [PHONE, DESKTOP]) {
@@ -1128,7 +1131,7 @@ async function askSafePal(page) {
     });
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Shift+Tab");
-    await focusIsOn(page, 2, "Shift+Tab to reach SafePal");
+    await focusIsOn(page, 1, "Shift+Tab to reach SafePal");
     await page.keyboard.press("Enter");
     await page.evaluate(() => {
         const prompt = document.createElement("button");
@@ -1204,7 +1207,7 @@ for (const viewport of [
     pickerTest(`Close and the focused wallet are in view at ${viewport.width}x${viewport.height}`, viewport, {}, async (page) => {
         await openPicker(page);
         const close = page.getByRole("button", { name: "Close", exact: true });
-        for (let at = 0; at < 3; at++) {
+        for (let at = 0; at < 2; at++) {
             await focusIsOn(page, at, `the focus to reach wallet ${at + 1}`);
             assert.equal(await coveredBy(close), null);
             const card = await page.locator(".web3modal-modal-card").boundingBox();
@@ -1263,7 +1266,7 @@ pickerTest("a wallet that was asked can answer after going back a page", PHONE, 
 
 test("going back from one address to another closes the picker", { skip: !hasBuild }, async () => {
     const address = (digit) => `/address/?address=0x${digit.repeat(40)}`;
-    const { page, context } = await openPage(address("1"), {}, {}, { viewport: DESKTOP });
+    const { page, context } = await openWithPicker(DESKTOP, { path: address("1") });
     try {
         // The page has no link to another address.
         await page.evaluate((to) => window.___navigate(to), address("2"));
@@ -1363,3 +1366,194 @@ test("the bridge page's own button passes the focus on where a click does not fo
         await context.close();
     }
 });
+
+test("an error that the next page has too is shown once", { skip: !hasBuild }, async () => {
+    const { page, context } = await openPage("/media/", null, {}, { viewport: DESKTOP });
+    try {
+        await page.route("https://rpc.vinuchain.org/**", (route) => route.abort());
+        await page.locator(".vinunft-header__home").click();
+        await pageError(page).waitFor();
+        const message = await pageError(page).textContent();
+        await page.locator(".vinunft-header__menu a", { hasText: "Activity" }).click();
+        const own = page.locator(".nft-scan-error");
+        await own.waitFor();
+        assert.equal(await own.textContent(), `Activity could not be loaded: ${message}`);
+        assert.equal(await pageError(page).count(), 0);
+
+        // Another error is still shown.
+        await pressConnect(page);
+        await pageError(page).filter({ hasText: /^No wallet found/ }).waitFor();
+        assert.equal(await own.count(), 1);
+    } finally {
+        await context.close();
+    }
+});
+
+// --- No wallet, or one that does not connect ----------------------------------
+
+const VISITORS = {
+    "on a phone": { viewport: PHONE, userAgent: IPHONE },
+    "in a narrow window": { viewport: PHONE },
+    "on a computer": { viewport: DESKTOP },
+};
+
+const pressConnect = async (page) => {
+    if (await menuButton(page).isVisible()) await menuButton(page).click();
+    await walletButton(page).click();
+};
+
+/** The page shows this error, and does not look connected. */
+async function saysError(page, message) {
+    await pageError(page).filter({ hasText: message }).waitFor({ timeout: 5000 });
+    const alert = page.getByRole("alert").filter({ has: pageError(page) });
+    assert.equal(await alert.count(), 1);
+    assert.equal(await coveredBy(page.locator(".message-body", { has: alert })), null);
+    // All of it, without a button to show the rest.
+    assert.equal(await page.locator(".page-error__toggle").count(), 0);
+    // Bounded: staying disconnected is the absence of a change.
+    await page.waitForTimeout(300);
+    assert.equal(await walletButton(page).textContent(), "Connect Wallet");
+    assert.equal(await page.locator(".is-connected").count(), 0);
+    assert.equal(await page.locator(".Toastify__toast").count(), 0);
+}
+
+const saysNotConnected = (page) => saysError(page, /^Your wallet did not connect\. /);
+
+for (const [who, options] of Object.entries(VISITORS)) {
+    for (const path of who === "in a narrow window" ? ["/"] : [
+        "/",
+        "/activity/",
+        `/address/?address=${TEST_ACCOUNT}`,
+        "/bridge/",
+        "/marketplace/",
+        "/media/",
+        "/mint/",
+        "/nft/?type=image&id=1",
+        "/vault/",
+    ]) {
+        test(`without a wallet, ${path.split("?")[0]} says how to get one ${who}`, { skip: !hasBuild }, async () => {
+            const { page, context, errors } = await openPage(path, null, {}, options);
+            const local = [];
+            for (const event of ["request", "websocket"]) {
+                page.on(event, (one) => /:1248/.test(one.url()) && local.push(one.url()));
+            }
+            try {
+                // These two can still put up an error of their own.
+                if (/^\/(nft|$)/.test(path)) await waitForQuiet(page);
+                await pressConnect(page);
+                await saysError(page, /^No wallet found\. .*metamask\.io.*safepal\.com.*On a phone/);
+                assert.equal(await pickerOptions(page).count(), 0);
+                // Frame's own connection, which the page does not allow.
+                assert.deepEqual(local, []);
+                assert.deepEqual(errors, []);
+            } finally {
+                await context.close();
+            }
+        });
+    }
+
+    for (const [problem, answers] of Object.entries({
+        "refuses to connect": { eth_requestAccounts: "refuse" },
+        "answers without an account": { eth_requestAccounts: [], eth_accounts: [] },
+        "cannot give its accounts": { eth_accounts: "refuse" },
+    })) {
+        test(`a wallet that ${problem} leaves an error and no connection ${who}`, { skip: !hasBuild }, async () => {
+            const { page, context, errors } = await openPage("/", {}, {}, options);
+            try {
+                await page.evaluate((answers) => {
+                    const { request } = window.ethereum;
+                    window.__recover = () => (window.ethereum.request = request);
+                    window.ethereum.request = async (call) => {
+                        const answer = answers[call.method];
+                        if (answer === "refuse") {
+                            throw Object.assign(new Error("User rejected"), { code: 4001 });
+                        }
+                        return answer ?? request(call);
+                    };
+                }, answers);
+                await pressConnect(page);
+                await saysNotConnected(page);
+                // It listens to nothing the wallet says later.
+                await emit(page, "chainChanged", "0xcf");
+                await emit(page, "accountsChanged", [TEST_ACCOUNT]);
+                await saysNotConnected(page);
+
+                await page.evaluate(() => window.__recover());
+                await pressConnect(page);
+                await isConnected(page);
+                await pageError(page).waitFor({ state: "detached" });
+                assert.deepEqual(errors, []);
+            } finally {
+                await context.close();
+            }
+        });
+    }
+
+    test(`a page that connects without a picker says so ${who}`, { skip: !hasBuild }, async () => {
+        const { page, context, errors } = await openPage("/", {}, {}, options);
+        try {
+            const isNarrow = await menuButton(page).isVisible();
+            await pressConnect(page);
+            await isConnected(page);
+            const toast = page.getByRole("alert").filter({ hasText: "Wallet connected" });
+            if (isNarrow) {
+                await toast.waitFor({ timeout: 5000 });
+                await waitUntil(async () => (await coveredBy(toast)) === null, {
+                    timeout: 5000,
+                    label: "the message to be in sight",
+                });
+                assert.equal(await coveredBy(menuButton(page)), null);
+                assert.equal(await menuButton(page).getAttribute("aria-expanded"), "false");
+            } else {
+                // The button that says it is in sight.
+                assert.equal(await coveredBy(walletButton(page)), null);
+                await page.waitForTimeout(300);
+                assert.equal(await toast.count(), 0);
+            }
+            assert.equal(await pickerOptions(page).first().isVisible(), false);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    });
+
+    test(`Frame's extension connects like any other wallet ${who}`, { skip: !hasBuild }, async () => {
+        // A stand-in for it: an injected wallet with Frame's flag.
+        const { page, context, errors } = await openPage("/", {}, {}, options);
+        try {
+            await page.evaluate(() => {
+                delete window.ethereum.isMetaMask;
+                window.ethereum.isFrame = true;
+            });
+            await pressConnect(page);
+            await isConnected(page);
+            assert.equal(await page.locator(".vinunft-wallet__status.is-connected").count(), 1);
+            assert.equal(await pageError(page).count(), 0);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    });
+}
+
+for (const viewport of [PHONE, DESKTOP]) {
+    pickerTest(`a second wallet that refuses leaves the first one connected at ${viewport.width} px`, viewport, {}, async (page) => {
+        await openPicker(page);
+        await pickerOptions(page).first().click();
+        await isConnected(page);
+        await page.evaluate(() => {
+            window.safepalProvider.request = async () => {
+                throw Object.assign(new Error("User rejected"), { code: 4001 });
+            };
+        });
+        await openPicker(page);
+        await pickerOptions(page).filter({ hasText: "SafePal" }).click();
+        await pickerClosed(page);
+        await pageError(page).filter({ hasText: /did not connect/ }).waitFor({ timeout: 5000 });
+        assert.equal(await walletButton(page).textContent(), "Change Wallet");
+        // The page still follows the first wallet.
+        await emit(page, "accountsChanged", []);
+        await waitForUnconnectedHeader(page);
+        assert.equal(await page.locator(".is-connected").count(), 0);
+    });
+}

@@ -805,11 +805,12 @@ export const waitForHydration = (page) =>
  * picker, so the picker is optional.
  */
 export async function pickInjectedWallet(page) {
-    const picker = page.locator("text=Connect to your MetaMask Wallet").first();
-    await picker
-        .waitFor({ state: "visible", timeout: 2000 })
-        .then(() => picker.click())
-        .catch(() => {});
+    const option = page.locator("text=Connect to your MetaMask Wallet").first();
+    const connected = page.locator(".vinunft-wallet__status.is-connected").first();
+    await Promise.any([
+        option.waitFor({ timeout: 2000 }).then(() => option.click()),
+        connected.waitFor({ state: "attached", timeout: 2000 }),
+    ]).catch(() => {});
 }
 
 /**

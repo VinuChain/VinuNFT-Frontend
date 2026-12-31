@@ -3,6 +3,7 @@ import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import Skeleton from "react-loading-skeleton";
 import { Header, NFTCard } from "../components";
+import StandardErrorDisplay from "../components/StandardErrorDisplay";
 import Address from "../components/Address";
 import {
     loadAddressProfileNfts,
@@ -141,6 +142,7 @@ export default function AddressPage({ location }) {
                 <title>Address - VinuNFT</title>
             </Helmet>
             <Header />
+            <StandardErrorDisplay pageMessage={error} />
             <main className="vinunft-page">
                 {routeKnown && !isValidAddress ? (
                     <p className="notification is-danger">

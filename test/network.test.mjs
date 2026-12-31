@@ -80,8 +80,8 @@ test("no wallet present is a false, not a crash", async () => {
 });
 
 test("the wrong-network button switches the wallet that is actually connected", () => {
-    // WalletButton connects through Web3Modal, which also serves non-injected
-    // wallets such as Frame. `window.ethereum` is then absent, or it is a
+    // WalletButton also connects SafePal where it is only on
+    // `window.safepalProvider`. `window.ethereum` is then absent, or it is a
     // DIFFERENT wallet: the button either did nothing or switched an unrelated
     // wallet while the connected one stayed on the wrong chain. The bridge flow
     // already passes `walletProvider.provider`; this is the same seam.

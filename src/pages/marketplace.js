@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Helmet } from "react-helmet";
 import { ethers } from "ethers";
 import { Header } from "../components";
+import StandardErrorDisplay from "../components/StandardErrorDisplay";
 import Address from "../components/Address";
 import RoutingLink from "../components/RoutingLink";
 import { lag } from "../common/indexer";
@@ -351,6 +352,7 @@ export default function Marketplace() {
                 <title>Marketplace - VinuNFT</title>
             </Helmet>
             <Header />
+            <StandardErrorDisplay pageMessage={error} />
             <main className="vinunft-page">
                 <section className="vinunft-page__header">
                     <p className="vinunft-page__eyebrow">
