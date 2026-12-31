@@ -198,6 +198,14 @@ function logsOf(provider) {
 /** A lower head than this is no answer: the contracts were there already. */
 const LOWEST_HEAD = Math.min(...Object.values(config.firstBlocks.v1));
 
+/**
+ * How far below a head the RPC must be able to show a block. Nodes behind one RPC can
+ * be a few blocks apart. What is accepted here is lost from REORG_RESCAN_DEPTH: after a
+ * head that was this much too high, the next scan reads that many fewer real blocks
+ * again. So it is far smaller.
+ */
+const HEAD_TOLERANCE = 16;
+
 /** Heads that `readHead` tries before it gives up. */
 const MAX_HEADS = 3;
 
@@ -206,9 +214,9 @@ const MAX_HEADS = 3;
  *
  * The RPC answers for blocks it does not have with no logs and no error. A scan to a
  * head that is too high would leave out for good what those blocks hold later. So a
- * head counts only if the RPC can show the block REORG_RESCAN_DEPTH below it: the
- * next scan reads everything after that block again. Nothing that is kept, stored or
- * shared can then have such a gap, whatever heads the RPC gives later.
+ * head counts only if the RPC can show the block HEAD_TOLERANCE below it: the next
+ * scan reads everything after that block again, and at least 112 real blocks. So
+ * nothing that is kept, stored or shared keeps such a gap once a scan has gone past it.
  *
  * ethers' `getBlockNumber` never returns less than it did before, so this asks for the
  * number itself. `getNetwork` is its check that a wallet has not switched chains.
@@ -222,7 +230,7 @@ export async function readHead(provider, onAnswer = () => {}) {
                 await provider.send("eth_blockNumber", [])
             ).toNumber();
             onAnswer();
-            const shown = Math.max(0, head - REORG_RESCAN_DEPTH);
+            const shown = Math.max(0, head - HEAD_TOLERANCE);
             const block = await provider.send("eth_getBlockByNumber", [
                 hexBlock(shown),
                 false,
@@ -321,14 +329,15 @@ function dropOldTails(cache, address) {
  *
  * Neither can one that went further past `toBlock` than a reorg reaches: the blocks
  * in between may be gone, or this RPC is too far behind to tell. Nor one that is due
- * to be read again.
+ * to be read again. That goes by `readTo`, the last block its logs were ever read to:
+ * a scan to a slightly lower head must not make them look older.
  */
 function lastGoodEntry(cache, key, toBlock) {
     let entry = cache.get(key);
     while (
         entry &&
         (entry.toBlock > toBlock + REORG_RESCAN_DEPTH ||
-            isDue(entry.toBlock, toBlock) ||
+            isDue(entry.readTo, toBlock) ||
             (entry.pass.ended ? entry.pass.failed : isAbandoned(entry.pass)))
     ) {
         entry = entry.previous;
@@ -413,6 +422,11 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
             fromBlock: targets[i].fromBlock,
             isScan: rescanTail,
             toBlock,
+            // Not by a scan of ours that a wallet's builds on, because that can fail.
+            readTo: Math.max(
+                toBlock,
+                pending[i] === entries[i] ? entries[i]?.readTo ?? 0 : 0
+            ),
             previous: entries[i],
             pass,
         };

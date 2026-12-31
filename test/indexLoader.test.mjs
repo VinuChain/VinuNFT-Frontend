@@ -2196,21 +2196,19 @@ test("a scan does not go to a head that the RPC cannot show", async (t) => {
         const data = withStorage(t);
         const provider = ownRpc();
         provider.chain = HEAD;
-        const heads = [HEAD + 1000, HEAD + 129, HEAD + 128];
-        provider.getBlockNumber = async () => heads.shift() ?? HEAD;
+        const heads = [HEAD + 1000, HEAD + 17, HEAD + 16];
+        provider.getBlockNumber = async () => heads.shift() ?? HEAD + 16;
         const { getLogs } = provider;
         const asked = [];
         provider.getLogs = async (filter) => {
             asked.push(filter.toBlock);
             return getLogs(filter);
         };
-        // 128 blocks too far is what nodes behind one RPC can differ by. The next
-        // scan reads those blocks again.
-        const reached = await read(provider);
-        assert.ok(reached <= HEAD + 128);
-        assert.ok(Math.max(...asked) <= HEAD + 128);
+        // Nodes behind one RPC can be a few blocks apart, so 16 too many are accepted.
+        assert.equal(await read(provider), HEAD + 16);
+        assert.equal(Math.max(...asked), HEAD + 16);
         if (data.has(STORED) && kindOf(data) === "index") {
-            assert.ok(storedBlock(data) <= HEAD + 128);
+            assert.equal(storedBlock(data), HEAD + 16);
         }
     }
 });
@@ -2225,7 +2223,7 @@ test("three false heads in a row end in an error, and leave the stored index as 
     let heads = 0;
     provider.getBlockNumber = async () => {
         heads += 1;
-        return HEAD + 129;
+        return HEAD + 17;
     };
     await assert.rejects(loadIndex(provider), { message: INDEX_BUSY });
     assert.equal(heads, 3);
@@ -2240,87 +2238,106 @@ test("three false heads in a row end in an error, and leave the stored index as 
     assert.equal(provider.counts.getLogs, RANGES + 1);
 });
 
-test("a node up to 128 blocks behind the head it gave hides nothing", async (t) => {
-    withStorage(t);
-    const logs = [...ALL_LOGS];
-    const provider = ownRpc({ logs, head: HEAD + 128 });
-    provider.chain = HEAD;
-    await loadIndex(provider);
-    logs.push(listedAt(HEAD + 1, 81));
-    provider.chain = HEAD + 5000;
-    provider.head = HEAD + 5000;
-    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
-});
+/** A listing at `block` that a deep enough next scan adds or drops. */
+for (const [what, before, after] of [
+    ["a listing that a reorg drops goes", 83, null],
+    ["a listing that a node behind left out comes", null, 82],
+]) {
+    test(`${what}, 111 blocks below the real head, after a head 16 too high`, async (t) => {
+        withStorage(t);
+        // The next scan starts 127 blocks below the head that was accepted.
+        const block = HEAD - 111;
+        const logs = [...ALL_LOGS];
+        if (before) logs.push(listedAt(block, before));
+        const provider = ownRpc({ logs, head: HEAD + 16 });
+        provider.chain = HEAD;
+        await loadIndex(provider);
+        if (before) logs.pop();
+        if (after) logs.push(listedAt(block, after));
+        reset();
+        provider.chain = provider.head = HEAD + 5000;
+        const { state } = await loadIndex(provider);
+        assert.equal(sourceOf(state), after ?? "chain");
+    });
+}
 
 /**
- * What can happen around a false head. Each step is [who, does what], with the chain at
- * HEAD. Then the chain passes the false head, with a listing 10 blocks after HEAD, and
- * every reader must show it.
+ * What can happen around a head that is too high. Each step is [who, which head], with
+ * the chain at HEAD. T is the true head. F is one the RPC cannot show, or one just near
+ * enough to be accepted. Then a listing comes 10 blocks after HEAD, and every reader
+ * must show it from 16 blocks after HEAD on, before and after the chain passes F.
+ *
+ * In six orders with a far head, the true one after it would also throw away what was
+ * read. They show that the outcome is right, not that `readHead` is what makes it so.
  */
-const FALSE_HEAD = HEAD + 1000;
+const [T, F] = ["true", "too high"];
 const ORDERS = {
-    "the first load": [["tab", FALSE_HEAD]],
-    "a load after a good one": [["tab", HEAD], ["tab", FALSE_HEAD]],
-    "a load before a good one": [["tab", FALSE_HEAD], ["tab", HEAD]],
-    "a reload": [["tab", HEAD], ["reload"], ["tab", FALSE_HEAD]],
-    "a reload after it": [["tab", FALSE_HEAD], ["reload"], ["tab", HEAD]],
-    "Retry, twice": [["tab", FALSE_HEAD], ["tab", FALSE_HEAD], ["tab", HEAD]],
-    "a second tab": [["tab", HEAD], ["other", FALSE_HEAD], ["tab", HEAD]],
-    "both tabs, one after the other": [
-        ["tab", FALSE_HEAD],
-        ["other", FALSE_HEAD],
-        ["tab", HEAD],
-    ],
-    "both tabs at once": [["both", FALSE_HEAD]],
-    "item history": [["history", FALSE_HEAD], ["tab", HEAD]],
-    "item history after a load": [["tab", HEAD], ["history", FALSE_HEAD]],
-    "a wallet": [["wallet", FALSE_HEAD], ["tab", HEAD]],
-    "a wallet after a load": [["tab", HEAD], ["wallet", FALSE_HEAD]],
+    "the first load": [["tab", F]],
+    "a load after a good one": [["tab", T], ["tab", F]],
+    "a load before a good one": [["tab", F], ["tab", T]],
+    "a reload": [["tab", T], ["reload"], ["tab", F]],
+    "a reload after it": [["tab", F], ["reload"], ["tab", T]],
+    "Retry, twice": [["tab", F], ["tab", F], ["tab", T]],
+    "a second tab": [["tab", T], ["other", F], ["tab", T]],
+    "both tabs, one after the other": [["tab", F], ["other", F], ["tab", T]],
+    "both tabs at once": [["both", F]],
+    "item history": [["history", F], ["tab", T]],
+    "item history after a load": [["tab", T], ["history", F]],
+    "a wallet": [["wallet", F], ["tab", T]],
+    "a wallet after a load": [["tab", T], ["wallet", F]],
 };
-for (const [what, steps] of Object.entries(ORDERS)) {
-    test(`a false head hides nothing later: ${what}`, async (t) => {
-        t.mock.method(console, "error", () => {});
-        withStorage(t);
-        const other = await openTab();
-        const logs = [...ALL_LOGS];
-        const provider = ownRpc({ logs });
-        const wallet = fakeProvider({ logs });
-        const history = () => scanToHead([marketplaceTo(provider)]);
-        const readers = {
-            tab: () => loadIndex(provider),
-            other: () => other(provider),
-            both: () => Promise.all([loadIndex(provider), other(provider)]),
-            history,
-            wallet: () => loadIndex(wallet),
-        };
-        provider.chain = wallet.chain = HEAD;
-        for (const [who, head] of steps) {
-            if (who === "reload") {
-                reset();
-                continue;
+for (const tooHigh of [1000, 16]) {
+    for (const [what, steps] of Object.entries(ORDERS)) {
+        test(`a head ${tooHigh} too high hides nothing later: ${what}`, async (t) => {
+            t.mock.method(console, "error", () => {});
+            withStorage(t);
+            const other = await openTab();
+            const logs = [...ALL_LOGS];
+            const provider = ownRpc({ logs });
+            const wallet = fakeProvider({ logs });
+            const history = () => scanToHead([marketplaceTo(provider)]);
+            const readers = {
+                tab: () => loadIndex(provider),
+                other: () => other(provider),
+                both: () => Promise.all([loadIndex(provider), other(provider)]),
+                history,
+                wallet: () => loadIndex(wallet),
+            };
+            provider.chain = wallet.chain = HEAD;
+            for (const [who, which] of steps) {
+                if (who === "reload") {
+                    reset();
+                    continue;
+                }
+                provider.head = wallet.head = which === T ? HEAD : HEAD + tooHigh;
+                if (which === F && tooHigh > 16) {
+                    await assert.rejects(readers[who]());
+                } else {
+                    await readers[who]();
+                }
             }
-            provider.head = wallet.head = head;
-            if (head === HEAD) await readers[who]();
-            else await assert.rejects(readers[who]());
-        }
 
-        logs.push(listedAt(HEAD + 10, 81));
-        provider.chain = wallet.chain = FALSE_HEAD + 5;
-        provider.head = wallet.head = FALSE_HEAD + 5;
-        for (const who of ["wallet", "other", "tab"]) {
-            assert.equal(sourceOf((await readers[who]()).state), 81, who);
-        }
-        const { contract, fromBlock } = marketplaceTo(provider);
-        const events = await queryFilterChunked(
-            contract,
-            {},
-            fromBlock,
-            await history()
-        );
-        assert.ok(events.some(({ blockNumber }) => blockNumber === HEAD + 10));
-        reset();
-        assert.equal(sourceOf((await loadIndex(provider)).state), 81, "reload");
-    });
+            logs.push(listedAt(HEAD + 10, 81));
+            for (const head of [HEAD + 16, HEAD + tooHigh + 5]) {
+                provider.chain = wallet.chain = head;
+                provider.head = wallet.head = head;
+                for (const who of ["wallet", "other", "tab"]) {
+                    const { state } = await readers[who]();
+                    assert.equal(sourceOf(state), 81, `${who} at ${head}`);
+                }
+                const { contract, fromBlock } = marketplaceTo(provider);
+                const events = await queryFilterChunked(
+                    contract,
+                    {},
+                    fromBlock,
+                    await history()
+                );
+                assert.ok(lists(events, 81), `history at ${head}`);
+            }
+            reset();
+            assert.equal(sourceOf((await loadIndex(provider)).state), 81, "reload");
+        });
+    }
 }
 
 test("a head from before the contracts is no answer", async (t) => {
@@ -2333,7 +2350,7 @@ test("a head from before the contracts is no answer", async (t) => {
         await readHead(fakeProvider({ head: FIRST_BLOCK })),
         FIRST_BLOCK
     );
-    // Not even one that has no block 128 below it.
+    // Not even one that has no block 16 below it.
     const heads = [HEAD, 5];
     const starting = fakeProvider();
     starting.getBlockNumber = async () => heads.pop();
@@ -2570,6 +2587,58 @@ test("item history in an open tab is read again when the next period begins", as
     logs.splice(0, logs.length, ...RIGHT_LOGS);
     provider.head = NEXT;
     assert.deepEqual(await listed(), [82]);
+});
+
+test("nodes on either side of the start of a period cost item history one scan from the first block", async () => {
+    reset();
+    const provider = ownRpc();
+    const costs = [];
+    for (const head of [-1, 0, -1, 1, -1, 2, 3].map((step) => NEXT + step)) {
+        const before = provider.counts.getLogs;
+        provider.head = head;
+        await scanToHead([marketplaceTo(provider)]);
+        costs.push(provider.counts.getLogs - before);
+    }
+    const all = costs[0];
+    assert.ok(all > 100);
+    assert.deepEqual(costs, [all, all, 1, 1, 1, 1, 1]);
+});
+
+test("a wallet's old logs stay due after a scan of ours that they waited for failed", async (t) => {
+    t.mock.method(console, "error", () => {});
+    reset();
+    const logs = [...WRONG_LOGS];
+    const wallet = fakeProvider({ logs, head: NEXT - 5 });
+    await scanToHead([marketplaceTo(wallet)]);
+    wallet.head = NEXT - 1;
+    logs.splice(0, logs.length, ...RIGHT_LOGS);
+
+    // Ours goes to the new period, and the wallet's node is still just before it.
+    const own = ownRpc({ logs, head: NEXT });
+    let fail;
+    const failed = new Promise((_, reject) => (fail = reject));
+    failed.catch(() => {});
+    let asked = false;
+    own.getLogs = () => {
+        asked = true;
+        return failed;
+    };
+    const ours = assert.rejects(scanToHead([marketplaceTo(own)]));
+    while (!asked) await new Promise(setImmediate);
+    const sent = wallet.counts.getLogs;
+    const theirs = scanToHead([marketplaceTo(wallet)]);
+    for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+    assert.equal(wallet.counts.getLogs, sent, "it waits for ours");
+    fail(maskedThrottle());
+    await ours;
+    await theirs;
+
+    wallet.head = NEXT;
+    const { contract, fromBlock } = marketplaceTo(wallet);
+    const head = await scanToHead([{ contract, fromBlock }]);
+    const events = await queryFilterChunked(contract, {}, fromBlock, head);
+    assert.ok(lists(events, 82));
+    assert.ok(!lists(events, 83));
 });
 
 test("an index of this period is not given up for a stored one of the period before", async (t) => {

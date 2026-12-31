@@ -216,8 +216,10 @@ const resumeFrom = (state) =>
  * An index a little past the head is good: the node that answered is behind the
  * one that was scanned. Further past it than a reorg reaches, it is another
  * chain's, or bad data. One that is due to be scanned again from the start is not
- * continued either, but stays stored until that scan has ended. The head is read after the index, because in a tab that
- * was suspended between the two an older head would make a good index look so.
+ * continued either, but stays stored until that scan has ended.
+ *
+ * The head is read after the index, because in a tab that was suspended between the
+ * two an older head would make a good index look too far past it.
  */
 async function startingPoint(readProvider, progress = () => {}) {
     const ownRpc = retriesItself(readProvider);

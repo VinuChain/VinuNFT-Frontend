@@ -1057,8 +1057,8 @@ test(
     }
 );
 
-/** A scan asks for the block 128 below the head. It is not one whose time is shown. */
-const isHeadCheck = (sent) => sent.includes(ethers.utils.hexValue(BLOCK - 128));
+/** A scan asks for the block 16 below the head. It is not one whose time is shown. */
+const isHeadCheck = (sent) => sent.includes(ethers.utils.hexValue(BLOCK - 16));
 
 /**
  * The item page with its first history read scanning and a second one started

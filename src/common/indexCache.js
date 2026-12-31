@@ -1,6 +1,5 @@
 import { ethers } from "ethers";
 import config from "../config";
-import { REORG_RESCAN_DEPTH } from "./eventScan";
 import {
     deserialize,
     eventId,
