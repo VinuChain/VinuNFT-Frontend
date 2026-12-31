@@ -7,6 +7,7 @@ import { currentWalletProvider, useWalletProvider } from "../common/provider";
 
 import EditModal from "./EditModal";
 
+import { requireVinuChain } from "../common/sendGuard";
 import { useTransactionHelper } from "../common/transaction_status";
 
 import { useSetRecoilState } from "recoil";
@@ -107,6 +108,7 @@ export function ListingEditor({
             currentWalletProvider() === walletProvider;
         let listingInfo;
         try {
+            await requireVinuChain(walletProvider);
             listingInfo = await marketplaceContract.getListing(
                 nftAddress,
                 nftId,

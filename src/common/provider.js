@@ -3,6 +3,7 @@ import { ethers } from "ethers";
 import config from "../config";
 import { withReadDeadline } from "./readDeadline";
 import { paceProvider } from "./rpcPacer";
+import { guardSends } from "./sendGuard";
 
 // Every call to the public RPC goes through one pacer. ethers would retry a 429
 // itself, up to 12 times and unpaced, so that is off and the pacer retries
@@ -24,7 +25,7 @@ var defaultReadProvider = paceProvider(
 );
 
 export const createWalletProvider = (wallet) =>
-    withReadDeadline(new ethers.providers.Web3Provider(wallet));
+    guardSends(withReadDeadline(new ethers.providers.Web3Provider(wallet)));
 
 var _readProvider = defaultReadProvider;
 var _walletProvider = null;
@@ -65,6 +66,7 @@ const useWalletProvider = () => {
 
     const setWalletProvider = (newProvider) => {
         _walletProvider = newProvider;
+        newProvider?.rememberAccount();
         update();
     };
 

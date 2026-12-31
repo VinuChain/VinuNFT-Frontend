@@ -4,6 +4,7 @@ import { ethers } from "ethers";
 
 const { default: config } = await import("../src/config.js");
 const { formatError } = await import("../src/common/error.js");
+const { notSent, requireVinuChain } = await import("../src/common/sendGuard.js");
 const {
     checkBeforeWrap,
     clearFailure,
@@ -11,13 +12,11 @@ const {
     endStep,
     moveStep,
     noteFailure,
-    notSent,
     openSteps,
     planPurchase,
     purchaseTotal,
     quoteFees,
     readFunds,
-    requireVinuChain,
     sendApproval,
     sendDeposit,
     shortfall,

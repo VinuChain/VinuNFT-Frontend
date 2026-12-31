@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ethers } from "ethers";
+import {
+    hasBuild,
+    useBrowser,
+    browser,
+    origin,
+    routeOffline,
+    installMockWallet,
+    connectWallet,
+    waitUntil,
+    waitForWalletCalls,
+    sends,
+    bodyText,
+    footerButton,
+    openModal,
+    BLOCK,
+    RECEIPT_BLOCK,
+    chainReceipt,
+    chainAnswers,
+    nftPageAnswers,
+    walletChainRpc,
+    TEST_ACCOUNT,
+} from "./helpers/browserHarness.mjs";
+
+/**
+ * Every action that sends a transaction, with the wallet on another network or
+ * another account. Our addresses are not ours there.
+ */
+
+const SELLER = "0x00000000000000000000000000000000000d1ea5";
+const OTHER_ACCOUNT = `0x${"c3".repeat(20)}`;
+const PLENTY = ethers.utils.parseUnits("1000", 18).toString();
+const ELSEWHERE = "0x38";
+
+const listed = (seller, approved = true) =>
+    nftPageAnswers({
+        listings: [{ paymentToken: "wvc", price: "1.5", seller, amount: 3 }],
+        balances: { [seller]: 5, [TEST_ACCOUNT]: seller === TEST_ACCOUNT ? 5 : 0 },
+        approvals: { [seller]: approved },
+        allowance: PLENTY,
+    });
+const owned = () => listed(TEST_ACCOUNT);
+
+const field = (page, name) => page.locator(`.modal-card-body input[name="${name}"]`);
+const clickFooter = async (page) => {
+    await waitUntil(() => footerButton(page).isEnabled(), { label: "the footer button" });
+    await footerButton(page).click();
+};
+
+/** `fill` gets the page to its last click, and `click` is that click. */
+const ACTIONS = {
+    mint: {
+        path: "/mint/",
+        answers: () => ({}),
+        fill: async (page) => {
+            await page.locator("select#content").selectOption("text/plain");
+            await page.locator('input[name="title"]').fill("Hello");
+            await page.locator('input[name="description"]').fill("A test");
+            await page.locator('input[name="editionSize"]').fill("1");
+            await page.locator("textarea.textarea").fill("Hello world");
+            // Longer than the pause before the page asks for a quote.
+            await page.waitForTimeout(1500);
+        },
+        click: (page) => page.locator("button", { hasText: /^Mint$/ }).click(),
+    },
+    buy: {
+        answers: () => ({
+            ...listed(SELLER),
+            ...chainAnswers([
+                { to: "wvc", fn: "balanceOf", args: [TEST_ACCOUNT], returns: [PLENTY] },
+            ]),
+        }),
+        fill: (page) => openModal(page, /^Buy$/),
+        click: clickFooter,
+    },
+    list: {
+        answers: owned,
+        fill: async (page) => {
+            await openModal(page, /^List$/);
+            await page.locator(".modal-card-body select").selectOption("usdt");
+            await field(page, "amount").fill("1");
+            await field(page, "price").fill("2.5");
+        },
+        click: clickFooter,
+    },
+    "approve the marketplace": {
+        answers: () => listed(TEST_ACCOUNT, false),
+        fill: (page) => openModal(page, /^List$/),
+        click: clickFooter,
+    },
+    edit: {
+        answers: owned,
+        fill: async (page) => {
+            await openModal(page, /^Edit$/);
+            await page
+                .locator(".modal-card-body label", { hasText: "Edit Price" })
+                .locator("input[type=checkbox]")
+                .check();
+            await field(page, "price").fill("4.25");
+        },
+        click: clickFooter,
+    },
+    delist: {
+        answers: owned,
+        fill: (page) => page.locator("button", { hasText: /^Delist$/ }).waitFor(),
+        click: (page) => page.locator("button", { hasText: /^Delist$/ }).click(),
+    },
+    burn: {
+        answers: owned,
+        fill: async (page) => {
+            await openModal(page, /^Burn$/);
+            await field(page, "amount").fill("1");
+        },
+        click: clickFooter,
+    },
+    transfer: {
+        answers: owned,
+        fill: async (page) => {
+            await openModal(page, /^Gift$/);
+            await field(page, "amount").fill("1");
+            await field(page, "to").fill(ethers.utils.getAddress(SELLER));
+        },
+        click: clickFooter,
+    },
+};
+
+useBrowser();
+
+async function open({ path = "/nft/?type=text&id=1", answers }, chainId = "0xcf") {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await installMockWallet(page, {
+        chainId,
+        chain: {
+            answers: answers(),
+            blockNumber: BLOCK,
+            receipt: chainReceipt({ blockNumber: RECEIPT_BLOCK }),
+        },
+    });
+    await routeOffline(page, origin, { rpc: walletChainRpc(page) });
+    await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
+    await connectWallet(page);
+    await page.evaluate(() => {
+        window.__wallet = {};
+        const request = window.ethereum.request.bind(window.ethereum);
+        window.ethereum.request = async (call) => {
+            const { chain, account, chainAfterEstimate } = window.__wallet;
+            if (call.method === "eth_chainId" && chain) return chain;
+            if (call.method === "eth_accounts" && account) return [account];
+            const answer = await request(call);
+            if (call.method === "eth_estimateGas" && chainAfterEstimate) {
+                window.__wallet = { chain: chainAfterEstimate };
+            }
+            return answer;
+        };
+    });
+    return { page, context };
+}
+/** The wallet moves without telling the page, as some do. */
+const moveWallet = (page, to) => page.evaluate((to) => (window.__wallet = to), to);
+
+const assertRefused = async (page, why) => {
+    await waitUntil(async () => why.test(await bodyText(page)), { label: `${why}` });
+    assert.deepEqual(await sends(page), []);
+    assert.equal(await page.locator('.Toastify__toast a[href*="/tx/"]').count(), 0);
+};
+
+for (const [name, action] of Object.entries(ACTIONS)) {
+    test(
+        `${name}: a wallet connected on another network is never asked to send`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await open(action, ELSEWHERE);
+            try {
+                await action.fill(page);
+                await action.click(page);
+                await assertRefused(page, /on another network\. Switch it to VinuChain/);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+
+    test(
+        `${name}: a network switch during the gas estimate stops it, and the next try works`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await open(action);
+            try {
+                await action.fill(page);
+                await moveWallet(page, { chainAfterEstimate: ELSEWHERE });
+                await action.click(page);
+                await assertRefused(page, /on another network\. Switch it to VinuChain/);
+
+                await moveWallet(page, {});
+                // Some dialogs close on the click, and some stay open.
+                if (!(await page.locator(".modal.is-active").count())) await action.fill(page);
+                await action.click(page);
+                await waitForWalletCalls(page, "eth_sendTransaction", 1);
+                const [{ from, chainId }] = (await sends(page))[0].params;
+                assert.equal(from.toLowerCase(), TEST_ACCOUNT.toLowerCase());
+                assert.equal(chainId, "0xcf");
+            } finally {
+                await context.close();
+            }
+        }
+    );
+
+    test(
+        `${name}: a wallet that moved to another account is never asked to send`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await open(action);
+            try {
+                await action.fill(page);
+                await moveWallet(page, { account: OTHER_ACCOUNT });
+                await action.click(page);
+                await assertRefused(page, /on another account, so nothing was sent/);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}

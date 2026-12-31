@@ -9,6 +9,7 @@ import { tokenAddressToId } from "../common/user";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
 
 import BuyModal from "./BuyModal";
+import { requireVinuChain } from "../common/sendGuard";
 import { useTransactionHelper } from "../common/transaction_status";
 import { parseTokenAmount } from "../common/utils";
 
@@ -77,6 +78,7 @@ export default function BuyButton({
         let listingInfo;
         let sellerApproved;
         try {
+            await requireVinuChain(walletProvider);
             listingInfo = await contract.getListing(
                 nftAddress,
                 nftId,

@@ -2,6 +2,7 @@ import { ethers } from "ethers";
 import { atom } from "recoil";
 import config from "../config";
 import { readHead } from "./eventScan";
+import { guardSends, notSent, requireVinuChain } from "./sendGuard";
 import { parseTokenAmount } from "./utils";
 
 /**
@@ -153,24 +154,6 @@ export async function quoteFees(provider, owner, { amount, total, approved }) {
 
 const NO_ANSWER = "Your wallet or VinuChain didn't answer. Try again.";
 
-/** An error raised before the wallet was asked to send anything. */
-export const notSent = (message) =>
-    Object.assign(new Error(message), { code: "NOT_SENT" });
-
-/**
- * Refuse to sign on another network, where these addresses are not ours: VC's
- * place there is taken by another coin, and a deposit would be lost. Asked of
- * the wallet each time, because it can switch without telling the page.
- */
-export async function requireVinuChain(walletProvider) {
-    const chainId = await walletProvider.send("eth_chainId", []);
-    if (Number(chainId) !== config.networks.main.chainId) {
-        throw notSent(
-            "Your wallet is on another network. Switch it to VinuChain and try again."
-        );
-    }
-}
-
 /**
  * How many transactions the account has sent. Refuses while one of them still
  * waits to be mined: it may be a wrap that the balance does not show yet, sent
@@ -233,6 +216,8 @@ export function sendThroughWallet(
         onHash(hash);
         return hash;
     };
+    // Outermost: a check that refuses comes before `onAsk`.
+    guardSends(provider);
     return new Promise((resolve, reject) => {
         timer = setTimeout(() => {
             gaveUp = true;
