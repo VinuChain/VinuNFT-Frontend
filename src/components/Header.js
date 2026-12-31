@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { RoutingLink, WalletButton } from ".";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
+import { followFocus } from "../common/keepInView";
 import config from "../config";
 import { switchToVinuChain } from "../common/network";
 
@@ -64,12 +66,23 @@ export default function Header() {
         walletProviderChanged();
     }, [walletProvider]);
 
+    const shell = useRef(null);
+    useLayoutEffect(
+        () =>
+            followFocus((node) => {
+                if (!shell.current.contains(node)) {
+                    flushSync(() => setActive(false));
+                }
+            }),
+        []
+    );
+
     function toggleClass() {
         setActive((current) => !current);
     }
 
     return (
-        <header className="vinunft-header-shell">
+        <header className="vinunft-header-shell" ref={shell}>
             <nav
                 className="navbar vinunft-header"
                 role="navigation"
