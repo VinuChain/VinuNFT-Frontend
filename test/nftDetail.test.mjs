@@ -1225,9 +1225,12 @@ test(
     }
 );
 
-for (const [what, step, behind] of [
-    ["the next node is one block behind", -1, 0],
-    ["the chain has grown by five", 5, 5],
+// The chain is `behind` blocks past the scan, and `steps` are the heads the RPC
+// gives after it, relative to the scan's.
+for (const [what, steps, behind] of [
+    ["the next node is one block behind", [-1], 0],
+    ["the chain has grown by five", [5], 5],
+    ["the next head is false", [5000, 5], 5],
 ]) {
     test(
         `an activity feed says how far the chain is past it: ${what}`,
@@ -1241,11 +1244,13 @@ for (const [what, step, behind] of [
                 let heads = 0;
                 await routeOffline(page, origin, {
                     rpc: {
-                        // The scan's head first, then the one that is asked for after it.
+                        // The scan's head first, then the ones that are asked for after it.
                         eth_blockNumber: () =>
-                            ++heads === 1
-                                ? BLOCK
-                                : ethers.utils.hexValue(block + step),
+                            ethers.utils.hexValue(
+                                block + ([0, ...steps][heads++] ?? steps.at(-1))
+                            ),
+                        eth_getBlockByNumber: ({ params: [number] }) =>
+                            Number(number) <= block + behind ? { number } : null,
                         eth_getLogs: (body) => answerLogs([], body),
                     },
                 });
@@ -1258,7 +1263,7 @@ for (const [what, step, behind] of [
                     text,
                     new RegExp(`block ${block} \\(${behind} blocks behind the head\\)`)
                 );
-                assert.ok(heads > 1);
+                assert.equal(heads, 1 + steps.length);
             } finally {
                 await browser.close();
                 server.close();
