@@ -1,5 +1,7 @@
 const onKey = (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
+    // Another key that is let go, such as Shift after Shift+Tab, says nothing
+    // about the one that is held.
+    if (event.type === "keyup" && !["Enter", " "].includes(event.key)) return;
     const isNew = event.type === "keydown" && !event.repeat;
     if (!isNew) event.preventDefault();
     if (event.repeat) return;
@@ -9,7 +11,8 @@ const onKey = (event) => {
 
 /**
  * Enter or Space that is still down when the focus moves would press the
- * control that gets it. Until it is let go, it does nothing.
+ * control that gets it. Until it is let go, or another key goes down, it does
+ * nothing.
  */
 export default function ignoreHeldKey() {
     document.addEventListener("keydown", onKey, true);
