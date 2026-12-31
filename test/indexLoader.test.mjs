@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -218,6 +218,8 @@ function reset() {
     _resetLogCache();
 }
 
+beforeEach(reset);
+
 function rawLog(iface, address, name, values, blockNumber, logIndex = 0) {
     const { data, topics } = iface.encodeEventLog(iface.getEvent(name), values);
     return {
@@ -237,7 +239,6 @@ function rawLog(iface, address, name, values, blockNumber, logIndex = 0) {
 // ---------------------------------------------------------------------------
 
 test("the loader folds the whole deployed history and reports the block it reached", async () => {
-    reset();
     const provider = fakeProvider();
     const { state, headBlock } = await loadIndex(provider);
 
@@ -253,7 +254,6 @@ test("the loader folds the whole deployed history and reports the block it reach
 });
 
 test("cold and warm scan cost: one request per range for all three contracts, then only the tail", async () => {
-    reset();
     const provider = fakeProvider();
 
     await loadIndex(provider);
@@ -282,14 +282,12 @@ test("cold and warm scan cost: one request per range for all three contracts, th
 });
 
 test("concurrent consumers share one pass", async () => {
-    reset();
     const provider = fakeProvider();
     await Promise.all([loadIndex(provider), loadIndex(provider)]);
     assert.equal(provider.counts.getLogs, RANGES);
 });
 
 test("the combined scan folds to the same state as one scan per contract", async () => {
-    reset();
     const provider = fakeProvider();
     const targets = ["marketplace", "text", "image"].map((name) => ({
         contract: new ethers.Contract(
@@ -327,7 +325,6 @@ test("the combined scan folds to the same state as one scan per contract", async
 });
 
 test("a combined scan stops if the wallet has moved to another chain", async () => {
-    reset();
     const provider = fakeProvider();
     provider.getNetwork = async () => {
         throw new Error("underlying network changed");
@@ -391,7 +388,6 @@ test("a combined scan neither drops nor repeats what some contracts already have
 });
 
 test("history after the index reuses its scan", async () => {
-    reset();
     const provider = fakeProvider();
     const text = new ethers.Contract(TEXT, textIface, provider);
     const history = () =>
@@ -403,7 +399,6 @@ test("history after the index reuses its scan", async () => {
 });
 
 test("a 429 on the first attempt of every range costs exactly one more attempt each", async () => {
-    reset();
     const provider = fakeProvider({
         failLogs: (_, attempt) => (attempt === 1 ? maskedThrottle() : null),
     });
@@ -422,7 +417,6 @@ test("a 429 on the first attempt of every range costs exactly one more attempt e
 
 test("a range that fails three times fails the load, keeps the old index and stops the scan", async (t) => {
     t.mock.method(console, "error", () => {});
-    reset();
     const provider = fakeProvider({ head: NEXT });
     const before = await loadIndex(provider);
     const listed = Object.keys(before.state.listings).length;
@@ -460,7 +454,6 @@ test("a range that fails three times fails the load, keeps the old index and sto
 
 test("a failed range stops the ranges after it", async (t) => {
     t.mock.method(console, "error", () => {});
-    reset();
     // Not a transport failure, so it is final at once.
     const provider = fakeProvider({
         failLogs: (fromBlock) =>
@@ -474,7 +467,6 @@ test("a failed range stops the ranges after it", async (t) => {
 });
 
 test("the head block read is retried like a range", async () => {
-    reset();
     const provider = fakeProvider();
     let reads = 0;
     provider.getBlockNumber = async () => {
@@ -491,7 +483,6 @@ test("the head block read is retried like a range", async () => {
 
 test("a load the RPC would not answer says so in plain words", async (t) => {
     const logged = t.mock.method(console, "error", () => {});
-    reset();
     const raw = maskedThrottle();
     const provider = fakeProvider({ failLogs: () => raw });
     const error = await loadIndex(provider).then(
@@ -511,7 +502,6 @@ test("a load the RPC would not answer says so in plain words", async (t) => {
 // ---------------------------------------------------------------------------
 
 test("listing rows reproduce the live chain state, with the balance folded not read", async () => {
-    reset();
     const provider = fakeProvider();
     const { state, formats } = await loadIndex(provider);
     const callsBefore = provider.counts.call;
@@ -552,7 +542,6 @@ test("listing rows reproduce the live chain state, with the balance folded not r
 });
 
 test("a listing the app cannot price or link is counted, never silently dropped", async () => {
-    reset();
     const provider = fakeProvider({
         logs: [
             ...ALL_LOGS,
@@ -611,7 +600,6 @@ test("a listing the app cannot price or link is counted, never silently dropped"
 // ---------------------------------------------------------------------------
 
 test("a profile covers every edition, listing and sale, not a recent window", async () => {
-    reset();
     const { state } = await loadIndex(fakeProvider());
 
     const alice = profileFromIndex(state, ALICE);
@@ -636,7 +624,6 @@ test("a profile covers every edition, listing and sale, not a recent window", as
 });
 
 test("a token outside any recent window is still in the profile and the rows", async () => {
-    reset();
     // Two live listings 100 token ids apart. The older one is what any
     // latest-N window drops, so asserting on the newer one alone would pass
     // against the very bound this change removes.
@@ -683,7 +670,6 @@ test("a token outside any recent window is still in the profile and the rows", a
 // ---------------------------------------------------------------------------
 
 test("a failed format read degrades the field, never the listing", async () => {
-    reset();
     const provider = fakeProvider();
     provider.call = async () => {
         provider.counts.call += 1;
@@ -706,7 +692,6 @@ test("a failed format read degrades the field, never the listing", async () => {
 // ---------------------------------------------------------------------------
 
 test("each sale's split is derived at its own block and agrees with its receipt", async () => {
-    reset();
     const provider = fakeProvider();
     const { state } = await loadIndex(provider);
 
@@ -743,7 +728,6 @@ test("each sale's split is derived at its own block and agrees with its receipt"
 });
 
 test("a fee rate that changed between sales is not back-applied to both", async () => {
-    reset();
     // decreasePlatformFeePercentage emits no event on the deployed generation,
     // so the only way to know a past rate is to read it at that past block.
     const provider = fakeProvider({
@@ -766,7 +750,6 @@ test("a fee rate that changed between sales is not back-applied to both", async 
 });
 
 test("a sale whose historical reads fail stays indexed with no split invented", async () => {
-    reset();
     const provider = fakeProvider({ failReceipts: true });
     const { state } = await loadIndex(provider);
 
@@ -781,7 +764,6 @@ test("a sale whose historical reads fail stays indexed with no split invented", 
 });
 
 test("settlements and formats are resolved once, not on every load", async () => {
-    reset();
     const provider = fakeProvider();
     await loadIndex(provider);
     const cold = provider.counts.call;
@@ -794,7 +776,6 @@ test("settlements and formats are resolved once, not on every load", async () =>
 });
 
 test("a refresh after a reorg drops the orphaned listing instead of keeping it", async () => {
-    reset();
     // Inside the 128-block tail eventScan re-reads, so the second pass gets a
     // canonical answer for this very block rather than a cached one.
     const ORPHAN_BLOCK = HEAD - 5;
@@ -837,7 +818,6 @@ test("a refresh after a reorg drops the orphaned listing instead of keeping it",
 });
 
 test("a reorg that orphans a listed token re-reads its format, not the cached one", async () => {
-    reset();
     // `formatCache` is a `textURI` READ cached per token for the lifetime of
     // the tab, and it is module state the fold's rewind cannot reach. A token
     // whose mint the rewind orphaned can come back from the canonical chain
@@ -881,7 +861,6 @@ test("a reorg that orphans a listed token re-reads its format, not the cached on
 });
 
 test("a reorg that leaves the head at the same height still drops the orphan", async () => {
-    reset();
     // A reorg does not have to lengthen the chain. Block N can be replaced by a
     // different block N between two loads, and then the head the loader sees is
     // unchanged — so eventScan's "already scanned to this block" shortcut would
@@ -919,7 +898,6 @@ test("a reorg that leaves the head at the same height still drops the orphan", a
 });
 
 test("a profile omits collections this app cannot render", async () => {
-    reset();
     // `listToken` accepts any NFT address, so an indexed token can carry an
     // nftType that is just a contract address. AddressPage hands each reference
     // to NFTCard, which looks up config and ABI by type and throws on
@@ -1003,10 +981,9 @@ const storedBlock = (data) =>
 
 /** Without the block each creator was read at: a later scan reads it later. */
 const comparable = (state) => {
-    const { creators, tokens, ...rest } = structuredClone(state);
-    Object.values(creators).forEach((entry) => delete entry.blockNumber);
-    Object.values(tokens).forEach((token) => delete token.creatorReadAtBlock);
-    return { ...rest, creators, tokens };
+    const copy = structuredClone(state);
+    Object.values(copy.creators).forEach((entry) => delete entry.blockNumber);
+    return copy;
 };
 
 const listedAt = (block, listingId, logIndex = 7) =>
@@ -1115,7 +1092,6 @@ test("a stored index a little past the head is shown as it is, and one far past 
 
 test("an open tab treats a head behind its own index the same way", async (t) => {
     // No storage, so this is the tab's memory alone.
-    reset();
     const provider = ownRpc();
     await loadIndex(provider);
     provider.head = HEAD - 128;
@@ -2261,7 +2237,6 @@ for (const [what, before, after] of [
     });
 
     test(`${what} from item history as well, in a tab that stays open`, async () => {
-        reset();
         const block = HEAD - 111;
         const logs = [...ALL_LOGS];
         if (before) logs.push(listedAt(block, before));
@@ -2402,7 +2377,6 @@ test("a head from a wallet that has switched chains is not used", async () => {
 });
 
 test("filters through one wallet share one scan while ours runs", async () => {
-    reset();
     const own = ownRpc();
     const { getLogs } = own;
     let release;
@@ -2495,7 +2469,6 @@ test("a wallet with all the logs it needs does not wait for a scan of ours", { t
 
 test("a wallet whose node is far behind leaves the logs of our RPC alone", async () => {
     // No storage, so only the logs save our next load a full scan.
-    reset();
     const own = ownRpc();
     await loadIndex(own);
     const wallet = fakeProvider({ head: HEAD - 1000 });
@@ -2506,7 +2479,6 @@ test("a wallet whose node is far behind leaves the logs of our RPC alone", async
 });
 
 test("a wallet whose node is far behind does not drop our index", async () => {
-    reset();
     const own = ownRpc();
     await loadIndex(own);
     const calls = own.counts.call;
@@ -2601,7 +2573,6 @@ for (const inOneTab of [false, true]) {
 }
 
 test("item history in an open tab is read again when the next period begins", async () => {
-    reset();
     const logs = [...WRONG_LOGS];
     const provider = ownRpc({ logs, head: NEXT - 1 });
     const { contract, fromBlock } = marketplaceTo(provider);
@@ -2619,7 +2590,6 @@ test("item history in an open tab is read again when the next period begins", as
 });
 
 test("nodes on either side of the start of a period cost item history one scan from the first block", async () => {
-    reset();
     const provider = ownRpc();
     const costs = [];
     for (const head of [-1, 0, -1, 1, -1, 2, 3].map((step) => NEXT + step)) {
@@ -2635,7 +2605,6 @@ test("nodes on either side of the start of a period cost item history one scan f
 
 test("a wallet's old logs stay due after a scan of ours that they waited for failed", async (t) => {
     t.mock.method(console, "error", () => {});
-    reset();
     const logs = [...WRONG_LOGS];
     const wallet = fakeProvider({ logs, head: NEXT - 5 });
     await scanToHead([marketplaceTo(wallet)]);
