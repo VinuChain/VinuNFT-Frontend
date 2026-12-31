@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
 import {
     hasBuild,
@@ -8,19 +10,23 @@ import {
     routeOffline,
     installMockWallet,
     connectWallet,
+    holdNetwork,
     pickInjectedWallet,
     bodyText,
     walletCalls,
     waitUntil,
     waitForHydration,
+    waitForQuiet,
     waitForWalletCalls,
+    walletsInReach,
+    coveredBy,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
 
 useBrowser();
 
-async function openPage(path = "/", walletOptions = {}, rpc = {}) {
-    const context = await browser.newContext();
+async function openPage(path = "/", walletOptions = {}, rpc = {}, options = {}) {
+    const context = await browser.newContext(options);
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -637,6 +643,722 @@ test("an account read that fails after the picker keeps the session", { skip: !h
 
         assert.ok((await bodyText(page)).includes("Change Wallet"));
         assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+for (const [focus, selector, at] of [
+    // Gatsby gives it the focus on each new page.
+    ["the whole page", "#gatsby-focus-wrapper", -300],
+    ["a tall part of it", ".bridge-panel", 300],
+    ["a control scrolled under the header", ".bridge-direction button", 20],
+]) {
+    test(`a wrong-network alert that comes late does not scroll a page with the focus on ${focus}`, { skip: !hasBuild }, async () => {
+        const { page, context, errors } = await openPage("/", { chainId: "0x1" });
+        try {
+            await connectWallet(page);
+            const alert = page.locator(".vinunft-header__network-alert");
+            await alert.waitFor();
+            const answerNetwork = await holdNetwork(page);
+            // The first page is gone by the time its answer comes.
+            for (const name of ["Mint", "Bridge"]) {
+                await page.locator(".vinunft-header__menu a", { hasText: name }).click();
+                await page.waitForURL(`**/${name.toLowerCase()}/`);
+            }
+            await page.locator(".bridge-primary").waitFor();
+            await waitForQuiet(page);
+            const place = await page.locator(selector).first().evaluate((node, to) => {
+                if (node.tabIndex < 0) node.tabIndex = -1;
+                node.focus({ preventScroll: true });
+                scrollBy(0, node.getBoundingClientRect().top - to);
+                return node.getBoundingClientRect().top;
+            }, at);
+            assert.ok(Math.abs(place - at) < 2, `it starts at ${place} px`);
+            const content = page.locator(".bridge-grid");
+            const top = () => content.evaluate((node) => node.getBoundingClientRect().top);
+            const before = await top();
+            assert.equal(await alert.count(), 0);
+            await answerNetwork();
+            await alert.waitFor();
+            // Past the time in which the page keeps the focus in view.
+            await page.waitForTimeout(500);
+            // The alert pushes the page down, unless the browser makes up for it.
+            const { height } = await alert.boundingBox();
+            const moved = (await top()) - before;
+            assert.ok(moved > -2 && moved < height + 30, `it moved ${moved} px from ${before}`);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    });
+}
+
+const pickerOptions = (page) => page.locator(".web3modal-provider-wrapper");
+const walletButton = (page) =>
+    page
+        .locator(".vinunft-header button", { hasText: /(connect|change) wallet/i })
+        .first();
+const menuButton = (page) => page.locator(".vinunft-header__burger");
+
+/**
+ * A page that offers MetaMask, Frame and SafePal, with a page error open if
+ * asked. `chainId` is the network of both injected wallets.
+ */
+async function openWithPicker(viewport, { path = "/", error, chainId } = {}) {
+    const refuse = () => {
+        throw new Error("the node is down");
+    };
+    const opened = await openPage(
+        path,
+        chainId ? { chainId } : {},
+        error ? { eth_call: refuse } : {},
+        { viewport }
+    );
+    const { page } = opened;
+    await page.evaluate(() => {
+        window.__safePalCalls = 0;
+        window.safepalProvider = {
+            isSafePal: true,
+            on() {},
+            removeListener() {},
+            async request(call) {
+                // The page also asks for the network, at any time.
+                if (call.method === "eth_requestAccounts") window.__safePalCalls++;
+                await window.__safePalWaits;
+                return window.ethereum.request(call);
+            },
+        };
+        // The key listeners the document has now.
+        const listeners = [];
+        window.__keyListeners = () => listeners.length;
+        const capture = (options) => Boolean(options?.capture ?? options);
+        const find = (type, listener, options) =>
+            listeners.findIndex(
+                (one) =>
+                    one.type === type &&
+                    one.listener === listener &&
+                    one.capture === capture(options)
+            );
+        const { addEventListener, removeEventListener } = document;
+        document.addEventListener = function (type, listener, options) {
+            if (/^key/.test(type) && find(type, listener, options) < 0) {
+                listeners.push({ type, listener, capture: capture(options) });
+            }
+            return addEventListener.call(this, type, listener, options);
+        };
+        document.removeEventListener = function (type, listener, options) {
+            const at = find(type, listener, options);
+            if (at >= 0) listeners.splice(at, 1);
+            return removeEventListener.call(this, type, listener, options);
+        };
+    });
+    if (error) await page.locator(".standard-error-body").waitFor();
+    return opened;
+}
+
+/** Press the wallet button, from the menu where the page has one. */
+async function openPicker(page, { key } = {}) {
+    if (await menuButton(page).isVisible()) await menuButton(page).click();
+    const button = walletButton(page);
+    if (key) {
+        await button.focus();
+        await page.keyboard.press(key);
+    } else {
+        await button.click();
+    }
+    await pickerOptions(page).nth(2).waitFor();
+}
+
+const pickerClosed = (page) =>
+    pickerOptions(page).first().waitFor({ state: "hidden", timeout: 5000 });
+
+const isConnected = (page) =>
+    walletButton(page)
+        .filter({ hasText: "Change Wallet" })
+        .waitFor({ state: "attached" });
+
+/** The place of the focused control in the picker, or what has the focus. */
+const focusedControl = (page) =>
+    page.evaluate(() => {
+        const { activeElement: node } = document;
+        const at = [
+            ...document.querySelectorAll(
+                ".web3modal-provider-wrapper, .wallet-picker__close"
+            ),
+        ].indexOf(node);
+        return at >= 0 ? at : node.outerHTML.slice(0, 120);
+    });
+
+const focusIsOn = (page, expected, label) =>
+    waitUntil(async () => (await focusedControl(page)) === expected, {
+        timeout: 5000,
+        label,
+    }).catch(async (cause) => {
+        const actual = await focusedControl(page);
+        throw new Error(`${label}: it is on ${actual}`, { cause });
+    });
+
+const hasFocus = (locator) =>
+    waitUntil(
+        () => locator.evaluate((node) => node === document.activeElement),
+        { timeout: 5000, label: `the focus to be on ${locator}` }
+    );
+
+/** The focus is where the visitor can see it, and the menu opens again. */
+async function focusIsBack(page) {
+    const inMenu = await menuButton(page).isVisible();
+    const expected = inMenu ? menuButton(page) : walletButton(page);
+    await hasFocus(expected);
+    assert.equal(await page.locator("[inert]").count(), 0);
+    if (!inMenu) return;
+    assert.equal(await expected.getAttribute("aria-expanded"), "false");
+    await expected.click();
+    await walletButton(page).waitFor();
+    await expected.click();
+    await walletButton(page).waitFor({ state: "hidden" });
+}
+
+/** Run a check on a page with the three wallets, and close it. */
+const pickerTest = (name, viewport, options, check) =>
+    test(name, { skip: !hasBuild }, async () => {
+        const { page, context, errors } = await openWithPicker(viewport, options);
+        try {
+            await check(page);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    });
+
+const PHONE = { width: 375, height: 667 };
+const DESKTOP = { width: 1280, height: 800 };
+const IPHONE =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+for (const [viewport, options = {}] of [
+    [PHONE],
+    [PHONE, { error: true }],
+    [{ width: 375, height: 812 }],
+    [{ width: 375, height: 812 }, { error: true }],
+    [{ width: 667, height: 375 }],
+    [DESKTOP],
+    [DESKTOP, { error: true }],
+    // On another network the header is taller, by an alert.
+    [PHONE, { chainId: "0x1" }],
+    [{ width: 1280, height: 650 }, { chainId: "0x1" }],
+]) {
+    const where = `at ${viewport.width}x${viewport.height}${
+        options.error ? " with a page error" : ""
+    }${options.chainId ? " on another network" : ""}`;
+
+    pickerTest(`nothing covers a wallet in the picker ${where}`, viewport, options, async (page) => {
+        for (const label of ["Connect Wallet", "Change Wallet"]) {
+            assert.match(await walletButton(page).textContent(), new RegExp(label));
+            await openPicker(page);
+            await walletsInReach(page);
+            // Closed by a click beside it.
+            await page.mouse.click(5, viewport.height - 5);
+            await pickerClosed(page);
+
+            await openPicker(page);
+            await pickerOptions(page).first().click();
+            await isConnected(page);
+            await pickerClosed(page);
+            if (options.chainId) {
+                await page.locator(".vinunft-header__network-alert").waitFor();
+            }
+        }
+    });
+}
+
+for (const viewport of [PHONE, DESKTOP]) {
+    pickerTest(`a closed wallet picker leaves the focus in sight at ${viewport.width} px`, viewport, {}, async (page) => {
+        for (const close of [
+            () => page.mouse.click(5, viewport.height - 5),
+            () => page.getByRole("button", { name: "Close", exact: true }).click(),
+            () => pickerOptions(page).first().click(),
+        ]) {
+            await openPicker(page);
+            await close();
+            await pickerClosed(page);
+            await focusIsBack(page);
+        }
+    });
+}
+
+test("the phone menu is closed on the next page", { skip: !hasBuild }, async () => {
+    const { page, context } = await openPage("/", {}, {}, { viewport: PHONE });
+    try {
+        await menuButton(page).click();
+        await page.locator(".vinunft-header__menu a", { hasText: "Mint" }).click();
+        await page.waitForURL("**/mint/");
+        await page.locator("h1", { hasText: /mint/i }).first().waitFor();
+        assert.equal(await menuButton(page).getAttribute("aria-expanded"), "false");
+        await walletButton(page).waitFor({ state: "hidden" });
+    } finally {
+        await context.close();
+    }
+});
+
+/** The next key takes away what waits for a held one to be released. */
+async function listenersAfterKey(page) {
+    await page.keyboard.press("Shift");
+    return page.evaluate(() => window.__keyListeners());
+}
+
+const KEYBOARD = {
+    "takes the focus when it opens": async (page) => {
+        if (await menuButton(page).isVisible()) await menuButton(page).click();
+        await walletButton(page).focus();
+        await page.keyboard.down("Enter");
+        await focusIsOn(page, 0, "the focus to move into the picker");
+        // Still held down, the key that opened it chooses nothing.
+        await page.keyboard.down("Enter");
+        await page.keyboard.up("Enter");
+        await focusIsOn(page, 0, "the focus to stay in the picker");
+        assert.equal((await walletCalls(page)).length, 0);
+    },
+    "keeps Tab on its controls, with a focus ring": async (page) => {
+        await openPicker(page, { key: "Enter" });
+        for (const [key, order] of [
+            ["Tab", [1, 2, 3, 0, 1]],
+            ["Shift+Tab", [0, 3, 2, 1, 0]],
+        ]) {
+            for (const at of order) {
+                await page.keyboard.press(key);
+                await focusIsOn(page, at, `${key} to reach control ${at + 1}`);
+                const ring = await page.evaluate(() => {
+                    const { outlineStyle, outlineWidth } = getComputedStyle(
+                        document.activeElement
+                    );
+                    return `${outlineStyle} ${outlineWidth}`;
+                });
+                assert.equal(ring, "solid 3px");
+            }
+        }
+    },
+    "chooses with Enter and with Space": async (page) => {
+        const calls = () => page.evaluate(() => window.__safePalCalls);
+        const choices = async () =>
+            (await walletCalls(page)).filter((c) => c.method === "eth_requestAccounts").length;
+        const listeners = await listenersAfterKey(page);
+        for (const key of ["Enter", "Space"]) {
+            await openPicker(page, { key });
+            const before = await calls();
+            const chosen = await choices();
+            await pickerOptions(page).filter({ hasText: "SafePal" }).focus();
+            assert.equal(await calls(), before);
+            assert.equal(await choices(), chosen);
+            await page.keyboard.press(key);
+            await waitUntil(async () => (await calls()) > before, {
+                timeout: 5000,
+                label: `${key} to choose SafePal`,
+            });
+            await pickerClosed(page);
+            await focusIsBack(page);
+            await isConnected(page);
+            assert.equal(await listenersAfterKey(page), listeners);
+        }
+    },
+    "closes with its Close button": async (page) => {
+        for (const key of ["Enter", "Space"]) {
+            await openPicker(page, { key: "Enter" });
+            await page.getByRole("button", { name: "Close", exact: true }).focus({ timeout: 5000 });
+            await page.keyboard.press(key);
+            await pickerClosed(page);
+            await focusIsBack(page);
+            assert.equal(await pickerOptions(page).first().isVisible(), false);
+            assert.equal((await walletCalls(page)).length, 0);
+        }
+    },
+    "closes with Escape": async (page) => {
+        const before = await listenersAfterKey(page);
+        const message = page.locator(".standard-error-body");
+        const texts = await message.allTextContents();
+        for (let i = 0; i < 3; i++) {
+            await openPicker(page, { key: "Enter" });
+            await page.keyboard.press("Escape");
+            await pickerClosed(page);
+            await focusIsBack(page);
+            assert.equal(await listenersAfterKey(page), before);
+            assert.deepEqual(await message.allTextContents(), texts);
+            assert.equal((await walletCalls(page)).length, 0);
+        }
+    },
+    "is a dialog of buttons with the wallets' names": async (page) => {
+        await openPicker(page);
+        const dialog = page.getByRole("dialog", { name: "Choose a wallet" });
+        await dialog.waitFor({ timeout: 5000 });
+        assert.equal(await dialog.getAttribute("aria-modal"), "true");
+        for (const name of [
+            "MetaMask Connect to your MetaMask Wallet",
+            "Frame Connect with your Frame account",
+            "SafePal Connect to your SafePal Wallet",
+            "Close",
+        ]) {
+            await dialog
+                .getByRole("button", { name, exact: true })
+                .waitFor({ timeout: 5000 });
+        }
+        // The page behind is out of reach, but not its toasts.
+        const isInert = (selector) =>
+            page
+                .locator(selector)
+                .first()
+                .evaluate((node) => Boolean(node.closest("[inert]")));
+        assert.equal(await isInert("main, h1"), true);
+        assert.equal(await isInert(".Toastify"), false);
+        await axeFindsNothing(page);
+    },
+};
+
+async function axeFindsNothing(page) {
+    await page.evaluate(
+        readFileSync(createRequire(import.meta.url).resolve("axe-core"), "utf8")
+    );
+    const found = await page.evaluate(async () => {
+        const { violations } = await window.axe.run("#WEB3_CONNECT_MODAL_ID");
+        return violations.map(({ id, nodes }) => [
+            id,
+            nodes.map((node) => node.failureSummary),
+        ]);
+    });
+    assert.deepEqual(found, []);
+}
+
+for (const viewport of [PHONE, DESKTOP]) {
+    for (const error of [false, true]) {
+        const where = `at ${viewport.width} px${error ? " with a page error" : ""}`;
+        for (const [part, check] of Object.entries(KEYBOARD)) {
+            pickerTest(`the wallet picker ${part} ${where}`, viewport, { error }, check);
+        }
+    }
+}
+
+for (const key of ["Enter", "Space"]) {
+    pickerTest(`${key} held on a wallet does not open the picker again`, DESKTOP, {}, async (page) => {
+        await openPicker(page, { key: "Enter" });
+        await page.keyboard.down(key);
+        await pickerClosed(page);
+        await hasFocus(walletButton(page));
+        for (let i = 0; i < 3; i++) await page.keyboard.down(key);
+        await page.keyboard.up(key);
+        await isConnected(page);
+        assert.equal(await pickerOptions(page).first().isVisible(), false);
+        // The next press works.
+        await page.keyboard.press(key);
+        await pickerOptions(page).nth(2).waitFor();
+    });
+}
+
+pickerTest("a wallet that refuses closes the picker and connects nothing", PHONE, {}, async (page) => {
+    await page.evaluate(() => {
+        window.ethereum.request = async () => {
+            throw Object.assign(new Error("User rejected"), { code: 4001 });
+        };
+    });
+    await openPicker(page, { key: "Enter" });
+    await page.keyboard.press("Enter");
+    await pickerClosed(page);
+    await focusIsBack(page);
+    assert.match(await walletButton(page).textContent(), /Connect Wallet/);
+});
+
+test("Enter held on Connect Wallet leaves the menu closed when no picker opens", { skip: !hasBuild }, async () => {
+    // On a phone an injected wallet connects without the picker.
+    const { page, context } = await openPage("/", {}, {}, {
+        viewport: PHONE,
+        userAgent: IPHONE,
+    });
+    try {
+        await menuButton(page).click();
+        await walletButton(page).focus();
+        for (let i = 0; i < 4; i++) await page.keyboard.down("Enter");
+        assert.equal(await menuButton(page).getAttribute("aria-expanded"), "false");
+        await page.keyboard.up("Enter");
+        await isConnected(page);
+        assert.equal(await pickerOptions(page).first().isVisible(), false);
+        await hasFocus(menuButton(page));
+        await page.keyboard.press("Enter");
+        assert.equal(await menuButton(page).getAttribute("aria-expanded"), "true");
+    } finally {
+        await context.close();
+    }
+});
+
+pickerTest("Enter held on a wallet presses nothing when Shift+Tab is let go", DESKTOP, {}, async (page) => {
+    await openPicker(page, { key: "Enter" });
+    await page.keyboard.press("Tab");
+    await focusIsOn(page, 1, "Tab to reach Frame");
+    await page.keyboard.down("Shift");
+    await page.keyboard.down("Tab");
+    await focusIsOn(page, 0, "Shift+Tab to reach MetaMask");
+    await page.keyboard.down("Enter");
+    await pickerClosed(page);
+    await focusIsBack(page);
+    await page.keyboard.up("Tab");
+    await page.keyboard.up("Shift");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal(await pickerOptions(page).first().isVisible(), false);
+    // Let go, it works again.
+    await page.keyboard.press("Enter");
+    await pickerOptions(page).nth(2).waitFor();
+});
+
+for (const viewport of [PHONE, DESKTOP]) {
+    pickerTest(`a double click on the wallet button leaves the picker open at ${viewport.width} px`, viewport, {}, async (page) => {
+        if (await menuButton(page).isVisible()) await menuButton(page).click();
+        await walletButton(page).dblclick();
+        // Longer than the picker takes to fade out.
+        await page.waitForTimeout(500);
+        assert.equal(await pickerOptions(page).first().isVisible(), true);
+        assert.equal((await walletCalls(page)).length, 0);
+        await pickerOptions(page).first().click();
+        await pickerClosed(page);
+        await isConnected(page);
+    });
+}
+
+/** Choose SafePal, which then shows its own prompt on the page and waits. */
+async function askSafePal(page) {
+    await page.evaluate(() => {
+        window.__safePalWaits = new Promise((done) => (window.__answer = done));
+    });
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
+    await focusIsOn(page, 2, "Shift+Tab to reach SafePal");
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => {
+        const prompt = document.createElement("button");
+        prompt.id = "prompt";
+        prompt.textContent = "Allow";
+        prompt.onclick = () => window.__answer();
+        // Beside the body, where an extension can put it.
+        document.documentElement.append(prompt);
+    });
+}
+
+const removePrompt = (page) =>
+    page.locator("#prompt").evaluate((node) => node.remove());
+
+pickerTest("a wallet's own prompt can be used while the picker waits for it", DESKTOP, {}, async (page) => {
+    await openPicker(page, { key: "Enter" });
+    await askSafePal(page);
+    assert.equal(await page.locator("[aria-modal]").count(), 0);
+    // Past the picker's own Close button.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await hasFocus(page.locator("#prompt"));
+    await page.keyboard.press("Escape");
+    assert.equal(await pickerOptions(page).first().isVisible(), true);
+    await removePrompt(page);
+    await page.evaluate(() => window.__answer());
+    await pickerClosed(page);
+    await isConnected(page);
+    await focusIsBack(page);
+});
+
+for (const [path, change] of [
+    ["/", "is removed"],
+    ["/", "is hidden"],
+    ["/bridge/", "is removed"],
+    ["/bridge/", "is hidden"],
+]) {
+    pickerTest(`the focus comes back from a wallet's prompt that ${change} late on ${path}`, { width: 667, height: 375 }, { path }, async (page) => {
+        const inline = page.locator(".bridge-wallet-inline button");
+        if (path === "/") await openPicker(page, { key: "Enter" });
+        else {
+            await waitForQuiet(page);
+            await inline.focus();
+            await page.keyboard.press("Enter");
+            await focusIsOn(page, 0, "the focus to move into the picker");
+        }
+        await askSafePal(page);
+        await page.locator("#prompt").focus();
+        await page.keyboard.down("Enter");
+        await pickerClosed(page);
+        await isConnected(page);
+        await hasFocus(page.locator("#prompt"));
+        if (change === "is removed") await removePrompt(page);
+        else await page.locator("#prompt").evaluate((node) => (node.hidden = true));
+        const target = path === "/" ? menuButton(page) : bridgeStatus(page);
+        await hasFocus(target);
+        await waitUntil(async () => (await coveredBy(target)) === null, {
+            timeout: 5000,
+            label: "the focus to be in sight",
+        });
+        // Still held down, the key presses nothing.
+        await page.keyboard.down("Enter");
+        await page.keyboard.up("Enter");
+        assert.equal(await menuButton(page).getAttribute("aria-expanded"), "false");
+        assert.equal(await pickerOptions(page).first().isVisible(), false);
+    });
+}
+
+for (const viewport of [
+    { width: 667, height: 375 },
+    { width: 320, height: 256 },
+]) {
+    pickerTest(`Close and the focused wallet are in view at ${viewport.width}x${viewport.height}`, viewport, {}, async (page) => {
+        await openPicker(page);
+        const close = page.getByRole("button", { name: "Close", exact: true });
+        for (let at = 0; at < 3; at++) {
+            await focusIsOn(page, at, `the focus to reach wallet ${at + 1}`);
+            assert.equal(await coveredBy(close), null);
+            const card = await page.locator(".web3modal-modal-card").boundingBox();
+            const wallet = await pickerOptions(page).nth(at).boundingBox();
+            const { y, height } = await close.boundingBox();
+            assert.ok(y + height <= viewport.height, "Close is below the window");
+            assert.ok(wallet.y >= card.y - 1, `wallet ${at + 1} is cut off above`);
+            assert.ok(wallet.y + wallet.height <= y + 1, `wallet ${at + 1} is under Close`);
+            await page.keyboard.press("Tab");
+        }
+    });
+}
+
+pickerTest("the focus is in sight when the window narrows under the picker", DESKTOP, {}, async (page) => {
+    await openPicker(page, { key: "Enter" });
+    await page.setViewportSize(PHONE);
+    await page.keyboard.press("Escape");
+    await pickerClosed(page);
+    await focusIsBack(page);
+});
+
+pickerTest("going back closes the picker and leaves a page that works", PHONE, {}, async (page) => {
+    await menuButton(page).click();
+    await page.locator(".vinunft-header__menu a", { hasText: "Mint" }).click();
+    await page.waitForURL("**/mint/");
+    await page.locator("h1", { hasText: /mint/i }).first().waitFor();
+    await openPicker(page, { key: "Enter" });
+    await page.goBack();
+    await pickerClosed(page);
+    await page.locator("h1", { hasText: "Latest NFTs" }).waitFor();
+    assert.equal(await page.locator("[inert]").count(), 0);
+    assert.equal(await page.evaluate(() => document.body.style.overflow), "");
+    await openPicker(page, { key: "Enter" });
+    await focusIsOn(page, 0, "the focus to move into the picker");
+    await page.keyboard.press("Escape");
+    await pickerClosed(page);
+    await focusIsBack(page);
+});
+
+pickerTest("a wallet that was asked can answer after going back a page", PHONE, {}, async (page) => {
+    await menuButton(page).click();
+    await page.locator(".vinunft-header__menu a", { hasText: "Mint" }).click();
+    await page.waitForURL("**/mint/");
+    await page.locator("h1", { hasText: /mint/i }).first().waitFor();
+    await openPicker(page, { key: "Enter" });
+    await askSafePal(page);
+    await page.goBack();
+    await page.locator("h1", { hasText: "Latest NFTs" }).waitFor();
+    assert.equal(await pickerOptions(page).first().isVisible(), true);
+    await removePrompt(page);
+    await page.evaluate(() => window.__answer());
+    await pickerClosed(page);
+    await isConnected(page);
+    await focusIsBack(page);
+});
+
+test("going back from one address to another closes the picker", { skip: !hasBuild }, async () => {
+    const address = (digit) => `/address/?address=0x${digit.repeat(40)}`;
+    const { page, context } = await openPage(address("1"), {}, {}, { viewport: DESKTOP });
+    try {
+        // The page has no link to another address.
+        await page.evaluate((to) => window.___navigate(to), address("2"));
+        await page.waitForURL(`**${address("2")}`);
+        await walletButton(page).click();
+        await pickerOptions(page).nth(1).waitFor();
+        await page.goBack();
+        await pickerClosed(page);
+        assert.equal(await page.locator("[inert]").count(), 0);
+    } finally {
+        await context.close();
+    }
+});
+
+/** What the bridge page says about the route, above its wallet button. */
+const bridgeStatus = (page) =>
+    page.locator(".bridge-primary").locator("xpath=preceding-sibling::p[1]");
+
+/** After the bridge page's button has gone, the visitor is still beside it. */
+async function isBesideBridgeButton(page) {
+    const status = bridgeStatus(page);
+    await hasFocus(status);
+    assert.match(await status.textContent(), /^Wallet connected\. /);
+    await waitUntil(async () => (await coveredBy(status, 0.1)) === null, {
+        timeout: 5000,
+        label: "nothing to cover the focus",
+    });
+}
+
+for (const viewport of [PHONE, { width: 667, height: 375 }, DESKTOP]) {
+    for (const chainId of [undefined, "0x1"]) {
+        const where = `at ${viewport.width}x${viewport.height}${
+            chainId ? " on another network" : ""
+        }`;
+        pickerTest(`the bridge page's own button opens the picker ${where}`, viewport, { path: "/bridge/", chainId }, async (page) => {
+            const button = page.locator(".bridge-wallet-inline button");
+            // The form moves until the page has given up on its list of routes.
+            await waitForQuiet(page);
+            if (await menuButton(page).isVisible()) await menuButton(page).click();
+            await button.click();
+            assert.equal(await menuButton(page).getAttribute("aria-expanded"), "false");
+            await walletsInReach(page);
+            await page.keyboard.press("Escape");
+            await pickerClosed(page);
+            await hasFocus(button);
+
+            // Just under the header, which then covers the text above it.
+            await button.evaluate((node) => {
+                const header = document.querySelector(".vinunft-header-shell");
+                const isSticky = getComputedStyle(header).position === "sticky";
+                const under = isSticky ? header.offsetHeight : 0;
+                scrollBy(0, node.getBoundingClientRect().top - under - 8);
+            });
+            await page.keyboard.press("Enter");
+            await focusIsOn(page, 0, "the focus to move into the picker");
+            // The header grows once it knows the network, after the focus moved.
+            await delayWallet(page, "eth_chainId", 600);
+            await page.keyboard.press("Enter");
+            await button.waitFor({ state: "detached" });
+            if (chainId) await page.locator(".vinunft-header__network-alert").waitFor();
+            await isBesideBridgeButton(page);
+            const ring = await bridgeStatus(page).evaluate(
+                (node) => getComputedStyle(node).outlineStyle
+            );
+            assert.notEqual(ring, "none");
+            await page.keyboard.press("Tab");
+            await hasFocus(page.locator(".bridge-official-link"));
+        });
+    }
+}
+
+test("the bridge page's own button passes the focus on where a click does not focus it", { skip: !hasBuild }, async () => {
+    // On a phone an injected wallet connects without the picker.
+    const { page, context } = await openPage("/", {}, {}, {
+        viewport: PHONE,
+        userAgent: IPHONE,
+    });
+    try {
+        await menuButton(page).click();
+        await page.locator(".vinunft-header__menu a", { hasText: "Bridge" }).click();
+        const button = page.locator(".bridge-wallet-inline button");
+        await button.waitFor();
+        await waitForQuiet(page);
+        // Gatsby focuses this around each new page. Safari does too when a
+        // button inside it is clicked, instead of focusing the button.
+        await hasFocus(page.locator("#gatsby-focus-wrapper"));
+        await button.evaluate((node) =>
+            node.addEventListener("mousedown", (event) => {
+                event.preventDefault();
+                document.getElementById("gatsby-focus-wrapper").focus();
+            })
+        );
+        await button.click();
+        await button.waitFor({ state: "detached" });
+        await isBesideBridgeButton(page);
     } finally {
         await context.close();
     }

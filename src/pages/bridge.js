@@ -242,6 +242,7 @@ export default function Bridge({ location }) {
             : "into";
 
     const [walletProvider] = useWalletProvider();
+    const routeStatus = useRef(null);
     const [walletAddress, setWalletAddress] = useState(null);
     const [catalog, setCatalog] = useState(null);
     const [catalogError, setCatalogError] = useState(null);
@@ -1084,18 +1085,25 @@ export default function Bridge({ location }) {
                         </label>
 
                         <p
+                            ref={routeStatus}
+                            tabIndex={-1}
                             className={
                                 canSign
                                     ? "notification is-success"
                                     : "notification is-warning"
                             }
                         >
+                            {walletProvider ? (
+                                <span className="is-sr-only">
+                                    Wallet connected.{" "}
+                                </span>
+                            ) : null}
                             {routeDescription(selectedRoute, canSign)}
                         </p>
 
                         {!walletProvider ? (
                             <div className="bridge-wallet-inline">
-                                <WalletButton />
+                                <WalletButton focusAfter={routeStatus} />
                             </div>
                         ) : (
                             <></>

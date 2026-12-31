@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    coveredBy,
+    walletsInReach,
     BLOCK,
     hasBuild,
     useBrowser,
@@ -16,6 +18,7 @@ import {
     appConfig,
     chainAnswers,
     connectWallet,
+    holdNetwork,
     installMockWallet,
     waitForWalletCalls,
     walletCalls,
@@ -112,6 +115,7 @@ for (const [path, label] of ROUTES) {
 // --- mobile -----------------------------------------------------------------
 
 const PHONE = { width: 375, height: 667 };
+const DESKTOP = { width: 1280, height: 800 };
 
 for (const [path, label] of ROUTES) {
     test(
@@ -1303,7 +1307,7 @@ test(
             },
             viewport: { width: 1280, height: 800 },
             clock: true,
-            wallet: true,
+            wallet: {},
         });
         try {
             await hero.loaded();
@@ -1524,7 +1528,7 @@ async function openWithFailingRead(
     path,
     viewport,
     {
-        wallet = false,
+        wallet,
         message = `execution reverted: ${LONG_REASON}`,
         text,
     } = {}
@@ -1547,7 +1551,7 @@ async function openWithFailingRead(
     // Vault reads only for a connected account. On another network the app
     // still reads VinuChain through the RPC intercepted below.
     if (vault) await installMockWallet(page, { chainId: "0x1" });
-    else if (wallet) await installMockWallet(page);
+    else if (wallet) await installMockWallet(page, wallet);
     await routeOffline(page, origin, {
         rpc: {
             eth_call: (body) => answerCall(answers, body),
@@ -1619,49 +1623,11 @@ async function openWithFailingRead(
     return { page, context, fail, recover, banner: page.locator(ERROR_BANNER) };
 }
 
-/**
- * What lies on top of a node, or null for itself. It looks at the middle, or
- * at the given share of the way down.
- */
-const coveredBy = (locator, down = 0.5) =>
-    locator.evaluate((node, down) => {
-        const { left, top, width, height } = node.getBoundingClientRect();
-        const hit = document.elementFromPoint(
-            left + width / 2,
-            top + height * down
-        );
-        return node.contains(hit)
-            ? null
-            : hit?.outerHTML.slice(0, 160) ?? "off screen";
-    }, down);
-
 /** Positions to a hundredth of a pixel: Firefox's differ by less when scrolled. */
 const steady = (value) =>
     JSON.parse(JSON.stringify(value), (_, v) =>
         typeof v === "number" ? Math.round(v * 100) / 100 : v
     );
-
-/** The wallets in the open picker, once nothing lies on any of them. */
-async function walletsInReach(page) {
-    const wallets = page.locator(".web3modal-provider-wrapper");
-    await wallets.nth(1).waitFor();
-    for (const wallet of await wallets.all()) {
-        // In a short window the picker scrolls.
-        await wallet.scrollIntoViewIfNeeded();
-        // Near both edges too: something could reach part of a row.
-        for (const down of [0.1, 0.5, 0.9]) {
-            let cover;
-            await waitUntil(
-                async () => (cover = await coveredBy(wallet, down)) === null,
-                { timeout: 5000, label: "the picker to fade in" }
-            ).catch((cause) => {
-                throw new Error(`a wallet is under ${cover}`, { cause });
-            });
-        }
-        await wallet.click({ trial: true });
-    }
-    return wallets;
-}
 
 /** Nothing lies on the links of the open menu. */
 async function menuLinksInReach(page) {
@@ -1921,7 +1887,7 @@ for (const [label, viewport] of [
             const { page, context, fail, banner } = await openWithFailingRead(
                 "/",
                 viewport,
-                { wallet: true }
+                { wallet: {} }
             );
             try {
                 fail();
@@ -1937,22 +1903,15 @@ for (const [label, viewport] of [
 
                 await connect.click();
                 const wallets = await walletsInReach(page);
+                assert.equal(await burger.getAttribute("aria-expanded"), "false");
                 // Closed by a click beside it, over the error. The error is
                 // still there, and can be closed too.
                 await page.mouse.click(20, viewport.height - 20);
                 await wallets.first().waitFor({ state: "hidden" });
-                if (inMenu) await burger.click();
                 const close = banner.locator(".delete");
                 assert.equal(await coveredBy(close), null);
                 await close.click();
                 await banner.waitFor({ state: "detached" });
-                // The picker goes back to the library's own layer.
-                assert.equal(
-                    await page
-                        .locator(".web3modal-modal-lightbox")
-                        .evaluate((node) => getComputedStyle(node).zIndex),
-                    "2"
-                );
             } finally {
                 fail();
                 await context.close();
@@ -2446,12 +2405,13 @@ const TEXT_NFT_LINKS = Array.from({ length: 20 }, (_, i) => `link ${i + 1}`);
  * text, and the page sees only the frame as focused. The links are closer
  * together than the header or an error is tall, so some land under each.
  */
-async function openTextNft(viewport) {
+async function openTextNft(viewport, { wallet } = {}) {
     const words = "\n\nSome words.";
     const markdown = TEXT_NFT_LINKS.map(
         (name) => `[${name}](https://example.org/)`
     ).join(`${words}\n\n`);
     const opened = await openWithFailingRead("/nft/?type=text&id=1", viewport, {
+        wallet,
         text: `data:text/markdown;base64,${Buffer.from(markdown).toString(
             "base64"
         )}`,
@@ -2486,6 +2446,65 @@ async function tabIntoFrame(page, first) {
     assert.ok(await isFocused(), "the link has no focus");
     return top();
 }
+
+test("a wrong-network alert that comes late leaves a focused link in a text NFT in sight", { skip: !hasBuild }, async () => {
+    const { page, context, fail, links } = await openTextNft(DESKTOP, {
+        wallet: { chainId: "0x1" },
+    });
+    try {
+        const answerNetwork = await holdNetwork(page);
+        await connectWallet(page);
+        const header = page.locator(".vinunft-header-shell");
+        const under = async () => (await header.boundingBox()).height;
+        const before = await under();
+        const top = await tabIntoFrame(page, links.first());
+        assert.ok(top >= before && top < before + 40, `it is at ${top}`);
+        await answerNetwork();
+        await page.locator(".vinunft-header__network-alert").waitFor();
+        await scrolledTo(page);
+        const after = await under();
+        assert.ok(after > before + 40, `the header is ${after} px high`);
+        const { y } = await links.first().boundingBox();
+        assert.ok(y >= after, `the link is at ${y}, under ${after}`);
+    } finally {
+        fail();
+        await context.close();
+    }
+});
+
+test("a wrong-network alert that comes late does not scroll a page with the focus under an error", { skip: !hasBuild }, async () => {
+    const { page, context, fail, banner } = await openTextNft(DESKTOP, {
+        wallet: { chainId: "0x1" },
+    });
+    try {
+        const answerNetwork = await holdNetwork(page);
+        await connectWallet(page);
+        fail();
+        await banner.waitFor({ timeout: CONDITION_TIMEOUT });
+        const link = page.locator(".vinunft-footer a").first();
+        await link.evaluate((node) => {
+            node.focus({ preventScroll: true });
+            scrollBy(0, node.getBoundingClientRect().bottom - innerHeight + 20);
+        });
+        await scrolledTo(page);
+        const before = await link.boundingBox();
+        const strip = await banner.boundingBox();
+        const bottom = before.y + before.height;
+        assert.ok(bottom > strip.y + 8, `it ends at ${bottom}, over ${strip.y}`);
+        assert.ok(bottom <= DESKTOP.height, `it ends at ${bottom}`);
+        await answerNetwork();
+        const alert = page.locator(".vinunft-header__network-alert");
+        await alert.waitFor();
+        await scrolledTo(page);
+        // The alert pushes the page down, unless the browser makes up for it.
+        const { height } = await alert.boundingBox();
+        const moved = (await link.boundingBox()).y - before.y;
+        assert.ok(moved > -2 && moved < height + 30, `it moved ${moved} px`);
+    } finally {
+        fail();
+        await context.close();
+    }
+});
 
 // Each on a page of its own: Firefox starts the next Tab into a frame from
 // where the last focus or press in it was.
@@ -4045,9 +4064,9 @@ for (const { toasts = 1, ...viewport } of [
                     .first()
                     .click();
                 const wallets = await walletsInReach(page);
+                assert.equal(await burger.getAttribute("aria-expanded"), "false");
                 await page.mouse.click(5, viewport.height - 5);
                 await wallets.first().waitFor({ state: "hidden" });
-                if (inMenu) await burger.click();
 
                 // Each can be dismissed, and the toasts go back to their place.
                 await error.locator(".delete").click();
@@ -4055,6 +4074,15 @@ for (const { toasts = 1, ...viewport } of [
                 assert.deepEqual(await places(), settled, "it closed");
                 if (shown > 0) {
                     assert.equal(await placeOfToasts(), toastPlace);
+                    // It is above toasts without an error too.
+                    if (inMenu) await burger.click();
+                    await page
+                        .locator("button", { hasText: "Change Wallet" })
+                        .first()
+                        .click();
+                    await walletsInReach(page);
+                    await page.keyboard.press("Escape");
+                    await wallets.first().waitFor({ state: "hidden" });
                 }
                 for (let left = shown - 1; left >= 0; left--) {
                     await dismissToast.click();
