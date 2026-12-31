@@ -2072,6 +2072,53 @@ for (const answers of [true, false]) {
     });
 }
 
+test("logs read up to a head that was far too high are not used again", async (t) => {
+    const tooFar = await textOf(t, withListing(83, HEAD + 500));
+    const data = withStorage(t);
+    data.set(STORED, tooFar);
+    const logs = [...ALL_LOGS, listedAt(HEAD - 1000, 670)];
+    const provider = ownRpc({ logs, head: HEAD + 500 });
+    assert.ok(lists(await readHistory(provider), 670));
+
+    // The RPC is back on the real chain, which never had that listing.
+    logs.pop();
+    provider.head = HEAD;
+    const before = provider.counts.getLogs;
+    const { state } = await loadIndex(provider);
+    assert.equal(provider.counts.getLogs, before + RANGES);
+    assert.equal(sourceOf(state), "chain");
+    assert.equal(state.listings["text:1:670"], undefined);
+    const { index } = JSON.parse(data.get(STORED));
+    assert.equal(deserialize(index).listings["text:1:670"], undefined);
+});
+
+test("item history does not use logs read up to a head that was far too high", async (t) => {
+    withStorage(t);
+    const logs = [...ALL_LOGS, listedAt(HEAD - 1000, 670)];
+    const provider = ownRpc({ logs, head: HEAD + 129 });
+    assert.ok(lists(await readHistory(provider), 670));
+    const read = provider.counts.getLogs;
+    logs.pop();
+    // Up to 128 blocks, the node that answers now is the one that is behind.
+    provider.head = HEAD + 1;
+    await readHistory(provider);
+    assert.equal(provider.counts.getLogs, read);
+    provider.head = HEAD;
+    assert.ok(!lists(await readHistory(provider), 670));
+});
+
+test("a wallet whose node is far behind leaves the logs of our RPC alone", async () => {
+    // No storage, so only the logs save our next load a full scan.
+    reset();
+    const own = ownRpc();
+    await loadIndex(own);
+    const wallet = fakeProvider({ head: HEAD - 1000 });
+    const { state } = await loadIndex(wallet);
+    assert.equal(state.lastIndexedBlock, HEAD - 1000);
+    assert.equal((await loadIndex(own)).state.lastIndexedBlock, HEAD);
+    assert.equal(own.counts.getLogs, RANGES + 1);
+});
+
 test("an account switch costs one range once our RPC has read the logs", async (t) => {
     withStorage(t);
     await readHistory(ownRpc());

@@ -256,17 +256,21 @@ function dropOldTails(cache, address) {
 }
 
 /**
- * The last pass for `key` in `cache` that can be built on. One that failed cannot: one
- * throttled range out of ~135 would otherwise fail every later caller until a
- * reload. Neither can one that was stopped and that nothing needs: it ends
- * without its logs. One with a failed range is still used until it ends, and
- * whoever waits for it gets its error.
+ * The last pass for `key` in `cache` that a read up to `toBlock` can build on. One
+ * that failed cannot: one throttled range out of ~135 would otherwise fail every
+ * later caller until a reload. Neither can one that was stopped and that nothing
+ * needs: it ends without its logs. One with a failed range is still used until it
+ * ends, and whoever waits for it gets its error.
+ *
+ * Neither can one that went further past `toBlock` than a reorg reaches: that head
+ * was another chain's, or bad data, and so may the logs below it be.
  */
-function lastGoodEntry(cache, key) {
+function lastGoodEntry(cache, key, toBlock) {
     let entry = cache.get(key);
     while (
         entry &&
-        (entry.pass.ended ? entry.pass.failed : isAbandoned(entry.pass))
+        (entry.toBlock > toBlock + REORG_RESCAN_DEPTH ||
+            (entry.pass.ended ? entry.pass.failed : isAbandoned(entry.pass)))
     ) {
         entry = entry.previous;
     }
@@ -283,9 +287,9 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
     );
     const cache = logsOf(targets[0].contract.provider);
     const pending = keys.map((key) => {
-        const entry = lastGoodEntry(cache, key);
+        const entry = lastGoodEntry(cache, key, toBlock);
         // A wallet's reads can build on our logs, unless its own go further.
-        const own = lastGoodEntry(ownLogs, key);
+        const own = lastGoodEntry(ownLogs, key, toBlock);
         return own && !(entry?.toBlock > own.toBlock) ? own : entry;
     });
     const waitAs = (waiting) =>

@@ -8,7 +8,6 @@ import {
     readWithRetry,
     REORG_RESCAN_DEPTH,
     scanContracts,
-    _resetLogCache,
 } from "./eventScan";
 import { readStoredIndex, scanInTurn, storeIndex } from "./indexCache";
 import {
@@ -217,12 +216,7 @@ async function startingPoint(readProvider, progress = () => {}) {
     }
 
     let own = index;
-    if (own && isTooFar(own)) {
-        own = null;
-        // What eventScan read then is no better.
-        _resetLogCache();
-    }
-    if (own?.wallet && own.wallet !== readProvider) {
+    if (own && (isTooFar(own) || (own.wallet && own.wallet !== readProvider))) {
         own = null;
     }
     const start =

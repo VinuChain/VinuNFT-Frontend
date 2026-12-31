@@ -174,6 +174,9 @@ the stored one is the same, or the one it was made from, or there is none. Readi
 comparing and writing are one transaction. If a copy cannot be stored, the one it
 would have replaced is deleted, as far as the browser still allows that.
 
+The logs that a tab keeps in memory for item history follow the same limit: those read
+up to a block more than 128 past the head are not used again.
+
 A load reads the store first and the chain's head after. "Its own" is the index the
 tab already holds, if that is not more than 128 blocks past the head either. The
 load shows what it starts from plus the blocks it scans:
