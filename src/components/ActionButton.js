@@ -1,5 +1,8 @@
 import React, { useEffect, useRef } from "react";
 
+// A modifier or layout can make the key type another kind of space.
+const isSpace = (event) => event.key === " " || event.code === "Space";
+
 /**
  * The main button of a dialog. Without `onClick` it only shows its label. It is
  * not `disabled` then: it can have the focus, and a disabled button drops it.
@@ -27,7 +30,7 @@ export default function ActionButton({
     // The Space press being held and the last pointer press that has not clicked
     // yet. Each has the `offer` it began on. A pointer's also says whether that
     // was `on` the button, or on something that `covered` it, and where the
-    // button was. Enter needs no record: it clicks as it goes down.
+    // button was. Enter clicks as it goes down, so it needs none.
     const space = useRef(null);
     const pointer = useRef(null);
 
@@ -74,8 +77,11 @@ export default function ActionButton({
     const accepts = (event) => {
         // A key's click has no count in `detail`. A screen reader's can have one
         // or not, but it has no press.
-        if (event.detail === 0)
-            return !space.current || space.current.offer === offer;
+        if (event.detail === 0) {
+            const held = space.current;
+            space.current = null;
+            return !held || held.offer === offer;
+        }
         const press = pointer.current;
         pointer.current = null;
         if (!press) return true;
@@ -96,14 +102,22 @@ export default function ActionButton({
                 space.current = null;
             }}
             onKeyDown={(event) => {
-                if (event.key !== "Enter" && event.key !== " ") return;
+                if (event.key !== "Enter" && !isSpace(event)) return;
                 // Held down, Enter clicks again and again.
                 if (event.repeat) event.preventDefault();
-                else if (event.key === " ") space.current = { offer };
+                else space.current = isSpace(event) ? { offer } : null;
             }}
             onKeyUp={(event) => {
-                // The click comes right after this.
-                if (event.key === " ") setTimeout(() => (space.current = null));
+                if (!isSpace(event)) return;
+                // Without a record, nothing says what the press began on, so
+                // its click must not count. Firefox still clicks when the
+                // window lost the focus in between.
+                space.current ??= { offer: null };
+                // The click comes right after this, and maybe the next press.
+                const press = space.current;
+                setTimeout(() => {
+                    if (space.current === press) space.current = null;
+                });
             }}
             onClick={(event) => {
                 if (accepts(event) && onClick) onClick(event);
