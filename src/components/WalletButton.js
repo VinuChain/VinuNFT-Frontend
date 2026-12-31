@@ -23,8 +23,8 @@ import {
 } from "../common/accountPicker";
 
 const NO_WALLET =
-    "No wallet found. Get MetaMask (metamask.io) or SafePal (safepal.com), " +
-    "then reload. On a phone, open this page in that app.";
+    "No wallet found. Get one at metamask.io or safepal.com, then reload. " +
+    "On a phone, open this page in the wallet's app.";
 
 const NOT_CONNECTED =
     "That wallet did not connect. Unlock it, look for a request that is " +

@@ -2113,6 +2113,21 @@ pickerTest("a second wallet that refuses says so after a slow first one connecte
     assert.equal(await walletButton(page).textContent(), "Change Wallet");
 });
 
+test("a wallet that connects takes away an error about reading", { skip: !hasBuild }, async () => {
+    const down = () => {
+        throw new Error("the node is down");
+    };
+    const { page, context } = await openPage("/", {}, { eth_call: down }, { viewport: DESKTOP });
+    try {
+        await pageError(page).waitFor();
+        await pressConnect(page);
+        await isConnected(page);
+        await pageError(page).waitFor({ state: "detached", timeout: 5000 });
+    } finally {
+        await context.close();
+    }
+});
+
 test("a wallet that connects again by itself takes the error away", { skip: !hasBuild }, async () => {
     const { page, context, errors } = await openPage("/", {}, {}, { viewport: DESKTOP });
     try {
