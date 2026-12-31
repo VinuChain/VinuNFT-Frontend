@@ -542,3 +542,15 @@ The lockfile now selects 1.0.42 within the existing `^1.0.35` range.
 A frozen install resolved that version from `fbjs`. The dependency audit
 no longer lists this advisory. Moderate entries fell from 26 to 23. The
 other counts stayed at 9 low, 22 high and 0 critical. The limits are unchanged.
+
+## 2026-12-31: ws 8.23.4 and js-yaml 3.15.3
+
+On `af61a18`, the dependency check counted 30 high entries against a limit
+of 22. Six were for `ws` 8.23.3 and two for `js-yaml` 3.15.2.
+
+The lockfile now selects `ws` 8.23.4 under the existing `^8.21.0` Yarn
+resolution and `js-yaml` 3.15.3 under `^3.13.1`. A clean frozen install
+confirmed both versions. Neither package added a dependency.
+
+The same check then counted 9 low, 23 moderate, 22 high and 0 critical
+entries. The manifest and audit limits are unchanged.
