@@ -177,7 +177,16 @@ const assertRefused = async (page, why) => {
 for (const [how, change] of [
     [
         "in the wallet",
-        (page) => page.evaluate((account) => window.__report(account), OTHER_ACCOUNT),
+        (page) => page.evaluate((account) => window.__report([account]), OTHER_ACCOUNT),
+    ],
+    [
+        "in the wallet, followed by a network event,",
+        (page) =>
+            page.evaluate((account) => {
+                window.__report([account]);
+                // The same network, or the page would reload.
+                for (const handler of window.ethereum._events.chainChanged) handler("0xcf");
+            }, OTHER_ACCOUNT),
     ],
     [
         "through Change Wallet",
@@ -185,7 +194,7 @@ for (const [how, change] of [
             await page.evaluate((account) => {
                 const request = window.ethereum.request;
                 window.ethereum.request = async (call) => {
-                    if (call.method === "wallet_requestPermissions") window.__report(account);
+                    if (call.method === "wallet_requestPermissions") window.__report([account]);
                     return request(call);
                 };
             }, OTHER_ACCOUNT);
@@ -202,9 +211,9 @@ for (const [how, change] of [
             const { page, context } = await open(ACTIONS.mint);
             try {
                 await page.evaluate(() => {
-                    window.__report = (account) => {
+                    window.__report = (accounts) => {
                         for (const handler of window.ethereum._events.accountsChanged) {
-                            handler([account]);
+                            handler(accounts);
                         }
                     };
                 });
@@ -222,6 +231,26 @@ for (const [how, change] of [
         }
     );
 }
+
+test(
+    "an account that the wallet reports as text instead of a list is read from the wallet",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await open(ACTIONS.mint);
+        try {
+            await moveWallet(page, { account: OTHER_ACCOUNT });
+            await page.evaluate((account) => {
+                for (const handler of window.ethereum._events.accountsChanged) handler(account);
+            }, OTHER_ACCOUNT);
+            await ACTIONS.mint.fill(page);
+            await ACTIONS.mint.click(page);
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            assert.equal((await sends(page))[0].params[0].from, OTHER_ACCOUNT);
+        } finally {
+            await context.close();
+        }
+    }
+);
 
 const PNG =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
