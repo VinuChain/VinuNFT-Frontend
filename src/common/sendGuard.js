@@ -31,10 +31,11 @@ export const requireVinuChain = (provider) => provider.checkWallet(VINUCHAIN);
  * to be on VinuChain, or on the chain that the request names: only /bridge/ names
  * another one. The request then always names it, for the wallet to check as well.
  *
- * `page` is what the page knows of this wallet: whether it still uses it, and
- * the first account it read. The provider keeps to that account, so what the
- * page shows, estimates and sends is always about the same one. The page makes
- * a new provider when the wallet reports another account.
+ * `page` is what the page knows of this wallet: `isCurrent` says whether it still
+ * uses it, and `shownAccount` gives the account that it shows now. `account` is
+ * the one that the provider keeps to: the one it was made for, or else the first
+ * it read. So what the page shows, estimates and sends is always about the same
+ * one. The page makes a new provider when the wallet reports another account.
  */
 export const guardSends = (provider, page) => {
     const send = provider.send.bind(provider);
@@ -75,7 +76,9 @@ export const guardSends = (provider, page) => {
                 "Your wallet didn't share an account, so nothing was sent. Unlock it and try again."
             );
         }
-        if (!isSame(account, page.account)) {
+        // The wallet may still answer with an account that it said it has left.
+        const shown = page.shownAccount() ?? page.account;
+        if (!isSame(account, page.account) || !isSame(shown, page.account)) {
             throw notSent(OTHER_ACCOUNT, "account");
         }
         // ethers keeps to the first network it saw. The page reloads when a

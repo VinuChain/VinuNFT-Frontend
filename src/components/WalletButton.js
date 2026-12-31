@@ -123,7 +123,7 @@ export default function WalletButton() {
             // the old one.
             const regeneratedProvider = createWalletProvider(
                 wallet,
-                accounts?.[0]
+                Array.isArray(accounts) ? accounts[0] : null
             );
             let current = accounts;
             if (!Array.isArray(current)) {
@@ -152,8 +152,12 @@ export default function WalletButton() {
         const handleChainChanged = async () => {
             // A chain change does not bring back a session that has ended,
             // e.g. a wallet that reported no accounts when it locked.
-            if (!currentWalletProvider()) return;
-            const regeneratedProvider = createWalletProvider(wallet);
+            const session = currentWalletProvider();
+            if (!session) return;
+            const regeneratedProvider = createWalletProvider(
+                wallet,
+                session.page.account
+            );
             setWalletProvider(regeneratedProvider);
             await readThrough(regeneratedProvider);
         };
@@ -189,6 +193,8 @@ export default function WalletButton() {
                 handleDisconnect();
                 return;
             }
+            // The wallet reported the choice itself, so the page has it already.
+            if (currentWalletProvider() !== session) return;
         }
 
         setWalletProvider(newProvider);

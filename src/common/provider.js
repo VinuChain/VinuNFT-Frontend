@@ -31,6 +31,7 @@ export const createWalletProvider = (wallet, account = null) =>
         // The wallet, not this provider: a network switch replaces the provider
         // while the bridge is still working with the old one.
         isCurrent: () => _walletProvider?.provider === wallet,
+        shownAccount: () => _walletProvider?.page.account,
     });
 
 var _readProvider = defaultReadProvider;

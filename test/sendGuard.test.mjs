@@ -147,6 +147,16 @@ test("a provider keeps to the account that the wallet reported, whatever a read 
     assert.equal(wallet.sent[0].from, OTHER);
 });
 
+for (const [what, sendIt] of Object.entries(SENDS)) {
+    test(`${what} never leaves from an account that the page stopped showing, whatever a read says`, async () => {
+        const { wallet, provider } = connect();
+        wallet.after.eth_estimateGas = () =>
+            setWalletProvider(createWalletProvider(provider.provider, OTHER));
+        await assert.rejects(sendIt(provider), { code: "NOT_SENT", message: /another account/ });
+        assert.deepEqual(wallet.sent, []);
+    });
+}
+
 test("a request from any other account is refused", async () => {
     const { wallet, provider } = connect();
     await assert.rejects(

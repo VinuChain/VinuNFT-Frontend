@@ -341,7 +341,7 @@ function wallet({ chainId = "0xcf", account = OWNER, mined = 3, pending = 3, ans
                     throw new Error(`unexpected ${method}`);
             }
         },
-    }), { account: null, isCurrent: () => true });
+    }), { account: null, isCurrent: () => true, shownAccount: () => null });
     provider.pollingInterval = 10;
     return { provider, sent };
 }
@@ -399,7 +399,7 @@ test("a deposit waits for the account's pending transactions", async () => {
     const waiting = wallet({ mined: 3, pending: 4 });
     await assert.rejects(
         checkBeforeWrap(waiting.provider, OWNER),
-        /still waiting on VinuChain/
+        /still waiting on VinuChain, so nothing was sent/
     );
     await assert.rejects(
         deposit(waiting.provider),
