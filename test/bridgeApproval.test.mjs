@@ -3,11 +3,15 @@ import test from "node:test";
 import { ethers } from "ethers";
 import { chromium } from "playwright";
 import {
+    DEFAULT_BLOCK,
+    TEST_ACCOUNT,
     hasBuild,
+    hurry,
     startStaticServer,
     routeOffline,
     installMockWallet,
     connectWallet,
+    setChainAnswers,
     walletCalls,
     waitUntil,
     waitForWalletCalls,
@@ -130,6 +134,7 @@ async function runBridge(browser, origin, createBody, options = {}) {
     // First input is the amount; the destination is prefilled with the connected
     // account because the target chain is EVM.
     await page.locator("input").first().fill("5");
+    await options.beforeSubmit?.(page);
     // No wait needed: the fees on this route are flat, so nothing rendered is
     // computed from the amount.
     await page
@@ -253,6 +258,569 @@ test(
         }
     }
 );
+
+test(
+    "a bridge goes on after the wallet's node gave a false head",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: async (page) => {
+                    // ethers looks every four seconds, and the app every ten.
+                    await hurry(page, 4000, 100);
+                    await hurry(page, 10000, 300);
+                    await page.evaluate((falseHead) => {
+                        window.__chainState.blockNumber = falseHead;
+                        // Only the first `__mined` transactions have a receipt.
+                        window.__mined = 0;
+                        const request = window.ethereum.request.bind(window.ethereum);
+                        window.ethereum.request = async (call) =>
+                            call.method === "eth_getTransactionReceipt" &&
+                            parseInt(call.params[0].slice(-2), 16) >= window.__mined
+                                ? null
+                                : request(call);
+                    }, ethers.utils.hexValue(Number(DEFAULT_BLOCK) + 5000));
+                },
+            });
+            const mineNext = (block) =>
+                page.evaluate((block) => {
+                    window.__chainState.blockNumber = block;
+                    window.__mined += 1;
+                }, ethers.utils.hexValue(block));
+
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            // ethers still looks once at the false head, before this mines.
+            await page.waitForTimeout(1000);
+            await mineNext(Number(DEFAULT_BLOCK) + 1);
+            await waitForWalletCalls(page, "eth_sendTransaction", 2);
+            await page.waitForTimeout(1000);
+            assert.equal(
+                await page.locator(`a[href*="${BRIDGE_TX_HASH}"]`).count(),
+                0
+            );
+            await mineNext(Number(DEFAULT_BLOCK) + 2);
+            await page.locator(`a[href*="${BRIDGE_TX_HASH}"]`).first().waitFor();
+            await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+const APPROVAL_TX_HASH = `0x${"ab".repeat(31)}00`;
+const MINED_HASH = `0x${"ef".repeat(32)}`;
+
+/** Mines something else in place of the transaction with the hash `original`. */
+const replaceInWallet = (original, changes, status) => async (page) => {
+    // The app looks every ten seconds.
+    await hurry(page, 10000, 300);
+    await page.evaluate(
+        ([original, mined, changes, status]) => {
+            const request = window.ethereum.request.bind(window.ethereum);
+            window.ethereum.request = async (call) => {
+                const { sent } = window.__chainState;
+                const [first] = call.params ?? [];
+                if (sent[original]) {
+                    sent[mined] = { ...sent[original], ...changes, hash: mined };
+                }
+                if (call.method === "eth_getTransactionReceipt") {
+                    if (first === original) return null;
+                    const receipt = await request(call);
+                    return first === mined && receipt ? { ...receipt, status } : receipt;
+                }
+                if (call.method === "eth_getBlockByNumber") {
+                    const { data, gasLimit, ...rest } = sent[mined] ?? {};
+                    return {
+                        number: first,
+                        hash: `0x${"cd".repeat(32)}`,
+                        parentHash: `0x${"ce".repeat(32)}`,
+                        timestamp: "0x65000000",
+                        nonce: "0x0000000000000000",
+                        difficulty: "0x0",
+                        gasLimit: "0x1c9c380",
+                        gasUsed: "0x0",
+                        miner: `0x${"00".repeat(20)}`,
+                        extraData: "0x",
+                        transactions: sent[mined]
+                            ? [{ ...rest, input: data, gas: gasLimit }]
+                            : [],
+                    };
+                }
+                return request(call);
+            };
+        },
+        [original, MINED_HASH, changes, status]
+    );
+};
+
+// `linked` is the hash the page ends with, or null if nothing was bridged.
+for (const [what, original, changes, status, linked] of [
+    ["a sped-up bridge transaction", BRIDGE_TX_HASH, {}, "0x1", MINED_HASH],
+    ["a sped-up approval", APPROVAL_TX_HASH, {}, "0x1", BRIDGE_TX_HASH],
+    ["a sped-up bridge transaction that reverted", BRIDGE_TX_HASH, {}, "0x0", null],
+    [
+        "a cancelled bridge transaction",
+        BRIDGE_TX_HASH,
+        { to: TEST_ACCOUNT, data: "0x", value: "0x0" },
+        "0x1",
+        null,
+    ],
+    [
+        "a bridge transaction replaced by another",
+        BRIDGE_TX_HASH,
+        { to: TOKEN, data: "0x1234" },
+        "0x1",
+        null,
+    ],
+]) {
+    test(
+        `${what} is ${linked ? "accepted, and the page links what was mined" : "never shown as bridged"}`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                    beforeSubmit: replaceInWallet(original, changes, status),
+                });
+                await waitForBody(
+                    page,
+                    linked ? /Confirmed on VinuChain/ : /transaction was replaced/i,
+                    "the outcome"
+                );
+                const links = await page
+                    .locator('a[href*="/tx/"]')
+                    .evaluateAll((all) => all.map((a) => a.href.split("/tx/")[1]));
+                assert.deepEqual(links, linked ? [linked] : []);
+                const text = await page.evaluate(() => document.body.innerText);
+                assert.equal(/Confirmed on/.test(text), Boolean(linked));
+                assert.equal(/Source chain transaction/i.test(text), Boolean(linked));
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
+
+// The page looks up the transaction first, and then its receipt.
+for (const [method, how] of [
+    ["eth_getTransactionByHash", "found nothing"],
+    ["eth_getTransactionByHash", "failed"],
+    ["eth_getTransactionReceipt", "failed"],
+]) {
+    test(
+        `a sent bridge transaction is shown and confirmed although ${method} ${how}`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                    beforeSubmit: async (page) => {
+                        await hurry(page, 10000, 300);
+                        await page.evaluate(
+                            ([method, how, hash]) => {
+                                window.__rpcIsBack = false;
+                                window.__failedReads = 0;
+                                const request = window.ethereum.request.bind(window.ethereum);
+                                window.ethereum.request = async (call) => {
+                                    if (
+                                        call.method === method &&
+                                        call.params[0] === hash &&
+                                        !window.__rpcIsBack
+                                    ) {
+                                        window.__failedReads += 1;
+                                        if (how === "found nothing") return null;
+                                        throw Object.assign(
+                                            new Error("Internal JSON-RPC error."),
+                                            { code: -32603 }
+                                        );
+                                    }
+                                    return request(call);
+                                };
+                            },
+                            [method, how, BRIDGE_TX_HASH]
+                        );
+                    },
+                });
+                // Two failures: the first read, and one of the page's own.
+                await waitUntil(() => page.evaluate(() => window.__failedReads > 1), {
+                    label: "the page to ask again",
+                });
+                const text = await page.evaluate(() => document.body.innerText);
+                assert.match(text, /Sent on VinuChain, waiting for confirmation/);
+                assert.ok(text.includes(BRIDGE_TX_HASH));
+                assert.doesNotMatch(text, /Confirmed on/);
+                await page.setViewportSize({ width: 375, height: 800 });
+                assert.equal(
+                    await page.evaluate(
+                        () => document.documentElement.scrollWidth <= window.innerWidth
+                    ),
+                    true,
+                    "the hash runs past the edge on a phone"
+                );
+
+                await page.evaluate(() => (window.__rpcIsBack = true));
+                await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+                assert.equal(
+                    await page.locator(`a[href*="/tx/${BRIDGE_TX_HASH}"]`).count(),
+                    1
+                );
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
+
+/** Lets a test hold back receipts, and switch the wallet as its user would. */
+const holdWallet = async (page) => {
+    await hurry(page, 10000, 300);
+    await page.evaluate(() => {
+        window.__held = true;
+        window.__switched = {};
+        const request = window.ethereum.request.bind(window.ethereum);
+        window.ethereum.request = async (call) => {
+            const { chain, account, chainAfterAccounts } = window.__switched;
+            if (call.method === "eth_accounts") {
+                if (chainAfterAccounts && window.__chainState.nonce > 0) {
+                    const chain = chainAfterAccounts;
+                    window.__switchWallet({ chain }, "chainChanged", chain);
+                }
+                if (account) return [account];
+            }
+            if (call.method === "eth_chainId" && chain) {
+                // As long as a wallet takes, so that the page has heard of the switch.
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                return chain;
+            }
+            if (call.method === "eth_getTransactionCount" && chain) return "0x63";
+            if (call.method === "eth_getTransactionReceipt" && (window.__held || chain)) {
+                return null;
+            }
+            return request(call);
+        };
+        window.__switchWallet = (to, event, value) => {
+            window.__switched = to;
+            for (const handler of window.ethereum._events[event] ?? []) handler(value);
+        };
+    });
+};
+const sendsOf = async (page) =>
+    (await walletCalls(page)).filter((call) => call.method === "eth_sendTransaction");
+const switchNetwork = (page, chain) =>
+    page.evaluate(
+        (chain) =>
+            window.__switchWallet(chain === "0xcf" ? {} : { chain }, "chainChanged", chain),
+        chain
+    );
+const WRONG_NETWORK = /please switch to/i;
+/** Runs `act`, and says whether the page reloaded within three seconds. */
+const reloads = async (page, act) => {
+    const reloaded = page
+        .waitForEvent("domcontentloaded", { timeout: 3000 })
+        .then(() => true, () => false);
+    await act();
+    return reloaded;
+};
+const OTHER_ACCOUNT = `0x${"c3".repeat(20)}`;
+
+for (const [what, act] of [
+    [
+        "account",
+        (page) =>
+            page.evaluate((account) => {
+                window.__switchWallet({ account }, "accountsChanged", [account]);
+                window.__held = false;
+            }, OTHER_ACCOUNT),
+    ],
+    [
+        "network",
+        (page) =>
+            page.evaluate(() => {
+                window.__switched = { chainAfterAccounts: "0x38" };
+                window.__held = false;
+            }),
+    ],
+]) {
+    test(
+        `nothing is bridged from another ${what} after the approval, and its hash stays`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                    beforeSubmit: holdWallet,
+                });
+                await waitForWalletCalls(page, "eth_sendTransaction", 1);
+                await act(page);
+                await waitForBody(
+                    page,
+                    new RegExp(`on another ${what} now, so nothing more was sent`),
+                    "the refusal"
+                );
+                const text = await page.evaluate(() => document.body.innerText);
+                assert.ok(text.includes(`Already confirmed on VinuChain: ${APPROVAL_TX_HASH}`), text);
+                assert.equal((await sendsOf(page)).length, 1);
+                if (what === "account") return;
+
+                // The wallet stays there and ignores the page's request to switch. The
+                // next try reads that from the provider made after the switch: the old
+                // one would say "underlying network changed".
+                await page.locator("button", { hasText: /Bridge with WanBridge/i }).first().click();
+                await waitForBody(page, /Wallet is on chain 56, expected 207/, "the network");
+                assert.equal((await sendsOf(page)).length, 1);
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
+
+test(
+    "a bridge goes on once the wallet is back on its network",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: holdWallet,
+            });
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            await switchNetwork(page, "0x38");
+            await page.evaluate(() => (window.__held = false));
+            // Several checks go by on the other network.
+            await page.waitForTimeout(1500);
+            // The page knows about the switch, and has not reloaded.
+            await waitForBody(page, WRONG_NETWORK, "the network alert");
+            assert.equal((await sendsOf(page)).length, 1);
+            assert.doesNotMatch(
+                await page.evaluate(() => document.body.innerText),
+                /Confirmed on|replaced|failed/
+            );
+
+            await switchNetwork(page, "0xcf");
+            await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+            assert.doesNotMatch(
+                await page.evaluate(() => document.body.innerText),
+                WRONG_NETWORK
+            );
+            const sends = await sendsOf(page);
+            assert.equal(sends.length, 2);
+            for (const { params } of sends) {
+                assert.equal(params[0].from.toLowerCase(), TEST_ACCOUNT.toLowerCase());
+                assert.equal(params[0].chainId, "0xcf");
+            }
+
+            // The next one belongs to the account the wallet has by then.
+            await page.evaluate(
+                (account) =>
+                    window.__switchWallet({ account }, "accountsChanged", [account]),
+                OTHER_ACCOUNT
+            );
+            await page.waitForTimeout(500);
+            const created = page.waitForRequest(/wanbridge-create-tx/);
+            await page.locator("button", { hasText: /Bridge with WanBridge/i }).first().click();
+            assert.equal(
+                (await created).postDataJSON().fromAccount.toLowerCase(),
+                OTHER_ACCOUNT
+            );
+            await waitForWalletCalls(page, "eth_sendTransaction", 4);
+            for (const { params } of (await sendsOf(page)).slice(2)) {
+                assert.equal(params[0].from.toLowerCase(), OTHER_ACCOUNT);
+                assert.equal(params[0].chainId, "0xcf");
+            }
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+for (const path of ["/bridge/", "/marketplace/"]) {
+    test(
+        `a network change still reloads ${path} while no bridge runs`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const page = await browser.newPage();
+                await installMockWallet(page, {});
+                await routeOffline(page, origin);
+                api(page, origin, GOOD_CREATE_TX);
+                await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
+                await connectWallet(page);
+                await waitForBody(page, /Change Wallet/, "the connected wallet");
+                await holdWallet(page);
+                await page.waitForTimeout(500);
+                assert.equal(await reloads(page, () => switchNetwork(page, "0x38")), true);
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
+
+for (const [how, end] of [
+    [
+        "the user has left the page",
+        async (page) => {
+            await page.locator('header a[href^="/marketplace"]').first().click();
+            await page.waitForURL(/marketplace/);
+        },
+    ],
+    [
+        "the bridge is confirmed",
+        async (page) => {
+            await page.evaluate(() => (window.__held = false));
+            await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+        },
+    ],
+    [
+        "the user has refused in the wallet",
+        async (page) => {
+            await page.evaluate(() => {
+                const request = window.ethereum.request;
+                window.ethereum.request = async (call) => {
+                    if (call.method === "eth_sendTransaction") {
+                        throw Object.assign(new Error("User denied"), { code: 4001 });
+                    }
+                    return request(call);
+                };
+                window.__held = false;
+            });
+            await waitForBody(page, /user rejected|denied/i, "the refusal");
+        },
+    ],
+]) {
+    test(
+        `a network change reloads the page again once ${how}`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                    beforeSubmit: holdWallet,
+                });
+                await waitForWalletCalls(page, "eth_sendTransaction", 1);
+                assert.equal(await reloads(page, () => switchNetwork(page, "0x38")), false);
+                await switchNetwork(page, "0xcf");
+                await page.waitForTimeout(500);
+                // Still the same page: leaving it does not load a new one either.
+                assert.equal(await reloads(page, () => end(page)), false);
+                assert.equal(await reloads(page, () => switchNetwork(page, "0x38")), true);
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
+
+test(
+    "an allowance that is too low is reset first, then approved, then bridged",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: (page) =>
+                    setChainAnswers(page, {
+                        // allowance(address,address)
+                        [`${TOKEN.toLowerCase()}:0xdd62ed3e`]: ethers.utils.hexZeroPad("0x1", 32),
+                    }),
+            });
+            await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+            const approve = (amount) =>
+                new ethers.utils.Interface([
+                    "function approve(address,uint256)",
+                ]).encodeFunctionData("approve", [SPENDER, amount]);
+            assert.deepEqual(
+                (await sendsOf(page)).map(({ params: [{ to, data }] }) => [
+                    ethers.utils.getAddress(to),
+                    data ?? "0x",
+                ]),
+                [
+                    [TOKEN, approve(0)],
+                    [TOKEN, approve(AMOUNT_RAW)],
+                    [BRIDGE_TARGET, "0x"],
+                ]
+            );
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+for (const [what, hash, before] of [
+    ["an approval", APPROVAL_TX_HASH, 1],
+    ["a bridge transaction", BRIDGE_TX_HASH, 2],
+]) {
+    test(
+        `after two minutes the page says to look up ${what}, and goes on`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                    beforeSubmit: async (page) => {
+                        await hurry(page, 120000, 1000);
+                        await holdWallet(page);
+                        // Holds back only the receipt this test is about.
+                        await page.evaluate((hash) => {
+                            const request = window.ethereum.request;
+                            window.__held = false;
+                            window.ethereum.request = async (call) =>
+                                window.__waits !== false &&
+                                call.method === "eth_getTransactionReceipt" &&
+                                call.params[0] === hash
+                                    ? null
+                                    : request(call);
+                        }, hash);
+                    },
+                });
+                await waitForBody(page, /Still not confirmed on VinuChain/, "the advice");
+                const text = await page.evaluate(() => document.body.innerText);
+                assert.match(text, /in your wallet's activity or on the explorer before you try again/);
+                assert.ok(text.includes(hash), text);
+                assert.equal((await sendsOf(page)).length, before);
+                assert.equal(
+                    await page
+                        .locator("button", { hasText: /Bridge transaction running/ })
+                        .first()
+                        .isDisabled(),
+                    true
+                );
+
+                await page.evaluate(() => (window.__waits = false));
+                await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+                // The advice does not come back.
+                await page.waitForTimeout(1200);
+                assert.doesNotMatch(
+                    await page.evaluate(() => document.body.innerText),
+                    /Still not confirmed/
+                );
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
 
 test(
     "an approval for a token that is not the selected route's is never signed",

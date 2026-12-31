@@ -190,12 +190,10 @@ test(
         // Held pending, so the reload happens exactly where the outcome is
         // still unknown and the hash is the only way back to it.
         let mined = false;
-        let block = Number(BLOCK);
         const receiptAnswers = [];
         const { page, context } = await openNft({
             chain: { receipt: null },
             rpc: {
-                eth_blockNumber: () => ethers.utils.hexValue(block),
                 eth_getTransactionReceipt: (body) => {
                     receiptAnswers.push({ hash: body.params[0], mined });
                     return mined
@@ -241,12 +239,11 @@ test(
             assert.ok(await isStored(), "the page must have stored the hash");
 
             // Reload only after the old page has asked for the receipt again.
-            // ethers does so when it sees a new block. A "not mined yet" leaves
+            // It does so every four seconds. A "not mined yet" leaves
             // the page nothing to act on, but after a mined receipt the reload
             // waits until the page has dropped the transaction from storage.
             const reloadAfterPoll = async () => {
                 const seen = receiptAnswers.length;
-                block += 1;
                 const answer = await waitUntil(
                     () =>
                         receiptAnswers.slice(seen).find((a) => a.hash === hash),
