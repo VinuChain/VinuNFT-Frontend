@@ -1194,7 +1194,7 @@ test("a near miss or a screen reader's counted click still buys", { skip: !hasBu
     }
 });
 
-for (const press of ["Space", "Control+Enter"]) test("a Buy press at an old price does not count for the new one " + press, { skip: !hasBuild }, async () => {
+for (const press of ["Space", "Space with Shift tapped", "Control+Space", "Control+Enter"]) test("a Buy press at an old price does not count for the new one " + press, { skip: !hasBuild }, async () => {
     const at = (price) => buyFixture({
         listings: [{ paymentToken: "wvc", price, seller: SELLER, amount: 4 }],
         balances: { [SELLER]: 10, [TEST_ACCOUNT]: 3 },
@@ -1214,20 +1214,30 @@ for (const press of ["Space", "Control+Enter"]) test("a Buy press at an old pric
         const action = footerButton(page);
         await waitUntil(() => action.isEnabled(), { label: "ready at the first price" });
         await action.focus();
-        if (press === "Space") await page.keyboard.down("Space");
+        const held = press !== "Control+Enter";
         // This one does not click, so it must not count against a later press.
-        else await page.keyboard.press(press);
+        if (!held) await page.keyboard.press(press);
+        else {
+            if (press === "Control+Space") await page.keyboard.down("Control");
+            await page.keyboard.down("Space");
+            if (press === "Space with Shift tapped") {
+                await page.keyboard.press("Shift");
+                // Space is still held long after that other key is up.
+                await page.waitForTimeout(1200);
+            }
+        }
         await setChainAnswers(page, at("4.5"));
         await release();
         await waitForTextMatch(modalBody(page), /4\.5 WVC/);
         await footerReads(page, /^Buy$/);
         await waitUntil(() => action.isEnabled(), { label: "ready at the second price" });
-        if (press === "Space") await page.keyboard.up("Space");
+        if (held) await page.keyboard.up("Space");
+        if (press === "Control+Space") await page.keyboard.up("Control");
         await waitForWalletCalls(page, "eth_sendTransaction", 2, { timeout: 1000 })
             .catch((error) => { if (error.name !== "TimeoutError") throw error; });
         assert.equal((await sends(page)).length, 1, "only the Burn was sent");
 
-        if (press === "Space") await action.press("Space");
+        if (held) await action.press("Space");
         else await action.click();
         await waitForWalletCalls(page, "eth_sendTransaction", 2);
         const { data } = (await sends(page))[1].params[0];

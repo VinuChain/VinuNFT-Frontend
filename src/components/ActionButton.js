@@ -24,19 +24,12 @@ export default function ActionButton({
     latestOffer.current = offer;
     const ownRef = useRef(null);
     const button = buttonRef ?? ownRef;
-    // The last key and pointer presses that have not clicked yet. Each has the
-    // `offer` it began on. A pointer's also says whether that was `on` the
-    // button, or on something that `covered` it, and where the button was.
-    const key = useRef(null);
+    // The Space press being held and the last pointer press that has not clicked
+    // yet. Each has the `offer` it began on. A pointer's also says whether that
+    // was `on` the button, or on something that `covered` it, and where the
+    // button was. Enter needs no record: it clicks as it goes down.
+    const space = useRef(null);
     const pointer = useRef(null);
-    // A press can end without a click, and a tap's click can come a moment
-    // after the finger lifts.
-    const forgetSoon = (record) => {
-        const press = record.current;
-        setTimeout(() => {
-            if (record.current === press) record.current = null;
-        }, 1000);
-    };
 
     // Every pointer press on the page counts. A browser can pick a tap's target
     // as the finger lifts, so a tap that began elsewhere clicks the button if
@@ -57,7 +50,14 @@ export default function ActionButton({
             pointer.current = { offer: latestOffer.current, on, covered, x, y };
         };
         const cancel = () => (pointer.current = null);
-        const up = () => forgetSoon(pointer);
+        // A press can end without a click, and a tap's click can come a moment
+        // after the finger lifts.
+        const up = () => {
+            const press = pointer.current;
+            setTimeout(() => {
+                if (pointer.current === press) pointer.current = null;
+            }, 1000);
+        };
         window.addEventListener("pointerdown", down, true);
         window.addEventListener("pointercancel", cancel);
         window.addEventListener("pointerup", up);
@@ -72,14 +72,15 @@ export default function ActionButton({
     // a button that has stayed where it was. Fingers are wide, and a browser
     // may give a near miss to the button.
     const accepts = (event) => {
-        // Only a pointer's click has a count in `detail`.
-        const record = event.detail > 0 ? pointer : key;
-        const press = record.current;
-        record.current = null;
-        // A screen reader's click can have no press, with or without a count.
+        // A key's click has no count in `detail`. A screen reader's can have one
+        // or not, but it has no press.
+        if (event.detail === 0)
+            return !space.current || space.current.offer === offer;
+        const press = pointer.current;
+        pointer.current = null;
         if (!press) return true;
         if (press.offer !== offer || press.covered) return false;
-        if (record === key || press.on) return true;
+        if (press.on) return true;
         const { x, y } = button.current.getBoundingClientRect();
         return Math.abs(x - press.x) < 1 && Math.abs(y - press.y) < 1;
     };
@@ -92,17 +93,18 @@ export default function ActionButton({
             aria-label={name}
             aria-disabled={!onClick}
             onBlur={() => {
-                key.current = null;
+                space.current = null;
             }}
             onKeyDown={(event) => {
                 if (event.key !== "Enter" && event.key !== " ") return;
                 // Held down, Enter clicks again and again.
                 if (event.repeat) event.preventDefault();
-                // With one of these, a browser may not click.
-                else if (!event.ctrlKey && !event.metaKey && !event.altKey)
-                    key.current = { offer };
+                else if (event.key === " ") space.current = { offer };
             }}
-            onKeyUp={() => forgetSoon(key)}
+            onKeyUp={(event) => {
+                // The click comes right after this.
+                if (event.key === " ") setTimeout(() => (space.current = null));
+            }}
             onClick={(event) => {
                 if (accepts(event) && onClick) onClick(event);
             }}
