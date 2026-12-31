@@ -1422,7 +1422,7 @@ for (const [what, seller, act, message] of [
         "the marketplace's approval",
         TEST_ACCOUNT,
         (page) => failCalls(page, "text", "isApprovedForAll").then(() => connectWallet(page)),
-        /^Internal JSON-RPC error/,
+        /^The network gave no usable answer/,
     ],
     [
         "a listing that cannot be read",
@@ -1435,7 +1435,7 @@ for (const [what, seller, act, message] of [
         /^Could not check the listing before buying/,
     ],
     [
-        "a listing that is gone",
+        "a listing that was sold",
         SELLER,
         async (page) => {
             await connectWallet(page);
