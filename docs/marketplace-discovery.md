@@ -202,10 +202,19 @@ the first head turns out to be false, they are dropped with it.
 
 **What was read up to a false head stays rejected,** even when the chain gets there
 later. Once our RPC gives a head more than 128 blocks below them, the tab's logs and its
-index are not used again, and the stored copy of that index is deleted. That holds
-whichever page of the tab reads the head. If it happens while an index is being built
-or stored, that index is dropped and scanned again. A tab that has not loaded the index finds out
-about a stored copy only when it does.
+index are not used again, and any stored index that goes that far past it is deleted,
+whichever tab stored it. That holds whichever page of the tab reads the head. If it
+happens while an index is being built, stored or shown, that index is dropped and
+scanned again. A tab that holds neither logs nor an index finds out about a stored one
+only when it loads it.
+
+The rejecting tab also leaves that head in the store, next to the index
+(`rejectStored`). Every other tab reads it with its next load and drops its own index and
+logs if they go too far past it, once. If there were several, the lowest counts, which
+can cost a tab a scan it did not need. A browser with no room for that note still deletes
+the index, but then other tabs that hold it are not told.
+
+A head below the first contract's block is no answer, and the load fails.
 
 A load reads the store first and the chain's head after. "Its own" is the index the
 tab already holds, if that is not more than 128 blocks past the head either. The
@@ -266,8 +275,8 @@ that can be written, each tab scans on its own.
 stored index over later visits, until the index is deleted for another reason. The
 same goes for logs left out by a node that is more than 128 blocks behind and
 answers a range as if it were complete, and for a head that is far too high both
-before and during a scan, if no later load, and no other read of the head in that tab,
-gets a lower one before the chain is there.
+before and during a scan, if no later load, and no other read of the head in a tab
+that holds the index or its logs, gets a lower one before the chain is there.
 
 ## Search, Filters, Sort And Paging
 

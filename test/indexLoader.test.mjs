@@ -24,6 +24,9 @@ const {
 const { deserialize, emptyState, ingest, serialize } = await import(
     "../src/common/indexer.js"
 );
+const { readStoredIndex, rejectStored } = await import(
+    "../src/common/indexCache.js"
+);
 const { scanToHead } = await import("../src/common/history.js");
 const { paceProvider } = await import("../src/common/rpcPacer.js");
 
@@ -1389,27 +1392,30 @@ test("a tab that was suspended judges a stored index by a new head", async (t) =
     }
 });
 
-test("a newer index stored while one too far past the head is rejected is used, by the head as it is then", async (t) => {
-    const tooFar = await textOf(t, withListing(83, HEAD + 200));
-    const newer = await textOf(t, withListing(82, HEAD + 300));
-    const data = withStorage(t);
-    data.set(STORED, tooFar);
-    const provider = ownRpc();
-    const { getBlockNumber } = provider;
-    let reads = 0;
-    provider.getBlockNumber = async () => {
-        reads += 1;
-        if (reads === 1) {
-            data.set(STORED, newer);
-            return HEAD;
-        }
-        provider.head = HEAD + 300;
-        return getBlockNumber();
-    };
-    const { state } = await loadIndex(provider);
-    assert.equal(sourceOf(state), 82);
-    assert.equal(state.lastIndexedBlock, HEAD + 300);
-    assert.equal(provider.counts.getLogs, 1);
+test("an index stored while one too far past the head is rejected is judged by that head too", async (t) => {
+    for (const [ahead, startsFrom, scans] of [
+        [128, 82, 1],
+        [129, "chain", RANGES],
+    ]) {
+        const tooFar = await textOf(t, withListing(83, HEAD + 200));
+        const newer = await textOf(t, withListing(82, HEAD + ahead));
+        const data = withStorage(t);
+        data.set(STORED, tooFar);
+        const provider = ownRpc();
+        let reads = 0;
+        provider.getBlockNumber = async () => {
+            reads += 1;
+            if (reads === 1) {
+                data.set(STORED, newer);
+                return HEAD;
+            }
+            return HEAD + 300;
+        };
+        const { state } = await loadIndex(provider);
+        assert.equal(sourceOf(state), startsFrom);
+        assert.equal(state.lastIndexedBlock, HEAD + 300);
+        assert.equal(provider.counts.getLogs, scans);
+    }
 });
 
 test("an answer that arrives late does not bring back what another tab corrected", async (t) => {
@@ -2343,8 +2349,13 @@ test("what was read is kept also when another page waits for the same scan", asy
     assert.ok(provider.counts.getLogs - before <= 2);
 });
 
-test("a lower head seen after the last range rejects the index, until it is stored", async (t) => {
-    for (const when of ["creators are read", "it is stored"]) {
+test("a lower head seen after the last range rejects the index, until it is shown", async (t) => {
+    for (const when of [
+        "creators are read",
+        "it is stored",
+        "the store is slow to open",
+        "formats are read",
+    ]) {
         withStorage(t);
         const falseHead = HEAD + 1000;
         const logs = [...ALL_LOGS];
@@ -2361,16 +2372,22 @@ test("a lower head seen after the last range rejects the index, until it is stor
         const { call } = provider;
         const { indexedDB } = globalThis;
         const { open } = indexedDB;
-        if (when === "creators are read") {
+        const read = { "creators are read": "authorOf", "formats are read": "textURI" }[when];
+        if (read) {
+            const selector = textIface.getSighash(read);
             provider.call = async (...args) => {
-                if (!fellBack) await fallBack();
+                if (!fellBack && args[0].data.startsWith(selector)) await fallBack();
                 return call(...args);
             };
         } else {
             indexedDB.open = () => {
                 if (!fellBack && provider.counts.getLogs >= RANGES) {
-                    const release = indexedDB.hold("commit");
-                    fallBack().then(release);
+                    // Before the copy is there, or only after the store was looked at.
+                    const isSlow = when === "the store is slow to open";
+                    const release = indexedDB.hold(isSlow ? "open" : "commit");
+                    fallBack()
+                        .then(() => isSlow && pause())
+                        .then(release);
                 }
                 return open();
             };
@@ -2423,6 +2440,251 @@ test("a tab whose node is behind does not take back an index that a lower head r
     const { state } = await loadIndex(provider);
     assert.ok(fellBack);
     assert.equal(sourceOf(state), 81);
+});
+
+const FALSE_HEAD = HEAD + 1000;
+const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+/** `/activity/`'s scan of all three contracts. */
+const allTo = (provider) =>
+    ["marketplace", "text", "image"].map((name) => ({
+        contract: new ethers.Contract(
+            fixture.contracts[name].address,
+            { marketplace: marketplaceIface, text: textIface }[name] ??
+                new ethers.utils.Interface(abi("ImageNFT")),
+            provider
+        ),
+        fromBlock: fixture.contracts[name].firstBlock,
+    }));
+
+/** The chain reaches the false head, with a listing that no scan up to it saw. */
+function catchUp(logs, ...providers) {
+    logs.push(listedAt(HEAD + 500, 81));
+    providers.forEach((provider) => (provider.head = FALSE_HEAD + 5));
+}
+
+test("a tab follows what another one rejected, once", async (t) => {
+    const data = withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs, head: FALSE_HEAD });
+    await loadIndex(provider);
+    // The other tab: this one never sees the lower head.
+    await rejectStored(HEAD);
+    assert.equal(kindOf(data), "mark");
+
+    catchUp(logs, provider);
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+    assert.equal(provider.counts.getLogs, 2 * RANGES);
+    await loadIndex(provider);
+    assert.equal(provider.counts.getLogs, 2 * RANGES + 1);
+    await scanToHead([marketplaceTo(provider)]);
+    assert.ok(provider.counts.getLogs <= 2 * RANGES + 2);
+});
+
+test("a tab does not follow its own rejection later", async (t) => {
+    withStorage(t);
+    const provider = ownRpc({ head: FALSE_HEAD });
+    await loadIndex(provider);
+    provider.head = HEAD;
+    await readHead(provider);
+    await pause();
+    provider.head = FALSE_HEAD + 5;
+    await scanContracts(allTo(provider), FALSE_HEAD + 5);
+    const before = provider.counts.getLogs;
+    await loadIndex(provider);
+    assert.ok(provider.counts.getLogs <= before + 1);
+});
+
+test("a tab with logs alone rejects what is stored too", async (t) => {
+    const another = await textOf(t, withListing(82, FALSE_HEAD));
+    const data = withStorage(t);
+    data.set(STORED, another);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs, head: FALSE_HEAD });
+    await scanContracts(allTo(provider), FALSE_HEAD);
+    provider.head = HEAD;
+    await readHead(provider);
+    catchUp(logs, provider);
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+});
+
+test("a load waits until what was rejected is gone from the store", async (t) => {
+    withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs, head: FALSE_HEAD });
+    await loadIndex(provider);
+    const release = globalThis.indexedDB.hold("open");
+    provider.head = HEAD;
+    await readHead(provider);
+    catchUp(logs, provider);
+    pause().then(release);
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+});
+
+test("a rejection that cannot be read is ignored", async (t) => {
+    const data = withStorage(t);
+    const id = `0x${"1".repeat(32)}`;
+    for (const text of [
+        "broken",
+        JSON.stringify({ id, head: "1" }),
+        JSON.stringify({ id: "1", head: 1 }),
+    ]) {
+        data.set("rejected", text);
+        assert.equal((await readStoredIndex(true)).rejection, undefined);
+    }
+});
+
+test("a tab that rejects follows a rejection it had not seen", async (t) => {
+    withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs, head: FALSE_HEAD });
+    await loadIndex(provider);
+    await rejectStored(HEAD);
+    catchUp(logs, provider);
+    // It finds another false head, further up, before it loads the index again.
+    provider.head = FALSE_HEAD + 5000;
+    await scanContracts(allTo(provider), FALSE_HEAD + 5000);
+    provider.head = FALSE_HEAD + 5;
+    await readHead(provider);
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+});
+
+test("of two rejections the lower one counts", async (t) => {
+    withStorage(t);
+    await rejectStored(HEAD);
+    await rejectStored(HEAD + 5000);
+    assert.equal((await readStoredIndex(true)).rejection.head, HEAD);
+    await rejectStored(HEAD - 7);
+    assert.equal((await readStoredIndex(true)).rejection.head, HEAD - 7);
+});
+
+test("a lower head rejects also what another tab has stored since", async (t) => {
+    const another = await textOf(t, withListing(82, FALSE_HEAD + 5));
+    const data = withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs, head: FALSE_HEAD });
+    await loadIndex(provider);
+    data.set(STORED, another);
+    provider.head = HEAD;
+    await scanToHead([marketplaceTo(provider)]);
+    catchUp(logs, provider);
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+});
+
+test("an index that could not be deleted is not used again", async (t) => {
+    const data = withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs, head: FALSE_HEAD });
+    await loadIndex(provider);
+    globalThis.indexedDB.fail = "write";
+    provider.head = HEAD;
+    await scanToHead([marketplaceTo(provider)]);
+    catchUp(logs, provider);
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+    assert.equal(storedBlock(data), FALSE_HEAD);
+});
+
+test("without room for a rejection the index is deleted all the same", async (t) => {
+    const data = withStorage(t);
+    const provider = ownRpc({ head: FALSE_HEAD });
+    await loadIndex(provider);
+    globalThis.indexedDB.fail = "put";
+    await rejectStored(HEAD);
+    assert.equal(kindOf(data), "nothing");
+});
+
+test("a wallet's logs that were built on ours are rejected with them", async (t) => {
+    withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs, head: FALSE_HEAD });
+    const wallet = fakeProvider({ logs, head: FALSE_HEAD });
+    await scanContracts(allTo(provider), FALSE_HEAD);
+    await loadIndex(wallet);
+    assert.equal(wallet.counts.getLogs, 1);
+
+    provider.head = HEAD;
+    await readHead(provider);
+    catchUp(logs, provider, wallet);
+    assert.equal(sourceOf((await loadIndex(wallet)).state), 81);
+});
+
+test("a wallet's load does not go on from an index rejected while it waited for its head", async (t) => {
+    const data = withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs, head: FALSE_HEAD });
+    await loadIndex(provider);
+    reset();
+    const wallet = fakeProvider({ logs, head: FALSE_HEAD });
+    const { getBlockNumber } = wallet;
+    let fellBack = false;
+    wallet.getBlockNumber = async () => {
+        if (!fellBack) {
+            fellBack = true;
+            provider.head = HEAD;
+            await readHead(provider);
+            catchUp(logs, provider, wallet);
+        }
+        return getBlockNumber();
+    };
+    assert.equal(sourceOf((await loadIndex(wallet)).state), 81);
+    assert.equal(kindOf(data), "mark");
+});
+
+test("a wallet's scan goes on from what ours had read when it failed", async (t) => {
+    withStorage(t);
+    const provider = ownRpc();
+    provider.failLogs = (from) =>
+        from >= HEAD - 100000 ? maskedThrottle() : null;
+    const wallet = fakeProvider();
+    const ours = assert.rejects(scanContracts(allTo(provider), HEAD));
+    const { state } = await loadIndex(wallet);
+    await ours;
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.ok(wallet.counts.getLogs <= 2);
+});
+
+test("a wallet's scan prefers its own logs to fewer of ours", async () => {
+    reset();
+    const provider = ownRpc();
+    provider.failLogs = (from) =>
+        from >= HEAD - 100000 ? maskedThrottle() : null;
+    const wallet = fakeProvider();
+    await scanContracts(allTo(wallet), HEAD - 10);
+    const ours = assert.rejects(scanContracts(allTo(provider), HEAD));
+    await scanContracts(allTo(wallet), HEAD);
+    await ours;
+    assert.equal(wallet.counts.getLogs, RANGES + 1);
+});
+
+test("a wallet's scan does not wait for a second scan of ours after one failed", async () => {
+    reset();
+    const provider = ownRpc();
+    provider.failLogs = () => maskedThrottle();
+    const wallet = fakeProvider();
+    const first = assert.rejects(scanContracts(allTo(provider), HEAD));
+    const scan = scanContracts(allTo(wallet), HEAD);
+    const second = assert.rejects(scanContracts(allTo(provider), HEAD + 1));
+    await scan;
+    await Promise.all([first, second]);
+    assert.equal(wallet.counts.getLogs, RANGES);
+});
+
+test("a head from before the contracts is no answer", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const data = withStorage(t);
+    const provider = ownRpc();
+    await loadIndex(provider);
+    const stored = data.get(STORED);
+    assert.equal(
+        await readHead(fakeProvider({ head: FIRST_BLOCK })),
+        FIRST_BLOCK
+    );
+    provider.head = FIRST_BLOCK - 1;
+    await assert.rejects(loadIndex(provider), { message: INDEX_BUSY });
+    assert.equal(data.get(STORED), stored);
+    provider.head = HEAD;
+    await loadIndex(provider);
+    assert.equal(provider.counts.getLogs, RANGES + 1);
 });
 
 test("a scan whose last range fails need not start again either, one that fails earlier does", async (t) => {

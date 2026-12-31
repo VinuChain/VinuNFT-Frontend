@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+// These tests scan from block 0, long before the contracts were there.
+const { default: config } = await import("../src/config.js");
+config.firstBlocks.v1 = { marketplace: 1 };
+
 const {
     blockRanges,
     checkRunningScans,

@@ -184,6 +184,9 @@ function logsOf(provider) {
     return walletLogs.get(provider);
 }
 
+/** A lower head than this is no answer: the contracts were there already. */
+const LOWEST_HEAD = Math.min(...Object.values(config.firstBlocks.v1));
+
 /**
  * The chain's head as the RPC gives it now. ethers' `getBlockNumber` never returns
  * less than it did before, so a head that falls back would go unseen. `getNetwork`
@@ -196,22 +199,52 @@ function logsOf(provider) {
 export async function readHead(provider) {
     const head = await readWithRetry(provider, async () => {
         await provider.getNetwork();
-        return ethers.BigNumber.from(
+        const answer = ethers.BigNumber.from(
             await provider.send("eth_blockNumber", [])
         ).toNumber();
-    });
-    logsOf(provider).forEach((last) => {
-        for (let entry = last; entry; entry = entry.previous) {
-            entry.pass.isTooFar ||= entry.scannedTo > head + REORG_RESCAN_DEPTH;
+        if (answer < LOWEST_HEAD) {
+            throw Object.assign(
+                new Error(`The RPC gave ${answer} as its last block.`),
+                { code: "SERVER_ERROR" }
+            );
         }
+        return answer;
     });
-    headWatcher?.(provider, head);
+    const isRejected = rejectLogs(logsOf(provider), head);
+    headWatcher?.(provider, head, isRejected);
     return head;
 }
 
+/** Mark what goes too far past `head`. Returns whether that is new for any of it. */
+function rejectLogs(cache, head) {
+    let isRejected = false;
+    cache.forEach((last) => {
+        for (let entry = last; entry; entry = entry.previous) {
+            if (
+                !entry.pass.isTooFar &&
+                entry.scannedTo > head + REORG_RESCAN_DEPTH
+            ) {
+                entry.pass.isTooFar = true;
+                isRejected = true;
+            }
+        }
+    });
+    if (isRejected && cache === ownLogs) {
+        // A wallet's scans may have been built on these.
+        walletLogs = new WeakMap();
+    }
+    return isRejected;
+}
+
+/** Reject our logs that go too far past `head`, which our RPC gave another tab. */
+export const rejectLogsPast = (head) => rejectLogs(ownLogs, head);
+
 let headWatcher = null;
 
-/** Call `watcher(provider, head)` for each head that `readHead` reads. */
+/**
+ * Call `watcher(provider, head, isRejected)` for each head that `readHead` reads.
+ * `isRejected` says whether it rejected any logs.
+ */
 export function watchHeads(watcher) {
     headWatcher = watcher;
 }
@@ -420,7 +453,18 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
         toBlock,
         maxSpan,
         pending,
-        entries,
+        // If a scan of ours that a wallet's waits for fails, the wallet's goes on from
+        // what that one had read, from its own, or from the start.
+        (i, error) => {
+            const own = entries[i];
+            if (pending[i] === own) {
+                throw error;
+            }
+            const ours = lastGoodEntry(ownLogs, keys[i], toBlock);
+            return ours?.pass.ended && !(own?.toBlock > ours.toBlock)
+                ? ours
+                : own;
+        },
         pass
     )
         .catch((error) => {
@@ -468,15 +512,15 @@ const logsOfEntry = async (entry) => ({
 });
 
 /**
- * Builds on `pending`. If a scan of ours that a wallet's waits for fails, the wallet's
- * goes on from its own in `entries`, or from the start.
+ * Builds on `pending`. If one of those fails, `instead(i, error)` gives the entry to
+ * build on in its place, or throws.
  */
 async function fetchContractEvents(
     targets,
     toBlock,
     maxSpan,
     pending,
-    entries,
+    instead,
     pass
 ) {
     const endIfAbandoned = () => {
@@ -487,12 +531,7 @@ async function fetchContractEvents(
     const { provider } = targets[0].contract;
     const previous = await Promise.all(
         pending.map((entry, i) =>
-            logsOfEntry(entry).catch((error) => {
-                if (entry === entries[i]) {
-                    throw error;
-                }
-                return logsOfEntry(entries[i]);
-            })
+            logsOfEntry(entry).catch((error) => logsOfEntry(instead(i, error)))
         )
     );
     endIfAbandoned();
