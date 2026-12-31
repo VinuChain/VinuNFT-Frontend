@@ -1,5 +1,5 @@
 import { ethers } from "ethers";
-import { exactNumber } from "./indexer";
+import { exactNumber } from "./amounts";
 import { tokenAddressToId } from "./user";
 
 /**

@@ -1537,9 +1537,15 @@ async function openWithFailingRead(
         ...nftPageAnswers({ nftType, id: 1, uri }),
         ...nftPageAnswers({ nftType, id: 2, uri }),
     };
-    const context = await browser.newContext({ viewport });
+    // Connect before resizing, as on /mint/, so the phone menu is closed
+    // when the layout check starts.
+    const vault = path === "/vault/";
+    const context = await browser.newContext(vault ? {} : { viewport });
     const page = await context.newPage();
-    if (wallet) await installMockWallet(page);
+    // Vault reads only for a connected account. On another network the app
+    // still reads VinuChain through the RPC intercepted below.
+    if (vault) await installMockWallet(page, { chainId: "0x1" });
+    else if (wallet) await installMockWallet(page);
     await routeOffline(page, origin, {
         rpc: {
             eth_call: (body) => answerCall(answers, body),
@@ -1549,8 +1555,7 @@ async function openWithFailingRead(
     let refusing = true;
     let fail;
     const held = new Promise((resolve) => (fail = resolve));
-    // A read whose refusal opens the error and changes nothing else. The
-    // answers are never sent: the table only says which calls to refuse.
+    // The table selects calls to refuse. Its answers are never sent.
     const refused = chainAnswers(
         path.startsWith("/nft/")
             ? [{ to: nftType, fn: "royaltyInfo", returns: [TEST_ACCOUNT, 0] }]
@@ -1583,6 +1588,11 @@ async function openWithFailingRead(
     });
     await page.goto(`${origin}${path}`);
     await waitForHydration(page);
+    if (vault) {
+        await connectWallet(page);
+        await page.locator(".vinunft-header__network-alert").waitFor();
+        await page.setViewportSize(viewport);
+    }
     if (path.startsWith("/nft/")) {
         await page.locator("h1", { hasText: "A token" }).waitFor();
         // The scan for its events shows nothing until it is over, and then

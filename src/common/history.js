@@ -3,6 +3,7 @@ import { atom } from "recoil";
 import { formatTokenAmount } from "./utils";
 import { tokenAddressToId } from "./user";
 import { queryFilterChunked, scanContracts } from "./eventScan";
+import { addAmounts, exactNumber, subtractAmounts } from "./amounts";
 
 const blockToDateState = atom({
     key: "blockToDateState",
@@ -339,22 +340,18 @@ const computeBalances = (events) => {
 
     const balances = {};
 
-    const updateBalance = (address, variation) => {
+    const updateBalance = (address, combine, value) => {
         if (address == ethers.constants.AddressZero) {
             return;
         }
 
-        if (balances[address] == undefined) {
-            balances[address] = 0;
-        }
-
-        balances[address] += variation;
+        balances[address] = combine(balances[address] ?? 0, value);
     };
 
     for (const event of events) {
         for (const { from, to, value } of expandTransfers(event)) {
-            updateBalance(from, -value.toNumber());
-            updateBalance(to, value.toNumber());
+            updateBalance(from, subtractAmounts, value);
+            updateBalance(to, addAmounts, value);
         }
     }
 
@@ -400,7 +397,7 @@ const parseHistory = (events) => {
                               listPaymentToken
                           )
                         : null,
-                    amount: event.args.amount.toNumber(), // Note the lack of _
+                    amount: exactNumber(event.args.amount), // Note the lack of _
                     transactionHash: event.transactionHash,
                     blockNumber: event.blockNumber,
                     nftType: event.nftType,
@@ -430,7 +427,7 @@ const parseHistory = (events) => {
                         type: transferType,
                         from: record.from,
                         to: record.to,
-                        amount: record.value.toNumber(),
+                        amount: exactNumber(record.value),
                         operator: record.operator,
                         transactionHash: record.transactionHash,
                         blockNumber: record.blockNumber,
@@ -447,7 +444,7 @@ const parseHistory = (events) => {
                     type: "purchase",
                     buyer: event.args._buyer,
                     seller: event.args._seller,
-                    amount: event.args._amount.toNumber(),
+                    amount: exactNumber(event.args._amount),
                     paymentToken: purchasePaymentToken,
                     price: purchasePaymentToken
                         ? formatTokenAmount(

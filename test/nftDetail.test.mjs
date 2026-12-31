@@ -8,15 +8,20 @@ import {
     routeOffline,
     installMockWallet,
     connectWallet,
+    openModal,
+    footerButton,
     waitUntil,
     waitForTextMatch,
     waitForHydration,
     CONDITION_TIMEOUT,
     nftPageAnswers,
+    chainAnswers,
     answerCall,
     answerLogs,
     chainReceipt,
     BLOCK,
+    RECEIPT_BLOCK,
+    TEST_ACCOUNT,
     ZERO_WORD,
     appConfig as config,
 } from "./helpers/browserHarness.mjs";
@@ -772,10 +777,131 @@ const pixelLoaded = (page) =>
     );
 
 test(
+    "a same-item refresh keeps the new edition size and royalty even when the first replies arrive last",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        // Synthetic markers distinguish the two sets of replies. A simulated
+        // partial burn triggers the item's normal refresh after confirmation.
+        const details = (totalSupply, royaltyBps) => nftPageAnswers({
+            totalSupply,
+            royaltyBps,
+            balances: { [TEST_ACCOUNT]: 5 },
+            uri: onChain({ name: "One", text_uri: "data:text/plain,one" }),
+        });
+        const initial = {
+            ...details(11, 100),
+            ...chainAnswers([
+                { to: "text", fn: "lastTokenId", returns: [1] },
+                { to: "image", fn: "lastTokenId", returns: [0] },
+            ]),
+        };
+        const fresh = details(22, 200);
+        const fields = Object.keys(fresh).filter((key) => fresh[key] !== initial[key]);
+        assert.equal(fields.length, 2);
+        try {
+            for (const delay of [false, true]) {
+                const page = await browser.newPage();
+                await routeOffline(page, origin, {
+                    rpc: { eth_blockNumber: BLOCK, eth_call: (body) => answerCall(initial, body) },
+                });
+                await installMockWallet(page, {
+                    chain: {
+                        answers: initial,
+                        blockNumber: BLOCK,
+                        receipt: chainReceipt({ blockNumber: RECEIPT_BLOCK }),
+                    },
+                });
+                // Connect first so the initial read and the receipt-triggered
+                // refresh both use the very same wallet and reader.
+                await page.goto(origin + "/vault/", { waitUntil: "domcontentloaded" });
+                await connectWallet(page);
+                const card = page.getByRole("link", { name: "View One", exact: true });
+                await card.waitFor();
+                await page.evaluate(({ delay, fields, fresh }) => {
+                    const wallet = window.ethereum;
+                    const request = wallet.request.bind(wallet);
+                    const held = [];
+                    const reads = { first: [], returned: 0, refreshed: [] };
+                    window.detailReads = reads;
+                    window.releaseDetails = () => held.reverse().forEach((resolve) => resolve());
+                    let mined = false;
+                    wallet.request = async (args) => {
+                        const result = await request(args);
+                        if (args.method === "eth_getTransactionReceipt" && result?.status === "0x1") {
+                            Object.assign(window.__chainState.answers, fresh);
+                            mined = true;
+                        }
+                        if (args.method !== "eth_call") return result;
+                        const { to, data } = args.params[0];
+                        const key = (to + ":" + data).toLowerCase();
+                        if (fields.includes(key)) {
+                            if (mined) {
+                                reads.refreshed.push(key);
+                            } else {
+                                reads.first.push(key);
+                                if (delay) await new Promise((resolve) => held.push(resolve));
+                                reads.returned++;
+                            }
+                        }
+                        return result;
+                    };
+                }, { delay, fields, fresh });
+                await card.click();
+                await page.waitForFunction(() => new Set(window.detailReads.first).size === 2);
+                const size = page.getByText(/^Edition size:/);
+                const royalty = page.getByText(/% of every secondary sale/);
+                if (!delay) {
+                    await waitForTextMatch(size, /Edition size:\s*11\b/);
+                    await waitForTextMatch(royalty, /^1\.00%/);
+                }
+                await page.getByText("Not listed: 5", { exact: true }).waitFor();
+                await openModal(page, /^Burn$/);
+                await page.locator('.modal-card-body input[name="amount"]').fill("1");
+                await footerButton(page).click();
+                await waitForTextMatch(size, /Edition size:\s*22\b/);
+                await waitForTextMatch(royalty, /^2\.00%/);
+                const before = await page.evaluate(() => window.detailReads);
+                assert.equal(new Set(before.refreshed).size, 2, "both reads followed the receipt");
+                assert.equal(before.returned, delay ? 0 : before.first.length);
+                await page.evaluate(() => window.releaseDetails());
+                await page.waitForFunction(() =>
+                    window.detailReads.returned === window.detailReads.first.length
+                );
+                // Only start the absence check after every held reply has
+                // returned. Ethers and React still need to process them.
+                const oldValue = page.getByText(/^(Edition size: 11|1\.00% of every)/).first();
+                const reverted = delay && await oldValue.waitFor({ timeout: 1000 }).then(
+                    () => true,
+                    (error) => {
+                        if (error.name !== "TimeoutError") throw error;
+                        return false;
+                    }
+                );
+                assert.deepEqual(
+                    {
+                        size: await size.textContent(),
+                        royalty: (await royalty.textContent()).split("%")[0],
+                        reverted,
+                    },
+                    { size: "Edition size: 22", royalty: "2.00", reverted: false },
+                    delay ? "late answers replaced the refresh" : "ordinary refresh"
+                );
+                await page.close();
+            }
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
     "an older creator read that fails is never shown over the newer one",
     { skip: !hasBuild },
     async () => {
-        // Two `authorOf` reads run on load. The first fails while the second is
+        // Connecting starts a second creator read. The first fails while it is
         // still out. It used to put "creator could not be read" on the page,
         // and at one time left it there over media the page went on to fetch.
         const { server, origin } = await startStaticServer();
@@ -784,6 +910,10 @@ test(
             const answers = pixelAnswers();
             const page = await browser.newPage();
             const ends = [];
+            let release;
+            const secondStarted = new Promise((resolve) => { release = resolve; });
+            // Another network leaves the public reader in place.
+            await installMockWallet(page, { chainId: "0x1", chain: { answers, blockNumber: BLOCK } });
             await routeOffline(page, origin, {
                 rpc: {
                     eth_blockNumber: BLOCK,
@@ -792,7 +922,10 @@ test(
                             return answerCall(answers, body);
                         }
                         const read = ends.push("sent") - 1;
-                        if (read > 0) {
+                        if (read === 0) {
+                            await secondStarted;
+                        } else {
+                            release();
                             await new Promise((r) => setTimeout(r, 400));
                         }
                         ends[read] = read === 0 ? "failed" : "answered";
@@ -818,6 +951,8 @@ test(
             });
             await waitForHydration(page);
 
+            await waitUntil(() => ends.length === 1, { label: "first creator read" });
+            await connectWallet(page);
             // Only now can "never shown" mean anything.
             await pixelLoaded(page);
             assert.deepEqual(ends, ["failed", "answered"]);
