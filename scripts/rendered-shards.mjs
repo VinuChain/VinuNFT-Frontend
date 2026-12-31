@@ -28,7 +28,7 @@ export const WEIGHTS = {
     "test/journeys.buy.test.mjs": 254,
     "test/journeys.ownership.test.mjs": 131,
     "test/marketplaceIndex.test.mjs": 95,
-    "test/wallet.test.mjs": 72,
+    "test/wallet.test.mjs": 138, // From run 53020417182.
     "test/perf.test.mjs": 65,
     "test/journeys.listing.test.mjs": 53,
     "test/nftDetail.test.mjs": 33,

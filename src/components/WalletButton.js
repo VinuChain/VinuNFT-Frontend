@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import Web3Modal from "web3modal";
 import {
     createWalletProvider,
@@ -12,6 +12,8 @@ import ethProvider from "eth-provider";
 import { useRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
 import { safePalProviderOptions } from "../common/safepal";
+import { useReturnFocus } from "../common/returnFocus";
+import { enterWalletPicker } from "../common/walletPickerKeyboard";
 import { replaceWalletSubscription } from "../common/walletSubscription";
 import {
     isSameWallet,
@@ -19,10 +21,28 @@ import {
     requestAccountPicker,
 } from "../common/accountPicker";
 
-export default function WalletButton() {
+/**
+ * Where the page drops the button once a wallet is connected, `focusAfter` is a
+ * ref to what gets its focus.
+ */
+export default function WalletButton({ focusAfter }) {
     const [, setReadProvider] = useReadProvider();
     const [walletProvider, setWalletProvider] = useWalletProvider();
     const [, setStandardError] = useRecoilState(standardErrorState);
+
+    const button = useReturnFocus(focusAfter);
+
+    // The picker is outside the page, so it would stay open on the next one.
+    // Two addresses share a page, and going between them leaves this in place.
+    const picker = useRef(null);
+    useEffect(() => {
+        const leavePage = () => picker.current?.leavePage();
+        window.addEventListener("popstate", leavePage);
+        return () => {
+            window.removeEventListener("popstate", leavePage);
+            leavePage();
+        };
+    }, []);
 
     const providerOptions = {
         frame: {
@@ -58,7 +78,13 @@ export default function WalletButton() {
         }
     };
 
-    const connectWallet = async () => {
+    const connectWallet = async ({ currentTarget }) => {
+        // Safari focuses what is around a clicked button instead, so the button
+        // could not pass the focus on when it goes away.
+        if (document.activeElement?.contains(currentTarget)) {
+            currentTarget.focus({ preventScroll: true });
+        }
+
         // The wallet the page is using now, if any. Picking it again below is a
         // request for a different account of it.
         const previousWallet = walletProvider?.provider;
@@ -89,7 +115,11 @@ export default function WalletButton() {
         let wallet;
 
         try {
-            wallet = await web3Modal.connect();
+            const connecting = web3Modal.connect();
+            // With a single wallet to offer it connects without a picker.
+            if (web3Modal.show)
+                picker.current = enterWalletPicker(currentTarget, focusAfter);
+            wallet = await connecting;
         } catch (e) {
             if (e?.message) {
                 setStandardError(formatError(e));
@@ -99,6 +129,9 @@ export default function WalletButton() {
                 console.log(e);
             }
             return;
+        } finally {
+            picker.current?.leave();
+            picker.current = null;
         }
 
         setStandardError(null);
@@ -194,6 +227,7 @@ export default function WalletButton() {
         <div className="vinunft-wallet">
             <button
                 type="button"
+                ref={button}
                 className="vinunft-wallet__button"
                 onClick={connectWallet}
             >

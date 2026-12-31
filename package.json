@@ -70,6 +70,7 @@
     },
     "devDependencies": {
         "@babel/eslint-parser": "^7.19.1",
+        "axe-core": "^4.10.0",
         "eslint": "^7.32.0",
         "eslint-plugin-react": "^7.26.0",
         "htmlparser2": "^9.1.0",

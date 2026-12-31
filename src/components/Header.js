@@ -2,7 +2,12 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { RoutingLink, WalletButton } from ".";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
-import { followFocus } from "../common/keepInView";
+import ignoreHeldKey from "../common/ignoreHeldKey";
+import {
+    followFocus,
+    isFocusInView,
+    keepInViewNextFrame,
+} from "../common/keepInView";
 import { isReloadHeld } from "../common/reloadHold";
 import config from "../config";
 import { switchToVinuChain } from "../common/network";
@@ -62,6 +67,7 @@ export default function Header() {
             window.location.reload();
         }
 
+        inView.current = isFocusInView() ? document.activeElement : null;
         setChainId(newChainId);
     }
 
@@ -79,6 +85,34 @@ export default function Header() {
             }),
         []
     );
+
+    const isWrongNetwork =
+        chainId !== null && chainId !== config.networks.main.chainId;
+
+    // The alert makes the header taller, and can cover the control that has the
+    // focus. One that was not all in view stays where the visitor scrolled it.
+    const inView = useRef(null);
+    useLayoutEffect(() => {
+        if (isWrongNetwork && inView.current === document.activeElement) {
+            keepInViewNextFrame(inView.current);
+        }
+    }, [isWrongNetwork]);
+
+    // The wallet picker needs the menu's place, whichever of the page's wallet
+    // buttons opens it. The one in the menu goes with it, so the focus moves to
+    // the menu's own button, where that is shown.
+    const burger = useRef(null);
+    useEffect(() => {
+        const closeMenu = ({ target }) => {
+            const button = target.closest(".vinunft-wallet__button");
+            if (!button) return;
+            if (shell.current.contains(button)) burger.current.focus();
+            ignoreHeldKey();
+            setActive(false);
+        };
+        document.addEventListener("click", closeMenu, true);
+        return () => document.removeEventListener("click", closeMenu, true);
+    }, []);
 
     function toggleClass() {
         setActive((current) => !current);
@@ -117,6 +151,7 @@ export default function Header() {
 
                         <button
                             type="button"
+                            ref={burger}
                             className={
                                 "navbar-burger vinunft-header__burger" +
                                 (isActive ? " is-active" : "")
@@ -169,7 +204,7 @@ export default function Header() {
                     </div>
                 </div>
             </nav>
-            {chainId !== null && chainId !== config.networks.main.chainId ? (
+            {isWrongNetwork ? (
                 <div className="notification is-danger vinunft-header__network-alert">
                     <p>
                         Error: please switch to{" "}

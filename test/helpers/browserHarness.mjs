@@ -800,9 +800,9 @@ export const waitForHydration = (page) =>
     );
 
 /**
- * Pick the injected wallet in Web3Modal. On a narrow viewport it connects the
- * single injected wallet directly instead of showing its picker, so the picker
- * is optional.
+ * Pick the injected wallet in Web3Modal. In a browser with touch events, or a
+ * phone's user agent, it connects an injected wallet without showing its
+ * picker, so the picker is optional.
  */
 export async function pickInjectedWallet(page) {
     const picker = page.locator("text=Connect to your MetaMask Wallet").first();
@@ -810,6 +810,62 @@ export async function pickInjectedWallet(page) {
         .waitFor({ state: "visible", timeout: 2000 })
         .then(() => picker.click())
         .catch(() => {});
+}
+
+/**
+ * What lies on top of a node, or null for itself. It looks at the middle, or
+ * at the given share of the way down. An inert page is in no hit test, but the
+ * visitor still sees it, so it is not inert for the moment of the look.
+ */
+export const coveredBy = (locator, down = 0.5) =>
+    locator.evaluate((node, down) => {
+        const { left, top, width, height } = node.getBoundingClientRect();
+        const inert = [...document.querySelectorAll("[inert]")];
+        for (const each of inert) each.inert = false;
+        const hit = document.elementFromPoint(
+            left + width / 2,
+            top + height * down
+        );
+        for (const each of inert) each.inert = true;
+        return node.contains(hit)
+            ? null
+            : hit?.outerHTML.slice(0, 160) ?? "off screen";
+    }, down);
+
+/** The wallets in the open picker, once nothing lies on any of them. */
+export async function walletsInReach(page) {
+    const wallets = page.locator(".web3modal-provider-wrapper");
+    await wallets.nth(1).waitFor();
+    for (const wallet of await wallets.all()) {
+        // In a short window the picker scrolls.
+        await wallet.scrollIntoViewIfNeeded();
+        // Near both edges too: something could reach part of a row.
+        for (const down of [0.1, 0.5, 0.9]) {
+            let cover;
+            await waitUntil(
+                async () => (cover = await coveredBy(wallet, down)) === null,
+                { timeout: 5000, label: "the picker to fade in" }
+            ).catch((cause) => {
+                throw new Error(`a wallet is under ${cover}`, { cause });
+            });
+        }
+        await wallet.click({ trial: true });
+    }
+    return wallets;
+}
+
+/** Hold back which network the wallet is on, until the returned function is called. */
+export async function holdNetwork(page) {
+    await page.evaluate(() => {
+        const { ethereum } = window;
+        const { request } = ethereum;
+        const answer = new Promise((done) => (window.__answerNetwork = done));
+        ethereum.request = async (call) => {
+            if (call.method === "eth_chainId") await answer;
+            return request.call(ethereum, call);
+        };
+    });
+    return () => page.evaluate(() => window.__answerNetwork());
 }
 
 /** Drive the Web3Modal picker through to the injected wallet. */
@@ -838,7 +894,8 @@ export async function connectWallet(page) {
     await page
         .locator(".vinunft-wallet__status.is-connected")
         .first()
-        .waitFor({ timeout: CONDITION_TIMEOUT });
+        // The phone menu that holds it closes when Connect Wallet is pressed.
+        .waitFor({ state: "attached", timeout: CONDITION_TIMEOUT });
 }
 
 export const walletCalls = (page) => page.evaluate(() => window.__walletCalls ?? []);
