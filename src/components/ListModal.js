@@ -53,6 +53,9 @@ const approvalProgressState = atom({
 });
 // Approvals known to be there, counted so an older read can't undo one.
 const approvalsSeen = {};
+// Approvals being asked for. A second click can come before the state above
+// reaches the button.
+const approvalsAsked = new Set();
 
 export default function ListModal({
     nftType,
@@ -221,6 +224,8 @@ export default function ListModal({
             setStandardError("No id specified.");
             return;
         }
+        if (approvalsAsked.has(approvalKey)) return;
+        approvalsAsked.add(approvalKey);
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -255,6 +260,7 @@ export default function ListModal({
             "Approve Marketplace"
         );
         clearTimeout(slow);
+        approvalsAsked.delete(approvalKey);
         // A reverted approval carries its receipt.
         const unread = error?.transactionHash && !error.receipt;
         if (success) noteApproval();
@@ -269,6 +275,7 @@ export default function ListModal({
     };
     const noteApproval = () => {
         approvalsSeen[approvalKey] = (approvalsSeen[approvalKey] ?? 0) + 1;
+        approvalsAsked.delete(approvalKey);
     };
     const checkApproval = async (isReplaced, quiet) => {
         if (!needed || !id || !walletAddress) return;
