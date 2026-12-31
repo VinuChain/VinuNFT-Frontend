@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ethers } from "ethers";
-import { png, response, signUpload, withEnv } from "./helpers/browserHarness.mjs";
+import {
+    png,
+    response,
+    signUpload,
+    withEnv,
+} from "./helpers/browserHarness.mjs";
 
 process.env.PINATA_MAX_UPLOADS_PER_WINDOW = "500";
 process.env.PINATA_MAX_GLOBAL_UPLOADS_PER_WINDOW = "500";
