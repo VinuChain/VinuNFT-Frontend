@@ -39,6 +39,7 @@ import {
 import BridgeShortcut from "./BridgeShortcut";
 import { settlementBreakdown, bpsToPercent } from "../common/settlement";
 import ModalCard from "./ModalCard";
+import ActionButton from "./ActionButton";
 import ViewOnExplorer from "./ViewOnExplorer";
 
 const defaultValues = {
@@ -845,26 +846,12 @@ export default function BuyModal({
                     )}
                 </section>
                 <footer className="modal-card-foot">
-                    {/* Not `disabled`: this button has the focus while a step
-                        runs, and a disabled one would drop it. */}
-                    <button
+                    <ActionButton
                         key={buttonKey}
-                        ref={footerRef}
-                        type="button"
-                        className="button is-black"
-                        aria-disabled={Boolean(action.disabled)}
+                        buttonRef={footerRef}
+                        label={action.label}
                         onClick={action.disabled ? undefined : action.onClick}
-                        style={{
-                            height: "auto",
-                            whiteSpace: "normal",
-                            ...(action.disabled && {
-                                opacity: 0.5,
-                                cursor: "not-allowed",
-                            }),
-                        }}
-                    >
-                        {action.label}
-                    </button>
+                    />
                 </footer>
             </ModalCard>
         </div>

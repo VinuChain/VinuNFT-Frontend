@@ -86,18 +86,20 @@ export default function ListButton({
                     List
                 </button>
             )}
-            <ListModal
-                nftType={nftType}
-                isOpen={listModalOpen}
-                setIsOpen={setListModalOpen}
-                onClose={list}
-                balance={userBalance}
-                availableAmount={userAvailableAmount}
-                retryListings={retryListings}
-                id={id}
-                walletAddress={walletAddress}
-                onUpdate={onUpdate}
-            />
+            {(listModalOpen || userBalance > 0) && (
+                <ListModal
+                    nftType={nftType}
+                    isOpen={listModalOpen}
+                    setIsOpen={setListModalOpen}
+                    onClose={list}
+                    balance={userBalance}
+                    availableAmount={userAvailableAmount}
+                    retryListings={retryListings}
+                    id={id}
+                    walletAddress={walletAddress}
+                    onUpdate={onUpdate}
+                />
+            )}
         </div>
     );
 }

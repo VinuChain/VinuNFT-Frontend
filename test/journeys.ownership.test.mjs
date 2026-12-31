@@ -32,6 +32,7 @@ import {
 
 const NFT = config.contractAddresses.v1.text;
 const nftIface = new ethers.utils.Interface([
+    "function setApprovalForAll(address,bool)",
     "function safeTransferFrom(address,address,uint256,uint256,bytes)",
     "function burn(address,uint256,uint256)",
 ]);
@@ -1379,6 +1380,8 @@ for (const kind of ["count", "row"]) {
                 /could not be read/i.test(await modal.innerText()), { label: "second failure" });
             assert.equal(await modal.isVisible(), true, "Edit stays open");
             assert.equal(await price.inputValue(), "7");
+            assert.equal(await footerButton(page).isEnabled(), true,
+                "an incomplete read by itself does not remove a current offer");
             assert.equal(await modal.getByRole("button", { name: /Check again/ }).evaluate(
                 (button) => button === document.activeElement
             ), true);
@@ -1392,6 +1395,34 @@ for (const kind of ["count", "row"]) {
         }
     });
 }
+
+test("a nonowner has no List approval read or error from a closed dialog", { skip: !hasBuild }, async () => {
+    const approval = callKey("text", "isApprovedForAll",
+        [TEST_ACCOUNT, config.contractAddresses.v1.marketplace], [false]);
+    const answers = nftPageAnswers({ balances: { [TEST_ACCOUNT]: 0, [STRANGER]: 3 },
+        approvals: { [STRANGER]: true } });
+    const { page, context, errors } = await openNft({ ...answers, [approval]: "0x" });
+    try {
+        await walletRead(page, balanceKey);
+        await walletRead(page, countKey);
+        const banner = await page.locator(".standard-error-body").waitFor({ timeout: 1000 })
+            .then(() => true, (error) => {
+                if (error.name !== "TimeoutError") throw error;
+                return false;
+            });
+        assert.equal(await listingsRegion(page).getByRole("button", { name: "List", exact: true }).count(), 0);
+        const checked = (await walletCalls(page)).some((call) => call.params?.[0]?.data === approval.split(":")[1]);
+        assert.deepEqual({ checked, banner }, { checked: false, banner: false });
+
+        await changeAccount(page, STRANGER);
+        await page.getByText("Not listed: 3", { exact: true }).waitFor();
+        await openModal(page, /^List$/);
+        await waitForTextMatch(footerButton(page), /^List$/);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
 
 test("List can request approval only after confirming ownership for the current account", { skip: !hasBuild }, async () => {
     const { page, context } = await openNft(nftPageAnswers({
@@ -1482,6 +1513,95 @@ test("List keeps the focused action while confirming the same account again", { 
     }
 });
 
+async function heldListPress(approved, press) {
+    const marketplace = config.contractAddresses.v1.marketplace;
+    const answers = nftPageAnswers({
+        balances: { [TEST_ACCOUNT]: 5 },
+        approvals: { [TEST_ACCOUNT]: approved },
+    });
+    const approval = callKey("text", "isApprovedForAll", [TEST_ACCOUNT, marketplace], [approved]);
+    const retry = press === "Enter";
+    const { page, context, errors } = await openNft(retry ? { ...answers, [approval]: "0x" } : answers);
+    try {
+        await walletRead(page, approval);
+        await page.getByText("Not listed: 5", { exact: true }).waitFor();
+        await openModal(page, /^List$/);
+        const action = footerButton(page);
+        const focused = () => action.evaluate((button) => button === document.activeElement);
+        const label = approved ? /^List$/ : /^Approve Marketplace$/;
+        const original = await action.elementHandle();
+        let expectedFocus = true;
+        if (approved) {
+            const modal = modalBody(page);
+            await modal.locator("select").selectOption("wvc");
+            await modal.locator('[name="price"]').fill("1");
+            await modal.locator('[name="amount"]').fill("2");
+        }
+        if (retry) {
+            await waitForTextMatch(action, /^Check again$/);
+            await setAnswers(page, answers);
+            await action.focus();
+            await page.keyboard.down("Enter");
+        } else {
+            await waitForTextMatch(action, label);
+            await waitUntil(() => action.isEnabled(), { label: "first check complete" });
+            await action.focus();
+            await holdRead(page, balanceKey);
+            await changeAccount(page, TEST_ACCOUNT);
+            await page.waitForFunction(() => window.readStarted);
+            await waitUntil(() => action.isDisabled(), { label: "same account still pending" });
+            assert.equal(await focused(), true, "same wallet retains focus");
+            if (press === "Space") await page.keyboard.down("Space");
+            else {
+                await action.hover();
+                await page.mouse.down();
+                // WebKit drops focus on pointerdown even on a native button.
+                expectedFocus = await focused();
+            }
+            await releaseRead(page);
+        }
+        await waitForTextMatch(action, label);
+        await waitUntil(() => action.isEnabled(), { label: "action ready after recovery" });
+        assert.equal(await action.evaluate((button, first) => button === first, original), true,
+            "the same button stays mounted");
+        assert.equal(await focused(), expectedFocus, "recovery preserves the current focus state");
+        if (press === "mouse") {
+            await action.hover();
+            await page.mouse.up();
+        } else {
+            // A second keydown without keyup is a browser key repeat.
+            if (retry) await page.keyboard.down("Enter");
+            await page.keyboard.up(press);
+        }
+        await waitForWalletCalls(page, "eth_sendTransaction", 1, { timeout: 1000 })
+            .catch((error) => { if (error.name !== "TimeoutError") throw error; });
+        assert.equal((await sends(page)).length, 0, "the held press cannot submit the recovered action");
+
+        if (press === "mouse") await action.click();
+        else await page.keyboard.press(press);
+        await waitForWalletCalls(page, "eth_sendTransaction", 1);
+        const fresh = await sends(page);
+        assert.equal(fresh.length, 1);
+        const tx = fresh[0].params[0];
+        assert.equal(tx.from.toLowerCase(), TEST_ACCOUNT.toLowerCase());
+        assert.equal(tx.to.toLowerCase(), (approved ? marketplace : NFT).toLowerCase());
+        assert.equal(tx.data, approved
+            ? marketIface.encodeFunctionData("listToken", [NFT, 1, config.tokens.wvc.address, unitPrice, 2])
+            : nftIface.encodeFunctionData("setApprovalForAll", [marketplace, true]));
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+}
+
+for (const approved of [false, true]) {
+    for (const press of ["Space", "mouse", "Enter"]) {
+        const label = approved ? "List" : "Approve Marketplace";
+        test(label + " requires a fresh " + press + " press after recovery", { skip: !hasBuild },
+            () => heldListPress(approved, press));
+    }
+}
+
 for (const press of ["Space", "mouse"]) {
     test("held approval belongs to the original account " + press, { skip: !hasBuild }, async () => {
         const { page, context, errors } = await openNft(nftPageAnswers({
@@ -1536,8 +1656,54 @@ for (const press of ["Space", "mouse"]) {
     });
 }
 
-for (const during of ["a refresh", "the final check"]) {
-    test("Edit keeps the draft and rechecks a quantity changed during " + during, { skip: !hasBuild }, async () => {
+async function confirmWithoutSending(page, confirm, edit, press) {
+    if (press === "Enter") {
+        await confirm.focus();
+        await page.keyboard.down("Enter");
+        await waitUntil(() => edit.isEnabled(), { label: "confirmed amount" });
+        assert.equal(await edit.evaluate((button) => document.activeElement === button), true);
+        // Focus has moved to Edit. This keydown is still part of Confirm.
+        await page.keyboard.down("Enter");
+        await page.keyboard.up("Enter");
+    } else {
+        await page.waitForFunction(() => window.readStarted);
+        if (press === "mouse") {
+            await confirm.hover();
+            await page.mouse.down();
+            await page.mouse.up();
+        } else {
+            await confirm.focus();
+            await page.keyboard.down("Space");
+            await page.keyboard.up("Space");
+        }
+        await confirm.waitFor({ state: "detached" });
+        assert.equal(await edit.evaluate((button) => document.activeElement === button), true);
+        // Confirmation is complete, but the balance is still pending.
+        assert.equal(await edit.isDisabled(), true);
+        if (press === "mouse") {
+            await edit.hover();
+            await page.mouse.down();
+        } else await page.keyboard.down("Space");
+        await releaseRead(page);
+        await waitUntil(() => edit.isEnabled(), { label: "confirmed balance" });
+        if (press === "mouse") {
+            await edit.hover();
+            await page.mouse.up();
+        } else await page.keyboard.up("Space");
+    }
+    await waitForWalletCalls(page, "eth_sendTransaction", 1, { timeout: 1000 })
+        .catch((error) => { if (error.name !== "TimeoutError") throw error; });
+    assert.equal((await sends(page)).length, 0, "a held press cannot submit the confirmed edit");
+}
+
+for (const [during, press] of [
+    ["a refresh"], ["the final check"],
+    ...["Enter", "Space", "mouse"].map((key) => ["the final check", key]),
+]) {
+    const title = press
+        ? "Edit requires a fresh " + press + " press after confirming the changed amount"
+        : "Edit keeps the draft and rechecks a quantity changed during " + during;
+    test(title, { skip: !hasBuild }, async () => {
         const fixture = (amount) => nftPageAnswers({
             listings: [{ paymentToken: "wvc", price: "1", seller: TEST_ACCOUNT, amount }],
             // Burning the last free unit would navigate away from the item.
@@ -1545,7 +1711,7 @@ for (const during of ["a refresh", "the final check"]) {
             totalSupply: 6,
             approvals: { [TEST_ACCOUNT]: true },
         });
-        const { page, context } = await openNft(fixture(4));
+        const { page, context, errors } = await openNft(fixture(4));
         try {
             await walletRead(page, balanceKey);
             await page.getByText("Not listed: 2", { exact: true }).waitFor();
@@ -1575,6 +1741,7 @@ for (const during of ["a refresh", "the final check"]) {
             }
             // Even a direct click cannot send a quantity the seller has
             // not confirmed. In the second case only getListing knows yet.
+            if (press && press !== "Enter") await holdRead(page, balanceKey);
             await edit.evaluate((button) => button.click());
             const confirm = modal.getByRole("button", { name: /Confirm current amount/ });
             await waitUntil(async () => (await confirm.count()) || (await sends(page)).length > sent,
@@ -1584,12 +1751,20 @@ for (const during of ["a refresh", "the final check"]) {
             assert.equal(await modal.locator('[name="amount"]').inputValue(), "2");
             assert.equal(await modal.locator('[name="price"]').inputValue(), "7");
             assert.equal(await edit.isDisabled(), true);
-            await confirm.click();
-            await edit.click();
+            if (press) await confirmWithoutSending(page, confirm, edit, press);
+            else await confirm.click();
+            if (!press || press === "mouse") await edit.click();
+            else await page.keyboard.press(press);
             await waitForWalletCalls(page, "eth_sendTransaction", sent + 1);
-            assert.equal((await sends(page))[sent].params[0].data, marketIface.encodeFunctionData(
+            const requests = await sends(page);
+            assert.equal(requests.length, sent + 1);
+            const tx = requests[sent].params[0];
+            assert.equal(tx.from.toLowerCase(), TEST_ACCOUNT.toLowerCase());
+            assert.equal(tx.to.toLowerCase(), config.contractAddresses.v1.marketplace.toLowerCase());
+            assert.equal(tx.data, marketIface.encodeFunctionData(
                 "editListing", [NFT, 1, 0, ethers.utils.parseUnits("7", config.tokens.wvc.decimals), 2, 3]
             ));
+            assert.deepEqual(errors, []);
         } finally {
             await context.close();
         }
@@ -1598,6 +1773,95 @@ for (const during of ["a refresh", "the final check"]) {
 
 const editCheckKey = callKey("marketplace", "getListing", [NFT, 1, 0],
     [[config.tokens.usdt.address, 1, TEST_ACCOUNT, 3]]);
+
+async function editDuringRemoval({ smallerCount = false, failedRetry } = {}) {
+    const { page, context, errors } = await openNft();
+    try {
+        await ownerReady(page);
+        await holdRead(page, "eth_getTransactionReceipt");
+        await listingsRegion(page).getByRole("button", { name: "Delist" }).click();
+        await page.waitForFunction(() => window.readStarted);
+        await page.evaluate(() => { window.finishReceipt = window.releaseRead; });
+        await openModal(page, /^Edit$/);
+        const modal = modalBody(page);
+        const price = modal.locator('[name="price"]');
+        await modal.getByLabel("Edit Price").check();
+        await price.fill("7");
+        await holdRead(page, editCheckKey);
+        const action = footerButton(page);
+        await action.click();
+        await walletRead(page, editCheckKey);
+
+        const ended = nftPageAnswers({
+            balances: { [TEST_ACCOUNT]: 5 },
+            listings: smallerCount ? [] : [
+                { paymentToken: "usdt", price: "0", seller: ethers.constants.AddressZero, amount: 0 },
+            ],
+        });
+        await setAnswers(page, failedRetry ? { ...ended, [balanceKey]: "0x" } : ended);
+        await page.evaluate(() => window.finishReceipt());
+        if (failedRetry) {
+            await waitForTextMatch(modal, /listing is no longer available/i);
+            await waitForTextMatch(modal, /Your balance could not be read/);
+        } else {
+            await page.getByText("Not listed: 5", { exact: true }).waitFor();
+        }
+        await releaseRead(page);
+        await page.waitForFunction(() =>
+            window.__walletCalls.filter((call) => call.method === "eth_sendTransaction").length > 1 ||
+            document.querySelector('.modal-card-body input[name="price"]:not([readonly])')
+        );
+        assert.equal((await sends(page)).length, 1, "only the earlier Delist was sent");
+        assert.equal(await price.inputValue(), "7");
+        assert.match(await modal.innerText(), /listing is no longer available/i);
+        assert.equal(await action.isDisabled(), true);
+
+        if (failedRetry) {
+            // Recover the balance but withhold the result for this listing.
+            const rowKey = callKey("marketplace", "listings", [NFT, 1, 0],
+                [config.tokens.usdt.address, 1, TEST_ACCOUNT, 3]);
+            const key = failedRetry === "count" ? countKey : rowKey;
+            const state = async () => ({
+                disabled: await action.isDisabled(),
+                removed: /listing is no longer available/i.test(await modal.innerText()),
+            });
+            await setAnswers(page, ownerFixture());
+            await retryByKeyboard(page, modal, key, "0x");
+            const during = await state();
+            await page.evaluate(() => window.__finishListing());
+            await waitForTextMatch(modal, /Listings could not be read/);
+            const after = await state();
+            const unavailable = { disabled: true, removed: true };
+            assert.deepEqual({ during, after }, { during: unavailable, after: unavailable },
+                "an unavailable read cannot reinstate an ended offer");
+            assert.equal(await price.inputValue(), "7");
+            assert.equal((await sends(page)).length, 1);
+
+            // Only a matching row can confirm the offer again.
+            await setAnswers(page, ownerFixture());
+            await modal.getByRole("button", { name: /Check again/ }).click();
+            await waitForTextMatch(modal, /Current listing: 3 for/);
+            await waitUntil(() => action.isEnabled(), { label: "offer confirmed again" });
+            assert.equal(await price.inputValue(), "7");
+            assert.equal((await sends(page)).length, 1);
+        }
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+}
+
+test("a confirmed removal stops a pending price edit and keeps its draft", { skip: !hasBuild },
+    () => editDuringRemoval());
+
+for (const [evidence, smallerCount, failedRetry] of [
+    ["ended row", false, "count"],
+    ["smaller count", true, "count"],
+    ["ended row", false, "row"],
+]) {
+    test("Edit retains a confirmed removal after a failed " + failedRetry + " retry (" + evidence + ")",
+        { skip: !hasBuild }, () => editDuringRemoval({ smallerCount, failedRetry }));
+}
 
 test("a price-only Edit survives a balance arriving during the final check", { skip: !hasBuild }, async () => {
     const answers = ownerFixture();

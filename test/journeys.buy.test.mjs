@@ -1053,8 +1053,9 @@ test(
     }
 );
 
-for (const press of ["Space", "mouse"]) {
-    test("held purchase belongs to the original account " + press, { skip: !hasBuild }, async () => {
+function heldPurchase(press, opening) {
+    const when = opening ? " during the first wallet read" : "";
+    test("held purchase belongs to the original account " + press + when, { skip: !hasBuild }, async () => {
         const next = "0x000000000000000000000000000000000000bEEF";
         // Keep the public reader throughout. Replacing it can unmount the
         // dialog before the second buyer is ready, masking a held press.
@@ -1075,9 +1076,14 @@ for (const press of ["Space", "mouse"]) {
             const original = await modalBody(page).elementHandle();
             await waitUntilHeld(page);
             await action.focus();
-            await release();
-            await footerReads(page, /^Buy$/);
-            await waitUntil(() => action.isEnabled(), { label: "first buyer ready" });
+            if (opening) {
+                await footerReads(page, /^Loading\.\.\.$/);
+                assert.equal(await action.isDisabled(), true);
+            } else {
+                await release();
+                await footerReads(page, /^Buy$/);
+                await waitUntil(() => action.isEnabled(), { label: "first buyer ready" });
+            }
             assert.equal(await action.evaluate((button) => button === document.activeElement),
                 true, "the first wallet read preserves focus");
             await action.hover();
@@ -1091,6 +1097,7 @@ for (const press of ["Space", "mouse"]) {
             await footerReads(page, /^Buy$/);
             await waitUntil(() => action.isEnabled(), { label: "second buyer ready" });
             assert.equal(await original.evaluate((node) => node.isConnected), true, "same dialog");
+            if (opening) await release();
             // The wallet can answer the purchase checks again before either
             // the original gesture ends or a new one starts.
             await page.evaluate(() => { window.__walletErrors = {}; });
@@ -1104,7 +1111,8 @@ for (const press of ["Space", "mouse"]) {
             assert.deepEqual((await sends(page)).map((tx) =>
                 sameAddress(tx.params[0].from, next) ? "second account" : "other account"
             ), [], "release after switching sent a purchase");
-            await action.click();
+            if (press === "Space") await action.press("Space");
+            else await action.click();
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
             const fresh = await sends(page);
             assert.equal(fresh.length, 1);
@@ -1115,6 +1123,11 @@ for (const press of ["Space", "mouse"]) {
             await context.close();
         }
     });
+}
+
+for (const press of ["Space", "mouse"]) {
+    heldPurchase(press, false);
+    heldPurchase(press, true);
 }
 
 test(
@@ -1407,54 +1420,38 @@ test(
             ...paymentBalance("0"),
         });
         try {
-            await buyButton(page).waitFor();
-            await waitForTextMatch(page.locator("body"), /3\.125 WVC/);
+            const rowSelector = ethers.utils.id("listings(address,uint256,uint256)").slice(0, 10);
+            const sellerBalance = "0x00fdd58e" + SELLER.slice(2).toLowerCase().padStart(64, "0");
+            // The public reader can show the price before the wallet takes over.
+            await page.waitForFunction((selectors) => selectors.every((selector) =>
+                window.__walletCalls.some((call) => call.method === "eth_call" &&
+                    call.params[0].data.startsWith(selector))
+            ), [rowSelector, sellerBalance]);
+            await waitUntil(() => buyButton(page).isEnabled(), { label: "wallet listing and balance" });
+            const listings = page.getByRole("region", { name: "Listings" });
+            await waitForTextMatch(listings, /3\.125 WVC/);
 
-            // The switch reads the listings twice, first through the old
-            // provider. Hold that answer back until the new price is in.
-            const newer = buyFixture({
+            // Capture the old row before switching. During a switch the old
+            // reader can be replaced before it gets past the listing count.
+            await holdFirstRead(page, rowSelector);
+            await page.getByRole("button", { name: "Retry", exact: true }).first().click();
+            await page.waitForFunction(() => window.__held);
+
+            await setChainAnswers(page, buyFixture({
                 listings: [
-                    {
-                        paymentToken: "wvc",
-                        price: "4.5",
-                        seller: SELLER,
-                        amount: 4,
-                    },
+                    { paymentToken: "wvc", price: "4.5", seller: SELLER, amount: 4 },
                 ],
-            });
-            await page.evaluate(
-                ([account, selector, answers]) => {
-                    const wallet = window.ethereum;
-                    const original = wallet.request.bind(wallet);
-                    let reads = 0;
-                    wallet.request = async (args) => {
-                        if (args.method === "eth_accounts") return [account];
-                        const data = args.params?.[0]?.data ?? "";
-                        if (!data.startsWith(selector) || reads++ > 0) {
-                            return original(args);
-                        }
-                        const old = await original(args);
-                        Object.assign(window.__chainState.answers, answers);
-                        await new Promise((r) => setTimeout(r, 1500));
-                        window.__oldListingsAnswered = true;
-                        return old;
-                    };
-                    for (const handler of wallet._events.accountsChanged) {
-                        handler([account]);
-                    }
-                },
-                [
-                    next,
-                    ethers.utils
-                        .id("listings(address,uint256,uint256)")
-                        .slice(0, 10),
-                    newer,
-                ]
-            );
-            await waitForTextMatch(page.locator("body"), /4\.5 WVC/);
-            await page.waitForFunction(() => window.__oldListingsAnswered);
-            await page.waitForTimeout(500);
-            assert.match(await page.locator("body").textContent(), /4\.5 WVC/);
+                balances: { [SELLER]: 10, [next]: 2 },
+                approvals: { [SELLER]: true, [next]: false },
+            }));
+            await moveWallet(page, next, { announce: true });
+            await page.getByText("Not listed: 2", { exact: true }).waitFor();
+            await waitForTextMatch(listings, /4\.5 WVC/);
+            await page.evaluate(() => window.__release());
+            await page.waitForFunction(() => window.__answered);
+            const after = await listings.textContent();
+            assert.match(after, /4\.5 WVC/);
+            assert.doesNotMatch(after, /3\.125 WVC/);
         } finally {
             await context.close();
         }

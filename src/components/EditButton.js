@@ -31,6 +31,7 @@ export function ListingEditor({
     nftType,
     nftId,
     listing,
+    removed,
     onListingChange,
     balance,
     availableAmount,
@@ -63,7 +64,14 @@ export function ListingEditor({
     // price edits. Quantity edits also depend on the current availability.
     React.useLayoutEffect(() => {
         if (pending.current) pending.current.changed = true;
-    }, [listingId, oldAmount, oldPrice, listing.seller, listing.paymentToken]);
+    }, [
+        listingId,
+        oldAmount,
+        oldPrice,
+        listing.seller,
+        listing.paymentToken,
+        removed,
+    ]);
     React.useLayoutEffect(() => {
         if (pending.current?.editsAmount) pending.current.changed = true;
     }, [balance, availableAmount]);
@@ -182,6 +190,7 @@ export function ListingEditor({
             onDismiss={onDismiss}
             onSubmit={edit}
             checkError={checkError}
+            removed={removed}
             balance={balance}
             availableAmount={availableAmount}
             retryListings={retryListings}

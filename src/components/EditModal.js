@@ -4,6 +4,7 @@ import { joiResolver } from "@hookform/resolvers/joi";
 import { positiveQuantity, subtractAmounts } from "../common/amounts";
 import schemas from "../common/schemas";
 import config from "../config";
+import ActionButton from "./ActionButton";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
 
@@ -16,6 +17,7 @@ export default function EditModal({
     onDismiss,
     onSubmit,
     checkError,
+    removed,
     balance,
     availableAmount,
     retryListings,
@@ -49,7 +51,7 @@ export default function EditModal({
     const watchPrice = watch("price");
 
     const submit = (data) => {
-        if (changed || (editAmount && !canEditAmount)) return;
+        if (removed || changed || (editAmount && !canEditAmount)) return;
         return onSubmit(
             editAmount ? data.amount : null,
             editPrice ? data.price : null
@@ -86,16 +88,27 @@ export default function EditModal({
         (!editPrice || !!watchPrice);
 
     const disabled =
-        changed || isSubmitting || (!isValid && isDirty) || !validCheckboxes();
+        removed ||
+        changed ||
+        isSubmitting ||
+        (!isValid && isDirty) ||
+        !validCheckboxes();
 
     return (
         <ModalCard title="Edit Listing" onDismiss={onDismiss}>
             <section className="modal-card-body nft-quantity">
                 <p>
-                    Current listing: {oldAmount?.toString()} for {oldPrice}{" "}
+                    {removed ? "Previous listing" : "Current listing"}:{" "}
+                    {oldAmount?.toString()} for {oldPrice}{" "}
                     {config.tokens[paymentToken].symbol}
                 </p>
-                {changed && (
+                {removed && (
+                    <p role="alert" className="notification is-warning">
+                        This listing is no longer available. Your draft has not
+                        been sent.
+                    </p>
+                )}
+                {!removed && changed && (
                     <div className="notification is-warning">
                         <p role="alert">
                             The listed amount changed from{" "}
@@ -115,7 +128,7 @@ export default function EditModal({
                         </button>
                     </div>
                 )}
-                {checkError && (
+                {!removed && checkError && (
                     <p role="alert" className="notification is-danger">
                         {checkError}
                     </p>
@@ -240,19 +253,11 @@ export default function EditModal({
                 )}
             </section>
             <footer className="modal-card-foot">
-                <button
-                    className="button is-black"
-                    ref={submitButton}
-                    aria-disabled={disabled}
+                <ActionButton
+                    label="Edit"
+                    buttonRef={submitButton}
                     onClick={disabled ? undefined : handleSubmit(submit)}
-                    style={
-                        disabled
-                            ? { opacity: 0.5, cursor: "not-allowed" }
-                            : undefined
-                    }
-                >
-                    Edit
-                </button>
+                />
             </footer>
         </ModalCard>
     );

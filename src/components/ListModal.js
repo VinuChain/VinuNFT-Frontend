@@ -30,12 +30,12 @@ import { v1 } from "../common/abi";
 import BridgeShortcut from "./BridgeShortcut";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
+import ActionButton from "./ActionButton";
 
 const defaultValues = {
     amount: 1,
     price: "0.1", // Important: this is a string, not a number. That's because Ether prices are strings
 };
-const disabledStyle = { opacity: 0.5, cursor: "not-allowed" };
 
 export default function ListModal({
     nftType,
@@ -299,6 +299,25 @@ export default function ListModal({
 
     if (!isOpen) return <></>;
 
+    const action =
+        approval === undefined
+            ? { label: "Checking your approval..." }
+            : approval === "failed"
+            ? {
+                  label: "Check again",
+                  name: "Check again for marketplace approval",
+                  onClick: retryApproval,
+              }
+            : !approval
+            ? {
+                  label: "Approve Marketplace",
+                  onClick: mayApprove ? approveMarketplace : undefined,
+              }
+            : {
+                  label: "List",
+                  onClick: listDisabled ? undefined : handleSubmit(closeModal),
+              };
+
     return (
         <ModalCard
             title="List NFT"
@@ -448,44 +467,7 @@ export default function ListModal({
                 key={walletAddress ?? lastSeller.current}
                 className="modal-card-foot"
             >
-                {approval === undefined || approval === "failed" ? (
-                    // Not `disabled`: it has the focus after "Check again", and
-                    // a disabled button would drop it.
-                    <button
-                        type="button"
-                        className="button is-black"
-                        aria-label={
-                            approval
-                                ? "Check again for marketplace approval"
-                                : undefined
-                        }
-                        aria-disabled={!approval}
-                        onClick={approval ? retryApproval : undefined}
-                        style={approval ? undefined : disabledStyle}
-                    >
-                        {approval ? "Check again" : "Checking your approval..."}
-                    </button>
-                ) : !approval ? (
-                    <button
-                        className="button is-black"
-                        aria-disabled={!mayApprove}
-                        onClick={mayApprove ? approveMarketplace : undefined}
-                        style={mayApprove ? undefined : disabledStyle}
-                    >
-                        Approve Marketplace
-                    </button>
-                ) : (
-                    <button
-                        className="button is-black"
-                        aria-disabled={listDisabled}
-                        onClick={
-                            listDisabled ? undefined : handleSubmit(closeModal)
-                        }
-                        style={listDisabled ? disabledStyle : undefined}
-                    >
-                        List
-                    </button>
-                )}
+                <ActionButton {...action} />
             </footer>
         </ModalCard>
     );

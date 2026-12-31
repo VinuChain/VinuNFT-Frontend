@@ -221,7 +221,7 @@ function useListingRefresh({
                     price: formatted,
                 });
             }
-            publish({ listings });
+            publish({ listings, listingCount: count });
             const sellers = new Set(listings.map(({ seller }) => seller));
             sellers.delete(ethers.constants.AddressZero);
             for (const seller of sellers) {
@@ -267,6 +267,12 @@ function useListingRefresh({
             "A seller balance could not be read.");
     return {
         listings: view.listings,
+        // A failed count or row gives no answer. Only a confirmed count
+        // can put a missing id outside the range of existing listings.
+        listingAt: (index) =>
+            view.listingCount != null && index >= view.listingCount
+                ? null
+                : view.listings?.find((row) => row.id === index),
         walletAddress: sameWallet ? view.address : null,
         balance: sameWallet ? view.balance ?? null : null,
         balances: active ? view.balances : {},
@@ -338,6 +344,7 @@ function NFTDetail({ location }) {
     const [exists, setExists] = useState(true);
     const {
         listings,
+        listingAt,
         walletAddress,
         balance: userBalance,
         balances: listingSellerBalances,
@@ -700,8 +707,7 @@ function NFTDetail({ location }) {
 
     const userAvailableAmount = (selected) => {
         if (listingRemainder == null) return null;
-        const current =
-            selected && listings.find((row) => row.id === selected.id);
+        const current = selected && listingAt(selected.id);
         const released =
             current && current.seller === walletAddress ? current.amount : 0;
         const available = addAmounts(listingRemainder, released);
@@ -1079,6 +1085,7 @@ function NFTDetail({ location }) {
                                     (listing) => listing.price == null
                                 )}
                                 listingGroups={listingGroups()}
+                                listingAt={listingAt}
                             />
 
                             <hr />
