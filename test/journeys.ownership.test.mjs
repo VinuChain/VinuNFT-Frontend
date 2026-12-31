@@ -1607,7 +1607,7 @@ test("a screen reader can approve after an earlier press was dragged off", { ski
     }
 });
 
-test("one approval is asked for, and is remembered after the dialog closes", { skip: !hasBuild }, async () => {
+test("one approval is asked for, and is remembered after the wallet reconnects", { skip: !hasBuild }, async () => {
     const { page, context } = await openNft(nftPageAnswers({ balances: { [TEST_ACCOUNT]: 5 } }));
     try {
         await walletRead(page, balanceKey);
@@ -1624,12 +1624,10 @@ test("one approval is asked for, and is remembered after the dialog closes", { s
 
         await page.keyboard.press("Escape");
         await modalBody(page).waitFor({ state: "detached" });
-        const checks = async () => (await walletCalls(page)).filter(
-            (call) => call.params?.[0]?.data === balanceKey.split(":")[1]
-        ).length;
-        const before = await checks();
+        // The page drops the dialog with the wallet, as it does for another token.
+        await changeAccount(page, null);
+        await page.getByText("Not listed: 5", { exact: true }).waitFor({ state: "detached" });
         await changeAccount(page, TEST_ACCOUNT);
-        await waitUntil(async () => (await checks()) > before, { label: "same account read again" });
         await page.getByText("Not listed: 5", { exact: true }).waitFor();
         await openModal(page, /^List$/);
         await waitForTextMatch(action, /^Approving Marketplace/);
@@ -1719,7 +1717,7 @@ for (const [name, amount] of [["List", "2"], ["Edit", "4"]]) {
     });
 }
 
-for (const outcome of ["never answered", "unread"]) {
+for (const outcome of ["never answered", "unread", "unread while the dialog is closed"]) {
     test(`an approval that is ${outcome} is explained and asked for once`, { skip: !hasBuild }, async () => {
         const owned = (approved) => nftPageAnswers({
             balances: { [TEST_ACCOUNT]: 5 },
@@ -1732,8 +1730,8 @@ for (const outcome of ["never answered", "unread"]) {
             const action = footerButton(page);
             await waitForTextMatch(action, /^Approve Marketplace$/);
             await waitUntil(() => action.isEnabled(), { label: "ready to approve" });
-            if (outcome === "unread") {
-                await hurry(page, 10000, 500);
+            if (outcome !== "never answered") {
+                if (outcome === "unread") await hurry(page, 10000, 500);
                 await page.evaluate(() => {
                     window.__walletErrors = { eth_getTransactionByHash: true };
                 });
@@ -1743,12 +1741,20 @@ for (const outcome of ["never answered", "unread"]) {
             }
             await action.click();
             await waitForTextMatch(action, /^Check again$/);
-            await modalBody(page).getByRole("alert")
-                .getByText(/approval hasn't been confirmed yet/).waitFor();
+            const notice = modalBody(page).getByRole("alert")
+                .filter({ hasText: /approval hasn't been confirmed yet/ });
+            await notice.waitFor();
             assert.equal((await sends(page)).length, 1);
             if (outcome === "unread") {
                 // The open dialog finds out by itself.
                 await setAnswers(page, owned(true));
+            } else if (outcome !== "never answered") {
+                await page.keyboard.press("Escape");
+                await modalBody(page).waitFor({ state: "detached" });
+                await setAnswers(page, owned(true));
+                await openModal(page, /^List$/);
+                // Well before the next look, ten seconds on.
+                await waitForTextMatch(action, /^List$/, { timeout: 5000 });
             } else {
                 // Not approved yet, and the request can still be answered.
                 const data = callKey("text", "isApprovedForAll",
@@ -1757,9 +1763,13 @@ for (const outcome of ["never answered", "unread"]) {
                     (call) => call.params?.[0]?.data === data
                 ).length;
                 const before = await checks();
+                const announced = await notice.elementHandle();
                 await action.click();
                 await waitUntil(async () => (await checks()) > before, { label: "approval read again" });
                 await waitForTextMatch(action, /^Check again$/);
+                await notice.waitFor();
+                assert.equal(await announced.evaluate((node) => node.isConnected), false,
+                    "a new notice, so that it is announced again");
                 await releaseRead(page);
             }
             await waitForTextMatch(action, /^List$/);

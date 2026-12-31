@@ -20,38 +20,67 @@ export default function ActionButton({
     buttonRef,
 }) {
     const offer = onClick ? JSON.stringify([label, terms]) : "";
-    // The last press that has not clicked yet, as { offer, byKey }.
+    const latestOffer = useRef(offer);
+    latestOffer.current = offer;
+    const ownRef = useRef(null);
+    const button = buttonRef ?? ownRef;
+    // The last press that has not clicked yet, as { offer, byKey } for a key
+    // and { offer, on, x, y } for a pointer. `on` is whether it began on the
+    // button, which was at `x`, `y` then.
     const pressed = useRef(null);
-    // Whether a pointer went down anywhere and has not clicked yet. A browser
-    // can pick a tap's target as the finger lifts, so a tap that began beside
-    // the button clicks it if the button has moved there.
-    const pointerDown = useRef(false);
+
+    // Every pointer press on the page counts. A browser can pick a tap's target
+    // as the finger lifts, so a tap that began beside the button clicks it if
+    // the button has moved there.
     useEffect(() => {
-        const down = () => (pointerDown.current = true);
-        const over = () => (pointerDown.current = false);
+        const down = (event) => {
+            // A key that is still held down has a click to come.
+            if (event.button !== 0 || pressed.current?.byKey) return;
+            const { x, y } = button.current.getBoundingClientRect();
+            const on = button.current.contains(event.target);
+            pressed.current = { offer: latestOffer.current, on, x, y };
+        };
+        const forget = (press) => {
+            if (pressed.current === press && !press?.byKey)
+                pressed.current = null;
+        };
+        const cancel = () => forget(pressed.current);
+        // A drag or long press can end without a click. A tap's click can come
+        // a moment after the finger lifts.
+        const up = () => setTimeout(forget, 1000, pressed.current);
         window.addEventListener("pointerdown", down, true);
-        window.addEventListener("pointercancel", over);
-        window.addEventListener("click", over);
+        window.addEventListener("pointercancel", cancel);
+        window.addEventListener("pointerup", up);
         return () => {
             window.removeEventListener("pointerdown", down, true);
-            window.removeEventListener("pointercancel", over);
-            window.removeEventListener("click", over);
+            window.removeEventListener("pointercancel", cancel);
+            window.removeEventListener("pointerup", up);
         };
     }, []);
 
+    // Whether a click may act: its press began on this very action, or beside
+    // a button that has stayed where it was. Fingers are wide, and a browser
+    // may give a near miss to the button.
+    const accepts = (event) => {
+        const press = pressed.current;
+        pressed.current = null;
+        // A pointer's click has a count in `detail`. Without one or a key, this
+        // is a screen reader's, and no earlier press says anything about it.
+        // Some screen readers do send a count, but no press.
+        if (!press || (!press.byKey && event.detail === 0)) return true;
+        if (press.offer !== offer) return false;
+        if (press.byKey || press.on) return true;
+        const { x, y } = button.current.getBoundingClientRect();
+        return Math.abs(x - press.x) < 1 && Math.abs(y - press.y) < 1;
+    };
+
     return (
         <button
-            ref={buttonRef}
+            ref={button}
             type="button"
             className="button is-black"
             aria-label={name}
             aria-disabled={!onClick}
-            onPointerDown={() => {
-                pressed.current = { offer };
-            }}
-            onPointerCancel={() => {
-                pressed.current = null;
-            }}
             onBlur={() => {
                 // Only a key: WebKit drops the focus as the mouse goes down.
                 if (pressed.current?.byKey) pressed.current = null;
@@ -63,17 +92,7 @@ export default function ActionButton({
                 else pressed.current = { offer, byKey: true };
             }}
             onClick={(event) => {
-                const press = pressed.current;
-                pressed.current = null;
-                if (event.detail > 0 && !press && pointerDown.current) return;
-                // A pointer's click has a count in `detail`. Without one or a
-                // key, this is a screen reader's, and an older press that was
-                // dragged off the button says nothing about it.
-                const began =
-                    press && (press.byKey || event.detail > 0)
-                        ? press.offer
-                        : offer;
-                if (onClick && began === offer) onClick(event);
+                if (accepts(event) && onClick) onClick(event);
             }}
             style={{
                 height: "auto",

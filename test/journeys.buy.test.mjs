@@ -1126,7 +1126,7 @@ for (const press of ["Space", "mouse", "touch"]) {
 }
 heldPurchase("Space", true);
 
-test("a tap that began beside Buy cannot land on it", { skip: !hasBuild }, async () => {
+for (const before of ["", " after a press was dragged off"]) test("a tap that began beside Buy cannot land on it" + before, { skip: !hasBuild }, async () => {
     const { page, context, errors } = await openNft(
         { ...buyFixture({ allowance: PLENTY }), ...paymentBalance(PLENTY) },
         {}, undefined, { hasTouch: true }
@@ -1136,6 +1136,12 @@ test("a tap that began beside Buy cannot land on it", { skip: !hasBuild }, async
         await footerReads(page, /^Buy$/);
         const action = footerButton(page);
         await waitUntil(() => action.isEnabled(), { label: "ready to buy" });
+        if (before) {
+            await action.hover();
+            await page.mouse.down();
+            await page.mouse.move(1, 1);
+            await page.mouse.up();
+        }
         const cdp = await context.newCDPSession(page);
         const touch = (type, touchPoints) =>
             cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
@@ -1151,6 +1157,27 @@ test("a tap that began beside Buy cannot land on it", { skip: !hasBuild }, async
             .catch((error) => { if (error.name !== "TimeoutError") throw error; });
         assert.deepEqual(await sends(page), []);
         await action.tap();
+        await waitForWalletCalls(page, "eth_sendTransaction", 1);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+test("a near miss or a screen reader's counted click still buys", { skip: !hasBuild }, async () => {
+    const { page, context, errors } = await openNft(
+        { ...buyFixture({ allowance: PLENTY }), ...paymentBalance(PLENTY) }
+    );
+    try {
+        await openBuyModal(page);
+        await footerReads(page, /^Buy$/);
+        const action = footerButton(page);
+        await waitUntil(() => action.isEnabled(), { label: "ready to buy" });
+        // Safari may give the click to a button just beside the touch. The same
+        // events follow when a press ends without a click and a screen reader
+        // then sends one that has a count.
+        await modalBody(page).dispatchEvent("pointerdown", { pointerType: "touch" });
+        await action.dispatchEvent("click", { detail: 1 });
         await waitForWalletCalls(page, "eth_sendTransaction", 1);
         assert.deepEqual(errors, []);
     } finally {

@@ -9,7 +9,7 @@ import {
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { useTransactionHelper } from "../common/transaction_status";
-import { useSetRecoilState } from "recoil";
+import { atom, useRecoilState, useSetRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
 import config from "../config";
 import { settlementBreakdown, bpsToPercent } from "../common/settlement";
@@ -41,6 +41,18 @@ const defaultValues = {
 const APPROVAL_WAIT_MS = 60000;
 // How often an open dialog then looks whether it has gone through.
 const RECHECK_MS = 10000;
+
+// How far each approval asked for here has come, by collection and account. An
+// approval covers the whole collection, so another token's dialog must not ask
+// for a second one. "pending" is in the wallet or on its way. "late" has taken
+// too long, or was sent and its result could not be read. It may still go
+// through then. "mined" counts until the chain has been read again.
+const approvalProgressState = atom({
+    key: "approvalProgress",
+    default: {},
+});
+// Approvals known to be there, counted so an older read can't undo one.
+const approvalsSeen = {};
 
 export default function ListModal({
     nftType,
@@ -192,14 +204,11 @@ export default function ListModal({
     // true, false or "failed", and undefined until it has been read. Kept per
     // account, so one account's approval never counts for the next.
     const [approvals, setApprovals] = useState({});
-    const approval = approvals[walletAddress];
+    const approvalKey = `${nftAddress}:${walletAddress}`;
+    const [progress, setProgress] = useRecoilState(approvalProgressState);
+    const mined = progress[approvalKey] === "mined";
+    const approval = mined || approvals[walletAddress];
     const [approvalRetries, setApprovalRetries] = useState(0);
-    // Approvals mined from here, so a read from before one can't undo it.
-    const approvalsMined = useRef({});
-    // Per account, whether an approval is "pending": in the wallet or on its
-    // way. It is "late" once it has taken too long, or was sent and its result
-    // could not be read. It may still go through then, so don't ask for another.
-    const [approving, setApproving] = useState({});
     const [walletProvider] = useWalletProvider();
 
     const approveMarketplace = async () => {
@@ -230,9 +239,17 @@ export default function ListModal({
             );
 
         const update = (state) =>
-            setApproving((current) => ({ ...current, [walletAddress]: state }));
+            setProgress((current) => ({ ...current, [approvalKey]: state }));
         update("pending");
-        const slow = setTimeout(() => update("late"), APPROVAL_WAIT_MS);
+        const slow = setTimeout(
+            () =>
+                setProgress((current) =>
+                    current[approvalKey] === "pending"
+                        ? { ...current, [approvalKey]: "late" }
+                        : current
+                ),
+            APPROVAL_WAIT_MS
+        );
         const { success, error } = await handleTransaction(
             transactionFunction,
             "Approve Marketplace"
@@ -240,24 +257,25 @@ export default function ListModal({
         clearTimeout(slow);
         // A reverted approval carries its receipt.
         const unread = error?.transactionHash && !error.receipt;
-        update(unread ? "late" : undefined);
+        if (success) noteApproval();
+        update(success ? "mined" : unread ? "late" : undefined);
 
         if (success) {
-            approvalsMined.current[walletAddress] =
-                (approvalsMined.current[walletAddress] ?? 0) + 1;
             setApprovals((current) => ({ ...current, [walletAddress]: true }));
             if (onUpdate) {
                 onUpdate();
             }
         }
     };
+    const noteApproval = () => {
+        approvalsSeen[approvalKey] = (approvalsSeen[approvalKey] ?? 0) + 1;
+    };
     const checkApproval = async (isReplaced, quiet) => {
         if (!needed || !id || !walletAddress) return;
 
-        const minedBefore = approvalsMined.current[walletAddress];
+        const seenBefore = approvalsSeen[approvalKey];
         const isStale = () =>
-            isReplaced() ||
-            approvalsMined.current[walletAddress] !== minedBefore;
+            isReplaced() || approvalsSeen[approvalKey] !== seenBefore;
 
         const nftContract = new ethers.Contract(
             nftAddress,
@@ -270,10 +288,16 @@ export default function ListModal({
                 nftContract.isApprovedForAll(walletAddress, marketplaceAddress)
             );
             if (isStale()) return;
+            if (approved) noteApproval();
             setApprovals((current) => ({
                 ...current,
                 [walletAddress]: approved,
             }));
+            setProgress((current) =>
+                approved || current[approvalKey] === "mined"
+                    ? { ...current, [approvalKey]: undefined }
+                    : current
+            );
         } catch (e) {
             if (quiet || isStale()) return;
             // An answer from before is still the best one there is.
@@ -296,14 +320,13 @@ export default function ListModal({
         };
     }, [needed, id, walletAddress, readProvider, approvalRetries]);
 
-    const pending = approval !== true && approving[walletAddress];
+    const pending = approval !== true && progress[approvalKey];
     useEffect(() => {
         if (!isOpen || pending !== "late") return undefined;
         let replaced = false;
-        const timer = setInterval(
-            () => checkApproval(() => replaced, true),
-            RECHECK_MS
-        );
+        const check = () => checkApproval(() => replaced, true);
+        check();
+        const timer = setInterval(check, RECHECK_MS);
         return () => {
             replaced = true;
             clearInterval(timer);
@@ -493,7 +516,8 @@ export default function ListModal({
                 ) : (
                     <></>
                 )}
-                {pending === "late" ? (
+                {/* Gone during a check, so it is announced again after it. */}
+                {pending === "late" && approval !== undefined ? (
                     <p className="notification is-warning mt-4" role="alert">
                         Your approval hasn't been confirmed yet. If your wallet
                         shows a request, answer it there. If it shows neither a

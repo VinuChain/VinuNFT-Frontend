@@ -681,7 +681,6 @@ export function installMockWallet(
     );
 }
 
-/** Merge more answers into a running page, e.g. to raise an allowance. */
 /** Run the page's timers of `from` ms after `to` ms, to not wait for them. */
 export const hurry = (page, from, to) =>
     page.evaluate(
@@ -695,6 +694,7 @@ export const hurry = (page, from, to) =>
         [from, to]
     );
 
+/** Merge more answers into a running page, e.g. to raise an allowance. */
 export const setChainAnswers = (page, answers) =>
     page.evaluate((a) => Object.assign(window.__chainState.answers, a), answers);
 
