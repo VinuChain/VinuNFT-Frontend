@@ -1225,42 +1225,47 @@ test(
     }
 );
 
-test(
-    "an activity feed that is ahead of the node that answers next is 0 blocks behind",
-    { skip: !hasBuild },
-    async () => {
-        const { server, origin } = await startStaticServer();
-        const browser = await chromium.launch();
-        try {
-            const block = Number(BLOCK);
-            const page = await browser.newPage();
-            let heads = 0;
-            await routeOffline(page, origin, {
-                rpc: {
-                    // The scan's head first, then that of a node one block behind.
-                    eth_blockNumber: () =>
-                        ++heads === 1
-                            ? BLOCK
-                            : ethers.utils.hexValue(block - 1),
-                    eth_getLogs: (body) => answerLogs([], body),
-                },
-            });
-            await page.goto(`${origin}/activity/`, {
-                waitUntil: "domcontentloaded",
-            });
-            await waitForReady(page, /blocks? behind/);
-            const text = await page.evaluate(() => document.body.innerText);
-            assert.match(
-                text,
-                new RegExp(`block ${block} \\(0 blocks behind the head\\)`)
-            );
-            assert.ok(heads > 1);
-        } finally {
-            await browser.close();
-            server.close();
+for (const [what, step, behind] of [
+    ["the next node is one block behind", -1, 0],
+    ["the chain has grown by five", 5, 5],
+]) {
+    test(
+        `an activity feed says how far the chain is past it: ${what}`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const block = Number(BLOCK);
+                const page = await browser.newPage();
+                let heads = 0;
+                await routeOffline(page, origin, {
+                    rpc: {
+                        // The scan's head first, then the one that is asked for after it.
+                        eth_blockNumber: () =>
+                            ++heads === 1
+                                ? BLOCK
+                                : ethers.utils.hexValue(block + step),
+                        eth_getLogs: (body) => answerLogs([], body),
+                    },
+                });
+                await page.goto(`${origin}/activity/`, {
+                    waitUntil: "domcontentloaded",
+                });
+                await waitForReady(page, /blocks? behind/);
+                const text = await page.evaluate(() => document.body.innerText);
+                assert.match(
+                    text,
+                    new RegExp(`block ${block} \\(${behind} blocks behind the head\\)`)
+                );
+                assert.ok(heads > 1);
+            } finally {
+                await browser.close();
+                server.close();
+            }
         }
-    }
-);
+    );
+}
 
 test(
     "a failed block read does not replace a time that was read",
