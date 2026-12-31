@@ -1014,7 +1014,8 @@ test(
             const firstLogs = gate();
             let answered = 0;
             const page = await openTwoReads(browser, origin, {
-                onHead: (n) => n === 1,
+                // Refused for the second read, but not after the first one's logs.
+                onHead: (n) => n === 1 || answered > 0,
                 onLogs: async () => {
                     await firstLogs.opened;
                     answered += 1;
@@ -1063,12 +1064,14 @@ test(
                     eth_getLogs: (body) => answerLogs([mint], body),
                 },
             });
+            // The scan reads the head before and after its logs. The third read only
+            // says how old the feed is.
             let heads = 0;
             await page.route("**://**", (route) => {
                 const sent = route.request().postData() ?? "";
                 const refused =
                     /eth_getBlockByNumber/.test(sent) ||
-                    (/eth_blockNumber/.test(sent) && ++heads > 1);
+                    (/eth_blockNumber/.test(sent) && ++heads > 2);
                 return refused ? route.abort() : route.fallback();
             });
             await page.goto(`${origin}/activity/`, {

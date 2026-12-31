@@ -2252,6 +2252,30 @@ test("a head that is too high before every scan ends in an error, and leaves the
     assert.equal(provider.counts.getLogs, before + 4);
 });
 
+test("a scan whose head cannot be checked afterwards fails, and nothing is stored", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const data = withStorage(t);
+    const provider = fakeProvider();
+    let checks = 0;
+    provider.getBlockNumber = async () => {
+        if (provider.counts.getLogs < RANGES) return HEAD;
+        checks += 1;
+        throw maskedThrottle();
+    };
+    // As the real one does, it sends each call up to three times.
+    paceProvider(provider, (send) => send());
+    await assert.rejects(loadIndex(provider), { message: INDEX_BUSY });
+    assert.equal(checks, 3);
+    assert.equal(provider.counts.getLogs, RANGES);
+    assert.equal(JSON.parse(data.get(STORED)).index, undefined);
+
+    // Neither the tab's index nor its logs are left for the next load.
+    provider.getBlockNumber = async () => HEAD;
+    await loadIndex(provider);
+    assert.equal(provider.counts.getLogs, 2 * RANGES);
+    assert.equal(storedBlock(data), HEAD);
+});
+
 test("an index rejected as too far past the head stays rejected once the chain has caught up", async (t) => {
     const data = withStorage(t);
     const logs = [...ALL_LOGS, listedAt(HEAD - 1000, 83)];
@@ -2307,6 +2331,7 @@ test("item history does not use logs from a false head that the index has seen t
     await loadIndex(provider);
     // The chain has caught up, so by its head alone the false one looks right.
     provider.head = HEAD + 400;
+    await loadIndex(provider);
     assert.ok(!lists(await readHistory(provider), 670));
 });
 
@@ -2317,9 +2342,10 @@ test("a wallet's load goes on by itself when the scan of ours it waits for fails
         assert.equal((await readHistory(wallet)).length, ALL_LOGS.length);
     // From the start, or from what the wallet has read itself. History reads each
     // of the three contracts by itself.
-    for (const [read, readBefore, ranges] of [
+    for (const [read, readBefore, ranges, refuses] of [
         [index, false, RANGES],
         [index, true, 1],
+        [index, true, 1, "its own RPC refuses at first"],
         [history, true, 3],
     ]) {
         withStorage(t);
@@ -2350,17 +2376,17 @@ test("a wallet's load goes on by itself when the scan of ours it waits for fails
         const through = read(wallet);
         await new Promise((resolve) => setImmediate(resolve));
         assert.equal(wallet.counts.getLogs, before, "it waits for ours");
-        // Its own RPC may refuse as well. What it read before is still used then.
-        if (readBefore) wallet.failLogs = () => new Error("refused too");
+        if (refuses) wallet.failLogs = () => new Error("refused too");
         fail();
         await ours;
-        if (readBefore) {
+        if (refuses) {
+            // What it read before is still used after that.
             await assert.rejects(through, { message: "refused too" });
             wallet.failLogs = () => null;
             wallet.counts.getLogs = before;
             await read(wallet);
         }
-        await through.catch(() => {});
+        if (!refuses) await through;
         assert.equal(wallet.counts.getLogs - before, ranges);
     }
 });
