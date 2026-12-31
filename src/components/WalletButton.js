@@ -24,7 +24,7 @@ import {
 
 const NO_WALLET =
     "No wallet found. Get MetaMask (metamask.io) or SafePal (safepal.com), " +
-    "then reload. On a phone, open this page in that app instead.";
+    "then reload. On a phone, open this page in that app.";
 
 const NOT_CONNECTED =
     "That wallet did not connect. Unlock it, look for a request that is " +
@@ -54,12 +54,14 @@ export default function WalletButton({ focusAfter }) {
             [NO_WALLET, NOT_CONNECTED].includes(message) ? null : message
         );
 
-    // The error can cover the button that was just pressed.
-    const showError = (message) => {
-        const inView = isFocusInView() ? document.activeElement : null;
-        setStandardError(message);
-        if (inView) keepInViewNextFrame(inView);
-    };
+    // Once the last one has left the page, so that the same words are announced
+    // again. The error can cover the button that was just pressed.
+    const showError = (message) =>
+        setTimeout(() => {
+            const inView = isFocusInView() ? document.activeElement : null;
+            setStandardError(message);
+            if (inView) keepInViewNextFrame(inView);
+        });
 
     // The picker is outside the page, so it would stay open on the next one.
     // Two addresses share a page, and going between them leaves this in place.
@@ -121,8 +123,7 @@ export default function WalletButton({ focusAfter }) {
             window.web3 ||
             Object.keys(providerOptions).length > 0;
         if (!hasWallet) {
-            // Once the last one is gone, so that it is announced again.
-            setTimeout(() => showError(NO_WALLET));
+            showError(NO_WALLET);
             return;
         }
 
