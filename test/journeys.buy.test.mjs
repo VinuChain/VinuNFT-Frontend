@@ -1326,7 +1326,53 @@ test("a near miss or a screen reader's counted click still buys", { skip: !hasBu
     }
 });
 
-for (const press of ["Space", "Space with Shift tapped", "Control+Space", "Control+Enter"]) test("a Buy press at an old price does not count for the new one " + press, { skip: !hasBuild }, async () => {
+// What a browser sends for a key, for cases Chromium's own keyboard can't show.
+const sendKeys = (button, steps, init = { key: " ", code: "Space" }) =>
+    button.evaluate((element, [names, options]) => {
+        for (const name of names) {
+            if (name === "blur") {
+                element.blur();
+                element.focus();
+            } else {
+                element.dispatchEvent(
+                    name === "click"
+                        ? new MouseEvent(name, { bubbles: true, cancelable: true })
+                        : new KeyboardEvent(name, { bubbles: true, cancelable: true, ...options })
+                );
+            }
+        }
+    }, [steps, init]);
+const NO_BREAK_SPACE = { key: "\u00a0", code: "Space" };
+
+// Each is a press that begins at the old price: how it starts, and how it ends.
+const SENT_PRESSES = {
+    "Space again at once": [["keydown", "keyup", "keydown"], ["keyup", "click"]],
+    "Space through a window switch": [["keydown", "blur"], ["keyup", "click"]],
+    "Space that types a no-break space": [["keydown"], ["keyup", "click"], NO_BREAK_SPACE],
+    "Space whose release is lost": [["keydown"], []],
+};
+
+test("a Space pressed again at once still buys", { skip: !hasBuild }, async () => {
+    const { page, context, errors } = await openNft(
+        { ...buyFixture({ allowance: PLENTY }), ...paymentBalance(PLENTY) }
+    );
+    try {
+        await openBuyModal(page);
+        await footerReads(page, /^Buy$/);
+        const action = footerButton(page);
+        await waitUntil(() => action.isEnabled(), { label: "ready to buy" });
+        // The second press begins before the first one is forgotten.
+        await sendKeys(action, ["keydown", "keyup", "keydown"]);
+        await page.waitForTimeout(50);
+        await sendKeys(action, ["keyup", "click"]);
+        await waitForWalletCalls(page, "eth_sendTransaction", 1);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+for (const press of ["Space with Shift tapped", "Control+Space", ...Object.keys(SENT_PRESSES)]) test("a Buy press at an old price does not count for the new one " + press, { skip: !hasBuild }, async () => {
     const at = (price) => buyFixture({
         listings: [{ paymentToken: "wvc", price, seller: SELLER, amount: 4 }],
         balances: { [SELLER]: 10, [TEST_ACCOUNT]: 3 },
@@ -1346,9 +1392,8 @@ for (const press of ["Space", "Space with Shift tapped", "Control+Space", "Contr
         const action = footerButton(page);
         await waitUntil(() => action.isEnabled(), { label: "ready at the first price" });
         await action.focus();
-        const held = press !== "Control+Enter";
-        // This one does not click, so it must not count against a later press.
-        if (!held) await page.keyboard.press(press);
+        const [begin, end, key] = SENT_PRESSES[press] ?? [];
+        if (begin) await sendKeys(action, begin, key);
         else {
             if (press === "Control+Space") await page.keyboard.down("Control");
             await page.keyboard.down("Space");
@@ -1363,14 +1408,15 @@ for (const press of ["Space", "Space with Shift tapped", "Control+Space", "Contr
         await waitForTextMatch(modalBody(page), /4\.5 WVC/);
         await footerReads(page, /^Buy$/);
         await waitUntil(() => action.isEnabled(), { label: "ready at the second price" });
-        if (held) await page.keyboard.up("Space");
+        if (end) await sendKeys(action, end, key);
+        else await page.keyboard.up("Space");
         if (press === "Control+Space") await page.keyboard.up("Control");
         await waitForWalletCalls(page, "eth_sendTransaction", 2, { timeout: 1000 })
             .catch((error) => { if (error.name !== "TimeoutError") throw error; });
         assert.equal((await sends(page)).length, 1, "only the Burn was sent");
 
-        if (held) await action.press("Space");
-        else await action.click();
+        // Enter too must act at once, whatever a lost release left behind.
+        await action.press(press === "Space whose release is lost" ? "Enter" : "Space");
         await waitForWalletCalls(page, "eth_sendTransaction", 2);
         const { data } = (await sends(page))[1].params[0];
         assert.equal(data, marketplaceIface.encodeFunctionData("buyToken", [NFT, 1, 0, 1, vc("4.5")]));
