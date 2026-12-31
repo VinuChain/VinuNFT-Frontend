@@ -96,7 +96,7 @@ export default function Activity() {
                 .catch(() => null);
             setCoverage({
                 scannedThrough: headBlock,
-                lag: newHead === null ? null : newHead - headBlock,
+                lag: newHead === null ? null : Math.max(0, newHead - headBlock),
             });
         } catch (e) {
             // Naming the failure is the point: an empty feed and an unreachable
