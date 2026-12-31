@@ -1,24 +1,19 @@
 import { atom } from "recoil";
 import { OTHER_ACCOUNT } from "./sendGuard";
 
+// Null, a message, or what `asLastingError` returns.
 const standardErrorState = atom({
     key: "standardError",
     default: null,
 });
 
-const lastingErrors = new Set();
-
 /**
- * Marks a page error that still matters on the next page, such as a mint whose
- * result is not known. Any other one goes when the visitor leaves its page.
+ * A page error that still matters on the next page, such as a mint whose result
+ * is not known. Any other one goes when the visitor leaves its page.
  */
-const asLastingError = (message) => {
-    lastingErrors.add(message);
-    return message;
-};
+const asLastingError = (message) => ({ message });
 
-const isLastingError = (message) => lastingErrors.has(message);
-const forgetLastingErrors = () => lastingErrors.clear();
+const isLastingError = (error) => typeof error?.message === "string";
 
 /**
  * For `setStandardError`: a page that could not read something says so, but not
@@ -261,7 +256,6 @@ const formatError = (e) => {
 export {
     asLastingError,
     asReadError,
-    forgetLastingErrors,
     formatError,
     isLastingError,
     isTokenExistenceError,

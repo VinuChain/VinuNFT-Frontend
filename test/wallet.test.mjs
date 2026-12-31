@@ -1403,6 +1403,7 @@ const failCalls = (page, which, fn) =>
         const { request } = window.ethereum;
         window.ethereum.request = async (call) => {
             if (call.method === "eth_call" && call.params[0].data.startsWith(selector)) {
+                window.__failed = (window.__failed ?? 0) + 1;
                 throw Object.assign(new Error("Internal JSON-RPC error."), { code: -32603 });
             }
             return request(call);
@@ -1422,7 +1423,7 @@ for (const [what, seller, act, message] of [
         "the marketplace's approval",
         TEST_ACCOUNT,
         (page) => failCalls(page, "text", "isApprovedForAll").then(() => connectWallet(page)),
-        /^The network gave no usable answer/,
+        /^VinuChain's public RPC is busy or unreachable/,
     ],
     [
         "a listing that cannot be read",
@@ -1551,7 +1552,7 @@ for (const [from, message] of [
             await page.evaluate((to) => window.___navigate(to), from);
             await pageError(page).filter({ hasText: message }).waitFor();
             await page.evaluate(() => {
-                // From the moment that the home page is gone.
+                // From the moment that the page is gone.
                 const strip = document.querySelector(".message.is-danger");
                 window.__again = 0;
                 new MutationObserver((changes) => {
@@ -1568,6 +1569,70 @@ for (const [from, message] of [
             await page.waitForTimeout(300);
             assert.equal(await page.evaluate(() => window.__again), 0);
             assert.equal(await pageError(page).count(), 0);
+        } finally {
+            await context.close();
+        }
+    });
+}
+
+async function mintText(page) {
+    await page.locator("select#content").selectOption("text/plain");
+    await page.locator('input[name="title"]').fill("Hello");
+    await page.locator('input[name="description"]').fill("A test");
+    await page.locator("textarea.textarea").fill("Hello world");
+    await page.locator("button", { hasText: /^Mint$/ }).click();
+}
+
+test("a mint whose result is not known says so on the next page too", { skip: !hasBuild }, async () => {
+    const { page, context } = await openPage("/mint/", {}, {}, { viewport: DESKTOP });
+    try {
+        await pressConnect(page);
+        await isConnected(page);
+        // The mock wallet's receipt has no events.
+        await mintText(page);
+        const error = pageError(page).filter({ hasText: /^The mint was mined but the receipt carries no new token/ });
+        await error.waitFor();
+        await page.evaluate(() => window.___navigate("/media/"));
+        await page.locator(".media-kit-page").waitFor();
+        await page.waitForTimeout(300);
+        assert.equal(await error.count(), 1);
+    } finally {
+        await context.close();
+    }
+});
+
+for (const [what, path, which, fn] of [
+    ["a card's address", "/", "text", "uri"],
+    ["a card's creator", "/", "text", "authorOf"],
+    ["the vault", "/vault/", "text", "lastTokenId"],
+    ["the marketplace's approval", "/nft/?type=text&id=1", "text", "isApprovedForAll"],
+]) {
+    test(`an error that came along is not replaced when ${what} cannot be read`, { skip: !hasBuild }, async () => {
+        const answers = {
+            ...nftPageAnswers({
+                listings: [{ paymentToken: "wvc", price: "1.5", seller: TEST_ACCOUNT, amount: 3 }],
+                balances: { [TEST_ACCOUNT]: 5 },
+            }),
+            ...chainAnswers([{ to: "text", fn: "lastTokenId", returns: [1] }]),
+        };
+        const { page, context } = await openPage("/media/", { chain: { answers, blockNumber: BLOCK } }, walletChainRpc, { viewport: DESKTOP });
+        try {
+            await connectWallet(page);
+            await addSafePal(page);
+            await page.evaluate(() => {
+                window.safepalProvider.request = async () => {
+                    throw Object.assign(new Error("User rejected"), { code: 4001 });
+                };
+            });
+            await openPicker(page);
+            await pickerOptions(page).filter({ hasText: "SafePal" }).click();
+            const error = pageError(page).filter({ hasText: /did not connect/ });
+            await error.waitFor();
+            await failCalls(page, which, fn);
+            await page.evaluate((to) => window.___navigate(to), path);
+            await waitUntil(() => page.evaluate(() => window.__failed > 0), { label: "the read to fail" });
+            await page.waitForTimeout(300);
+            assert.equal(await error.count(), 1);
         } finally {
             await context.close();
         }
@@ -1592,11 +1657,7 @@ test("an error about a transaction stays, with the words of a read error too", {
 
         await failing("eth_sendTransaction");
         await page.locator(".vinunft-header__menu a", { hasText: "Mint" }).click();
-        await page.locator("select#content").selectOption("text/plain");
-        await page.locator('input[name="title"]').fill("Hello");
-        await page.locator('input[name="description"]').fill("A test");
-        await page.locator("textarea.textarea").fill("Hello world");
-        await page.locator("button", { hasText: /^Mint$/ }).click();
+        await mintText(page);
         await pageError(page).waitFor();
         assert.equal(await pageError(page).textContent(), message);
         for (const path of ["/media/", "/nft/?type=text&id=1"]) {
@@ -1619,37 +1680,40 @@ test("an error about a transaction stays, with the words of a read error too", {
     }
 });
 
-for (const [path, isRead] of [
-    ["/activity/", (page) => page.locator("h1", { hasText: "Recent Activity" }).waitFor()],
-    ["/", waitForQuiet],
-    ["/nft/?type=image&id=1", waitForQuiet],
-    [`/address/?address=${TEST_ACCOUNT}`, (page) => page.locator(".notification.is-danger").waitFor()],
-]) {
-    test(`a wallet error comes along to ${path.split("?")[0]}, once, and what cannot be read there does not replace it`, { skip: !hasBuild }, async () => {
-        const { page, context } = await openPage("/media/", null, {}, { viewport: DESKTOP });
-        try {
-            await pressConnect(page);
-            const message = await pageError(page).textContent();
-            await page.route("https://rpc.vinuchain.org/**", (route) => route.abort());
-            await page.evaluate(() => {
-                window.__inserted = 0;
-                new MutationObserver((changes) => {
-                    for (const { addedNodes } of changes) {
-                        for (const node of addedNodes) {
-                            if (node.querySelector?.(".standard-error-body")) window.__inserted++;
+for (const presses of [1, 2]) {
+    for (const [path, isRead] of [
+        ["/activity/", (page) => page.locator("h1", { hasText: "Recent Activity" }).waitFor()],
+        ["/", waitForQuiet],
+        ["/nft/?type=image&id=1", waitForQuiet],
+        [`/address/?address=${TEST_ACCOUNT}`, (page) => page.locator(".notification.is-danger").waitFor()],
+    ]) {
+        test(`a wallet error comes along to ${path.split("?")[0]}, once, after ${presses} presses, and what cannot be read there does not replace it`, { skip: !hasBuild }, async () => {
+            const { page, context } = await openPage("/media/", null, {}, { viewport: DESKTOP });
+            try {
+                await pressConnect(page);
+                const message = await pageError(page).textContent();
+                if (presses > 1) await pressAgainSaysSo(page);
+                await page.route("https://rpc.vinuchain.org/**", (route) => route.abort());
+                await page.evaluate(() => {
+                    window.__inserted = 0;
+                    new MutationObserver((changes) => {
+                        for (const { addedNodes } of changes) {
+                            for (const node of addedNodes) {
+                                if (node.querySelector?.(".standard-error-body")) window.__inserted++;
+                            }
                         }
-                    }
-                }).observe(document, { subtree: true, childList: true });
-            });
-            await page.evaluate((to) => window.___navigate(to), path);
-            await page.waitForURL(`**${path}`);
-            await isRead(page);
-            assert.equal(await pageError(page).textContent(), message);
-            assert.equal(await page.evaluate(() => window.__inserted), 1);
-        } finally {
-            await context.close();
-        }
-    });
+                    }).observe(document, { subtree: true, childList: true });
+                });
+                await page.evaluate((to) => window.___navigate(to), path);
+                await page.waitForURL(`**${path}`);
+                await isRead(page);
+                assert.equal(await pageError(page).textContent(), message);
+                assert.equal(await page.evaluate(() => window.__inserted), 1);
+            } finally {
+                await context.close();
+            }
+        });
+    }
 }
 
 test("the focus stays with the message when the button for the rest of it goes", { skip: !hasBuild }, async () => {

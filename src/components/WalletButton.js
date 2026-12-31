@@ -51,8 +51,8 @@ export default function WalletButton({ focusAfter }) {
     const button = useReturnFocus(focusAfter);
 
     const clearOwnError = () =>
-        setStandardError((message) =>
-            [NO_WALLET, NOT_CONNECTED].includes(message) ? null : message
+        setStandardError((error) =>
+            [NO_WALLET, NOT_CONNECTED].includes(error?.message) ? null : error
         );
 
     // Once the last one has left the page, so that the same words are announced

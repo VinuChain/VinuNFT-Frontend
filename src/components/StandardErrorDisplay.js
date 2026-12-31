@@ -1,10 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
-import {
-    forgetLastingErrors,
-    isLastingError,
-    standardErrorState,
-} from "../common/error";
+import { isLastingError, standardErrorState } from "../common/error";
 import { keepInViewNextFrame } from "../common/keepInView";
 
 function PageError({ message, onClose }) {
@@ -138,14 +134,16 @@ export default function StandardErrorDisplay() {
         if (left) setStandardError((now) => (now === left ? null : now));
     }, []);
     useEffect(() => {
-        if (standardError) return;
-        forgetLastingErrors();
-        setLeft(null);
+        if (!standardError) setLeft(null);
     }, [standardError]);
 
     return standardError && standardError !== left ? (
         <PageError
-            message={standardError}
+            message={
+                isLastingError(standardError)
+                    ? standardError.message
+                    : standardError
+            }
             onClose={() => setStandardError(null)}
         />
     ) : (
