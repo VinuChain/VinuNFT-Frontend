@@ -15,6 +15,7 @@ import {
     walletCalls,
     waitUntil,
     waitForHydration,
+    waitForQuiet,
     waitForWalletCalls,
     walletsInReach,
     coveredBy,
@@ -1125,6 +1126,8 @@ pickerTest("going back closes the picker and leaves a page that works", PHONE, {
 for (const viewport of [PHONE, { width: 667, height: 375 }, DESKTOP]) {
     pickerTest(`the bridge page's own button opens the picker at ${viewport.width}x${viewport.height}`, viewport, { path: "/bridge/" }, async (page) => {
         const button = page.locator(".bridge-wallet-inline button");
+        // The form moves until the page has given up on its list of routes.
+        await waitForQuiet(page);
         if (await menuButton(page).isVisible()) await menuButton(page).click();
         await button.click();
         assert.equal(await menuButton(page).getAttribute("aria-expanded"), "false");
@@ -1136,12 +1139,15 @@ for (const viewport of [PHONE, { width: 667, height: 375 }, DESKTOP]) {
         // This button goes away once a wallet is connected. The focus stays
         // beside it, and so does the page.
         const status = page.locator(".bridge-primary").locator("xpath=preceding-sibling::p[1]");
-        const place = (await status.boundingBox()).y;
         await button.click();
+        await pickerOptions(page).nth(2).waitFor();
+        const place = (await status.boundingBox()).y;
         await pickerOptions(page).first().click();
         await button.waitFor({ state: "detached" });
         await hasFocus(status);
         const moved = (await status.boundingBox()).y - place;
-        assert.ok(Math.abs(moved) < 5, `the form moved by ${moved} px`);
+        // Firefox can keep what is below the button in place instead, which is
+        // up to its 59 px. A jump to the top is hundreds.
+        assert.ok(Math.abs(moved) < 65, `the form moved by ${moved} px`);
     });
 }

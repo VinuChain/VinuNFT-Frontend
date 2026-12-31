@@ -71,8 +71,11 @@ export function enterWalletPicker(opener) {
         } else if (key === "Tab" && !asked) {
             event.preventDefault();
             // From outside the controls (-1), Shift+Tab goes to the last one.
-            const next = shiftKey ? (at < 0 ? -1 : at - 1) : at + 1;
-            (controls.at(next) ?? controls[0]).focus();
+            const to = shiftKey ? (at < 0 ? -1 : at - 1) : at + 1;
+            const next = controls.at(to) ?? controls[0];
+            next.focus();
+            // Firefox leaves it partly under the Close button.
+            next.scrollIntoView({ block: "nearest" });
         } else if (
             (key === "Enter" || key === " ") &&
             options.includes(focused)
