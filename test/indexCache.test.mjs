@@ -372,6 +372,24 @@ test("an index that was deleted during the scan is not stored again", async () =
     assert.equal(idb.data.size, 0);
 });
 
+for (const same of [true, false]) {
+    test(`a damaged index with ${same ? "the same" : "another"} id at the end of a scan is not a usable copy`, async () => {
+        const { id } = await readStoredIndex(true);
+        const { storedId } = await storeIndex(indexAt(HEAD), id);
+        const basedOn = same ? storedId : id;
+        const saved = JSON.parse(idb.data.get(NAME));
+        saved.index = saved.index.slice(0, -1);
+        const damaged = JSON.stringify(saved);
+        idb.data.set(NAME, damaged);
+        assert.equal((await readStoredIndex(false)).state, null);
+        assert.deepEqual(await storeIndex(indexAt(HEAD + 1), basedOn), {
+            storedId: basedOn,
+            overtaken: false,
+        });
+        assert.equal(idb.data.get(NAME), damaged);
+    });
+}
+
 test("an index takes the place of one that cannot be read", async () => {
     await store(indexAt(HEAD));
     idb.data.set(NAME, idb.data.get(NAME).slice(0, -1));
@@ -583,6 +601,7 @@ test("without room even for a mark, an index that cannot be used is deleted", as
     idb.fail = "put";
     const found = await readStoredIndex(true, id);
     assert.equal(found.state, null);
+    assert.equal(found.id, null, "no mark was stored");
     assert.equal(idb.data.size, 0);
     idb.fail = null;
     await storeIndex(indexAt(HEAD), found.id);

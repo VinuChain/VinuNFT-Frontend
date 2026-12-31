@@ -202,6 +202,7 @@ async function startingPoint(readProvider, progress = () => {}) {
     const isTooFar = ({ state }) =>
         state?.lastIndexedBlock > headBlock + REORG_RESCAN_DEPTH;
     for (;;) {
+        progress();
         headBlock = await readWithRetry(readProvider, () =>
             readProvider.getBlockNumber()
         );

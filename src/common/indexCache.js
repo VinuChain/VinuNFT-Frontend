@@ -49,18 +49,6 @@ const isId = (value) => ethers.utils.isHexString(value, 16);
  */
 const markOf = (id) => JSON.stringify({ id });
 
-/** The id of the index or the mark in `text`, or null. */
-function idOf(text) {
-    try {
-        const { id } = JSON.parse(text);
-        return isId(id) ? id : null;
-    } catch (e) {
-        return null;
-    }
-}
-
-const isMark = (text) => idOf(text) !== null && text === markOf(idOf(text));
-
 const digestOf = (builtFrom, id, index) =>
     ethers.utils.id(JSON.stringify([builtFrom, id, index]));
 
@@ -197,6 +185,20 @@ function decode(text) {
     }
 }
 
+/** The index or the mark in `text` as { state, id }, or null if it is neither. */
+function usable(text) {
+    const index = decode(text);
+    if (index) {
+        return index;
+    }
+    try {
+        const { id } = JSON.parse(text);
+        return isId(id) && text === markOf(id) ? { state: null, id } : null;
+    } catch (e) {
+        return null;
+    }
+}
+
 function openDatabase() {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open(NAME, 1);
@@ -273,18 +275,16 @@ async function inStore(use) {
  */
 export async function readStoredIndex(ownRpc, rejectedId = null) {
     const nothing = { state: null, id: null };
-    const id = newId();
     let found;
-    const look = async (discard) => {
+    /** Read the store, and `discard` what cannot be used, which leaves `id`. */
+    const look = async (discard, id) => {
         found = nothing;
         const done = await inStore((store) => {
             const read = store.get(NAME);
             read.onsuccess = () => {
-                const stored = decode(read.result);
+                const stored = usable(read.result);
                 if (stored && stored.id !== rejectedId) {
                     found = stored;
-                } else if (isMark(read.result)) {
-                    found = { state: null, id: idOf(read.result) };
                 } else if (ownRpc) {
                     discard(store);
                     found = { state: null, id };
@@ -296,10 +296,11 @@ export async function readStoredIndex(ownRpc, rejectedId = null) {
         }
         return done;
     };
-    if (!(await look((store) => store.put(markOf(id), NAME)))) {
-        // There may be no room even for a mark. Then this load stores nothing,
-        // because its id is not there.
-        await look((store) => store.delete(NAME));
+    const id = newId();
+    if (!(await look((store) => store.put(markOf(id), NAME), id))) {
+        // There may be no room even for a mark. Then this load has no id to
+        // store its result by.
+        await look((store) => store.delete(NAME), null);
     }
     return found;
 }
@@ -326,10 +327,9 @@ export async function storeIndex(state, basedOn) {
         const done = await inStore((store) => {
             const read = store.get(NAME);
             read.onsuccess = () => {
-                const current = idOf(read.result);
-                written = current !== null && current === expected;
-                overtaken =
-                    !written && current !== null && !isMark(read.result);
+                const current = usable(read.result);
+                written = current !== null && current.id === expected;
+                overtaken = !written && Boolean(current?.state);
                 if (written) {
                     write(store);
                 }

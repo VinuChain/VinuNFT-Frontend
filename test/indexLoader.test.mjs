@@ -2185,6 +2185,13 @@ test("a scanning tab is never silent for longer than one call takes to fail", as
             return answer(...args);
         };
     }
+    // The store takes 1.5 s, just under what it is given.
+    const { open } = globalThis.indexedDB;
+    globalThis.indexedDB.open = () => {
+        const release = globalThis.indexedDB.hold("open");
+        setTimeout(release, 1500);
+        return open();
+    };
     let ended = null;
     loadIndex(provider).then((value) => (ended = value));
     for (let i = 0; i < 2000 && !ended; i++) {
@@ -2195,5 +2202,5 @@ test("a scanning tab is never silent for longer than one call takes to fail", as
     const gaps = turns.heardAt.slice(1).map((at, i) => at - turns.heardAt[i]);
     // The head, the first ranges, 3 creators, then 3 reads for each of 2 sales.
     assert.equal(gaps.filter((gap) => gap > 40000).length, 11);
-    assert.ok(Math.max(...gaps) < 50000, `silent for ${Math.max(...gaps)} ms`);
+    assert.ok(Math.max(...gaps) <= 45500, `silent for ${Math.max(...gaps)} ms`);
 });
