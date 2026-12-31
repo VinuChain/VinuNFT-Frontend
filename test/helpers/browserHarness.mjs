@@ -838,7 +838,8 @@ export async function connectWallet(page) {
     await page
         .locator(".vinunft-wallet__status.is-connected")
         .first()
-        .waitFor({ timeout: CONDITION_TIMEOUT });
+        // The phone menu that holds it closes when Connect Wallet is pressed.
+        .waitFor({ state: "attached", timeout: CONDITION_TIMEOUT });
 }
 
 export const walletCalls = (page) => page.evaluate(() => window.__walletCalls ?? []);

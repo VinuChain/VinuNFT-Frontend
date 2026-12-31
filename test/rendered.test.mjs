@@ -1939,7 +1939,6 @@ for (const [label, viewport] of [
                 // still there, and can be closed too.
                 await page.mouse.click(20, viewport.height - 20);
                 await wallets.first().waitFor({ state: "hidden" });
-                if (inMenu) await burger.click();
                 const close = banner.locator(".delete");
                 assert.equal(await coveredBy(close), null);
                 await close.click();
@@ -4035,7 +4034,6 @@ for (const { toasts = 1, network, ...viewport } of [
                 const wallets = await walletsInReach(page);
                 await page.mouse.click(5, viewport.height - 5);
                 await wallets.first().waitFor({ state: "hidden" });
-                if (inMenu) await burger.click();
 
                 // Each can be dismissed, and the toasts go back to their place.
                 await error.locator(".delete").click();

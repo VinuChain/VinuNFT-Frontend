@@ -1362,6 +1362,11 @@ body:has(.standard-error-body) .web3modal-modal-lightbox {
     z-index: 10000;
 }
 
+.web3modal-provider-wrapper:focus-visible {
+    outline: 3px solid #07100d;
+    outline-offset: -5px;
+}
+
 /* Room below the footer for the end of the page to scroll clear of the error,
  * opened or not. The delay keeps it once the error closes: taking it away would
  * move a page that is scrolled to its end. It hangs from the page's own root,

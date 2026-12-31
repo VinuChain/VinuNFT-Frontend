@@ -77,6 +77,15 @@ export default function Header() {
         []
     );
 
+    // The open menu lies over the wallet picker. The button that opens the
+    // picker goes with the menu, so the focus moves to the menu's own.
+    const burger = useRef(null);
+    function closeMenu() {
+        if (!isActive) return;
+        flushSync(() => setActive(false));
+        burger.current.focus();
+    }
+
     function toggleClass() {
         setActive((current) => !current);
     }
@@ -114,6 +123,7 @@ export default function Header() {
 
                         <button
                             type="button"
+                            ref={burger}
                             className={
                                 "navbar-burger vinunft-header__burger" +
                                 (isActive ? " is-active" : "")
@@ -160,7 +170,7 @@ export default function Header() {
 
                         <div className="navbar-end vinunft-header__actions">
                             <div className="navbar-item vinunft-header__wallet">
-                                <WalletButton />
+                                <WalletButton onPress={closeMenu} />
                             </div>
                         </div>
                     </div>

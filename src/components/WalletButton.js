@@ -12,6 +12,7 @@ import ethProvider from "eth-provider";
 import { useRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
 import { safePalProviderOptions } from "../common/safepal";
+import { enterWalletPicker } from "../common/walletPickerKeyboard";
 import { replaceWalletSubscription } from "../common/walletSubscription";
 import {
     isSameWallet,
@@ -19,7 +20,8 @@ import {
     requestAccountPicker,
 } from "../common/accountPicker";
 
-export default function WalletButton() {
+/** `onPress` runs before the wallet picker opens. */
+export default function WalletButton({ onPress }) {
     const [, setReadProvider] = useReadProvider();
     const [walletProvider, setWalletProvider] = useWalletProvider();
     const [, setStandardError] = useRecoilState(standardErrorState);
@@ -58,7 +60,9 @@ export default function WalletButton() {
         }
     };
 
-    const connectWallet = async () => {
+    const connectWallet = async ({ currentTarget }) => {
+        onPress?.();
+
         // The wallet the page is using now, if any. Picking it again below is a
         // request for a different account of it.
         const previousWallet = walletProvider?.provider;
@@ -87,9 +91,13 @@ export default function WalletButton() {
         web3Modal.clearCachedProvider();
 
         let wallet;
+        let leavePicker;
 
         try {
-            wallet = await web3Modal.connect();
+            const connecting = web3Modal.connect();
+            // With a single wallet to offer it connects without a picker.
+            if (web3Modal.show) leavePicker = enterWalletPicker(currentTarget);
+            wallet = await connecting;
         } catch (e) {
             if (e?.message) {
                 setStandardError(formatError(e));
@@ -99,6 +107,8 @@ export default function WalletButton() {
                 console.log(e);
             }
             return;
+        } finally {
+            leavePicker?.();
         }
 
         setStandardError(null);
