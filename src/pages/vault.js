@@ -9,6 +9,7 @@ import { Header } from "../components";
 import { Helmet } from "react-helmet";
 import { useRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
+import { useReturnFocus } from "../common/returnFocus";
 import StandardErrorDisplay from "../components/StandardErrorDisplay";
 
 import "bulma/css/bulma.min.css";
@@ -24,6 +25,7 @@ export default function Vault() {
     const [attempt, setAttempt] = useState(0);
     const [failed, setFailed] = useState(false);
     const ownershipError = useRef(null);
+    const retryButton = useReturnFocus();
     const clearOwnershipError = () => {
         const previous = ownershipError.current;
         if (previous == null) return;
@@ -144,7 +146,12 @@ export default function Vault() {
             <Header />
             <StandardErrorDisplay />
             <div className="columns m-4">
-                <div className="column">
+                <div
+                    role="region"
+                    aria-label="Owned NFTs"
+                    tabIndex={-1}
+                    className="column"
+                >
                     <h1 className="title has-text-centered">Owned NFTs</h1>
                     {!walletProvider ? (
                         <p className="has-text-centered">
@@ -186,6 +193,7 @@ export default function Vault() {
                     )}
                     {walletProvider && failed && (
                         <button
+                            ref={retryButton}
                             type="button"
                             className="button"
                             onClick={retry}

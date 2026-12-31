@@ -42,7 +42,7 @@ export default function BuyButton({
 
     const [buyModalOpen, setBuyModalOpen] = useState(false);
 
-    const buy = async (amount) => {
+    const buy = async (amount, buyer) => {
         if (amount === null) {
             setStandardError("Please enter an amount.");
             return;
@@ -136,7 +136,8 @@ export default function BuyButton({
                 nftId,
                 listingId,
                 amountText,
-                parsedPrice
+                parsedPrice,
+                { from: buyer }
             );
         const { success } = await handleTransaction(
             transactionFunction,

@@ -104,6 +104,17 @@ test("every way of not being answered reads as one sentence with a next step", (
     assert.match([...sentences][0], /public RPC is busy.*Retry/);
 });
 
+test("a wallet on another account is told that nothing was sent", () => {
+    for (const error of [
+        logger.makeError("Contract with a Signer cannot override from", errors.UNSUPPORTED_OPERATION, {
+            operation: "overrides.from",
+        }),
+        logger.makeError("from address mismatch", errors.INVALID_ARGUMENT, { argument: "transaction" }),
+    ]) {
+        assert.match(shown(error), /another account, so nothing was sent/);
+    }
+});
+
 test("an answer from the node is not a transport failure", () => {
     for (const error of [
         nodeAnswer(-32000, "too wide blocks range, the limit is 100000"),

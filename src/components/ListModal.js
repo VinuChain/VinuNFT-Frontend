@@ -59,6 +59,9 @@ export default function ListModal({
     const nftABI = v1[nftType];
     const marketplaceAddress = config.contractAddresses.v1.marketplace;
     const [readProvider] = useReadProvider();
+    // The closed dialog stays mounted, to remember an approval on its way. A
+    // visitor with nothing to list needs none of its reads.
+    const needed = isOpen || balance > 0;
 
     const {
         register,
@@ -82,7 +85,7 @@ export default function ListModal({
     useEffect(() => {
         let cancelled = false;
         (async () => {
-            if (!nftType || id === undefined || id === null) return;
+            if (!needed || !nftType || id === undefined || id === null) return;
             try {
                 const marketplace = new ethers.Contract(
                     config.contractAddresses.v1.marketplace,
@@ -115,7 +118,7 @@ export default function ListModal({
         return () => {
             cancelled = true;
         };
-    }, [nftType, id, nftAddress]);
+    }, [needed, nftType, id, nftAddress]);
 
     // The price field's schema allows 18 decimal places for every token, but
     // the selected token decides how many survive parseUnits. The schema
@@ -188,13 +191,9 @@ export default function ListModal({
     const [approvalRetries, setApprovalRetries] = useState(0);
     // Approvals mined from here, so a read from before one can't undo it.
     const approvalsMined = useRef({});
+    // Accounts whose approval is in the wallet or on its way.
+    const [approving, setApproving] = useState({});
     const [walletProvider] = useWalletProvider();
-    // A provider refresh temporarily clears the address. Remember it only
-    // for the footer's identity, never for approval or ownership checks.
-    const lastSeller = useRef(null);
-    React.useLayoutEffect(() => {
-        if (walletAddress) lastSeller.current = walletAddress;
-    }, [walletAddress]);
 
     const approveMarketplace = async () => {
         if (currentWalletProvider() !== walletProvider) return;
@@ -219,13 +218,16 @@ export default function ListModal({
         const transactionFunction = async () =>
             await contractWithSigner.setApprovalForAll(
                 marketplaceAddress,
-                true
+                true,
+                { from: walletAddress }
             );
 
+        setApproving((current) => ({ ...current, [walletAddress]: true }));
         const { success } = await handleTransaction(
             transactionFunction,
             "Approve Marketplace"
         );
+        setApproving((current) => ({ ...current, [walletAddress]: false }));
 
         if (success) {
             approvalsMined.current[walletAddress] =
@@ -237,7 +239,7 @@ export default function ListModal({
         }
     };
     const checkApproval = async (isReplaced) => {
-        if (!id || !walletAddress) return;
+        if (!needed || !id || !walletAddress) return;
 
         const minedBefore = approvalsMined.current[walletAddress];
         const isStale = () =>
@@ -279,7 +281,7 @@ export default function ListModal({
         return () => {
             replaced = true;
         };
-    }, [id, walletAddress, readProvider, approvalRetries]);
+    }, [needed, id, walletAddress, readProvider, approvalRetries]);
 
     const retryApproval = () => {
         setApprovals((current) => ({ ...current, [walletAddress]: undefined }));
@@ -308,6 +310,8 @@ export default function ListModal({
                   name: "Check again for marketplace approval",
                   onClick: retryApproval,
               }
+            : !approval && approving[walletAddress]
+            ? { label: "Approving Marketplace..." }
             : !approval
             ? {
                   label: "Approve Marketplace",
@@ -461,13 +465,8 @@ export default function ListModal({
                     <></>
                 )}
             </section>
-            {/* A press begun on one account cannot finish on another.
-                Keep the same control for approval retries on this account. */}
-            <footer
-                key={walletAddress ?? lastSeller.current}
-                className="modal-card-foot"
-            >
-                <ActionButton {...action} />
+            <footer className="modal-card-foot">
+                <ActionButton {...action} terms={[walletAddress]} />
             </footer>
         </ModalCard>
     );

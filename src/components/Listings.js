@@ -57,7 +57,8 @@ export default function Listings({
         if (removed) {
             setEditing((draft) => draft && { ...draft, removed: true });
         } else if (latest) {
-            setEditing(latest);
+            // A sent edit closes the dialog, and must not open it again.
+            setEditing((draft) => draft && latest);
         }
     }, [latest, removed]);
 

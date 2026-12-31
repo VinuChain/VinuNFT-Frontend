@@ -108,10 +108,6 @@ export default function BuyModal({
     // { amount, fees }: the fees are null when the node would not quote them.
     const [feeQuote, setFeeQuote] = useState(null);
     const footerRef = useRef(null);
-    // Keep focus on the first read and retries. Only a different confirmed
-    // buyer needs a new button, so a press in progress cannot carry over.
-    const lastBuyer = useRef(null);
-    const [buttonKey, setButtonKey] = useState(0);
     // Set from a click until the step it starts is on record, because a second
     // click can come before the button is drawn as busy.
     const starting = useRef(false);
@@ -143,7 +139,7 @@ export default function BuyModal({
 
     const closeModal = (data) => {
         if (data) {
-            onClose(data.amount);
+            onClose(data.amount, funds.owner);
         }
         setIsOpen(false);
     };
@@ -185,10 +181,6 @@ export default function BuyModal({
                 provider.getSigner().getAddress()
             );
             if (read !== latestRead.current) return null;
-            if (lastBuyer.current && lastBuyer.current !== account) {
-                setButtonKey((key) => key + 1);
-            }
-            lastBuyer.current = account;
             failure = "funds";
             if (opening) {
                 setOwner(account);
@@ -219,7 +211,6 @@ export default function BuyModal({
 
     // Every listing mounts a closed modal, so nothing is read until it opens.
     useEffect(() => {
-        if (!isOpen) lastBuyer.current = null;
         if (!isOpen || !walletProvider) return undefined;
         loadFunds({ opening: true });
         return () => {
@@ -847,9 +838,9 @@ export default function BuyModal({
                 </section>
                 <footer className="modal-card-foot">
                     <ActionButton
-                        key={buttonKey}
                         buttonRef={footerRef}
                         label={action.label}
+                        terms={[funds?.owner, watchAmount, price, paymentToken]}
                         onClick={action.disabled ? undefined : action.onClick}
                     />
                 </footer>

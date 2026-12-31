@@ -7,6 +7,7 @@ import config from "../config";
 import ActionButton from "./ActionButton";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
+import { useReturnFocus } from "../common/returnFocus";
 
 const defaultValues = {
     amount: "",
@@ -34,6 +35,7 @@ export default function EditModal({
     const [confirmedAmount, setConfirmedAmount] = useState(oldAmount);
     const changed = confirmedAmount !== oldAmount;
     const submitButton = React.useRef(null);
+    const confirmButton = useReturnFocus();
 
     const {
         register,
@@ -117,6 +119,7 @@ export default function EditModal({
                             continuing.
                         </p>
                         <button
+                            ref={confirmButton}
                             type="button"
                             className="button is-small"
                             onClick={() => {
@@ -255,6 +258,7 @@ export default function EditModal({
             <footer className="modal-card-foot">
                 <ActionButton
                     label="Edit"
+                    terms={[oldAmount?.toString(), oldPrice]}
                     buttonRef={submitButton}
                     onClick={disabled ? undefined : handleSubmit(submit)}
                 />

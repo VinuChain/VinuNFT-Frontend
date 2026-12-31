@@ -171,7 +171,8 @@ export function ListingEditor({
                 listingId,
                 parseTokenAmount(newPrice, paymentToken).toString(),
                 String(newAmount),
-                String(expectedAmount)
+                String(expectedAmount),
+                { from: listing.seller }
             );
         }
 
