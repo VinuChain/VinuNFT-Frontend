@@ -647,26 +647,59 @@ test("an account read that fails after the picker keeps the session", { skip: !h
     }
 });
 
-test("a wrong-network alert that comes late leaves a scrolled page where it is", { skip: !hasBuild }, async () => {
-    const { page, context } = await openPage("/", { chainId: "0x1" });
-    try {
-        await connectWallet(page);
-        await delayWallet(page, "eth_chainId", 1000);
-        await page.locator(".vinunft-header__menu a", { hasText: "Bridge" }).click();
-        await page.locator(".bridge-primary").waitFor();
-        const alert = page.locator(".vinunft-header__network-alert");
-        await alert.waitFor({ state: "detached" });
-        await page.evaluate(() => scrollTo(0, 300));
-        await alert.waitFor();
-        // Past the time in which the page keeps the focus in view.
-        await page.waitForTimeout(500);
-        const at = await page.evaluate(() => scrollY);
-        // The browser may add the height of the alert.
-        assert.ok(at >= 299 && at < 450, `the page is at ${at} px`);
-    } finally {
-        await context.close();
-    }
-});
+for (const [focus, selector, at] of [
+    // Gatsby gives it the focus on each new page.
+    ["the whole page", "#gatsby-focus-wrapper", -300],
+    ["a tall part of it", ".bridge-panel", 300],
+    ["a control scrolled under the header", ".bridge-direction button", 20],
+]) {
+    test(`a wrong-network alert that comes late does not scroll a page with the focus on ${focus}`, { skip: !hasBuild }, async () => {
+        const { page, context, errors } = await openPage("/", { chainId: "0x1" });
+        try {
+            await connectWallet(page);
+            const alert = page.locator(".vinunft-header__network-alert");
+            await alert.waitFor();
+            await page.evaluate(() => {
+                const { ethereum } = window;
+                const { request } = ethereum;
+                const answer = new Promise((done) => (window.__answerNetwork = done));
+                ethereum.request = async (call) => {
+                    if (call.method === "eth_chainId") await answer;
+                    return request.call(ethereum, call);
+                };
+            });
+            // The first page is gone by the time its answer comes.
+            for (const name of ["Mint", "Bridge"]) {
+                await page.locator(".vinunft-header__menu a", { hasText: name }).click();
+                await page.waitForURL(`**/${name.toLowerCase()}/`);
+            }
+            await page.locator(".bridge-primary").waitFor();
+            await waitForQuiet(page);
+            const place = await page.locator(selector).first().evaluate((node, to) => {
+                if (node.tabIndex < 0) node.tabIndex = -1;
+                node.focus({ preventScroll: true });
+                scrollBy(0, node.getBoundingClientRect().top - to);
+                return node.getBoundingClientRect().top;
+            }, at);
+            assert.ok(Math.abs(place - at) < 2, `it starts at ${place} px`);
+            const content = page.locator(".bridge-grid");
+            const top = () => content.evaluate((node) => node.getBoundingClientRect().top);
+            const before = await top();
+            assert.equal(await alert.count(), 0);
+            await page.evaluate(() => window.__answerNetwork());
+            await alert.waitFor();
+            // Past the time in which the page keeps the focus in view.
+            await page.waitForTimeout(500);
+            // The alert pushes the page down, unless the browser makes up for it.
+            const { height } = await alert.boundingBox();
+            const moved = (await top()) - before;
+            assert.ok(moved > -2 && moved < height + 30, `it moved ${moved} px from ${before}`);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    });
+}
 
 const pickerOptions = (page) => page.locator(".web3modal-provider-wrapper");
 const walletButton = (page) =>

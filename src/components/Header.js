@@ -3,7 +3,11 @@ import { flushSync } from "react-dom";
 import { RoutingLink, WalletButton } from ".";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
 import ignoreHeldKey from "../common/ignoreHeldKey";
-import { followFocus, keepInViewNextFrame } from "../common/keepInView";
+import {
+    followFocus,
+    isInView,
+    keepInViewNextFrame,
+} from "../common/keepInView";
 import { isReloadHeld } from "../common/reloadHold";
 import config from "../config";
 import { switchToVinuChain } from "../common/network";
@@ -63,6 +67,10 @@ export default function Header() {
             window.location.reload();
         }
 
+        // The visitor has gone to another page, which has its own header.
+        if (!shell.current) return;
+        const focused = document.activeElement;
+        inView.current = isInView(focused, shell.current) ? focused : null;
         setChainId(newChainId);
     }
 
@@ -84,14 +92,13 @@ export default function Header() {
     const isWrongNetwork =
         chainId !== null && chainId !== config.networks.main.chainId;
 
-    // The alert makes the header taller, and can cover a control that has the
-    // focus. After a page change the whole page has it, from its top (0) or
-    // above, and stays where the visitor scrolled it.
+    // The alert makes the header taller, and can cover the control that has the
+    // focus. One that was not all in view stays where the visitor scrolled it.
+    const inView = useRef(null);
     useLayoutEffect(() => {
-        if (!isWrongNetwork) return;
-        const node = document.activeElement;
-        const { top } = node.getBoundingClientRect();
-        if (top > 0 && top < window.innerHeight) keepInViewNextFrame(node);
+        if (isWrongNetwork && inView.current === document.activeElement) {
+            keepInViewNextFrame(inView.current);
+        }
     }, [isWrongNetwork]);
 
     // The wallet picker needs the menu's place, whichever of the page's wallet

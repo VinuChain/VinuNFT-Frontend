@@ -31,6 +31,13 @@ export function keepInViewNextFrame(node) {
     restoreFocus?.(node);
 }
 
+/** Whether all of `node` is in the window, and clear of the header. */
+export function isInView(node, header) {
+    const { top, bottom } = node.getBoundingClientRect();
+    const under = Math.max(0, header.getBoundingClientRect().bottom);
+    return top >= under && bottom <= window.innerHeight;
+}
+
 /**
  * Follow Tab across the page and its text NFT. All work belongs to this
  * header, including the adjustment queued by dismissing the error.
