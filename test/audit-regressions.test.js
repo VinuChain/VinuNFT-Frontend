@@ -76,7 +76,15 @@ test("only a WVC deposit carries native value in a purchase", () => {
     const call = buyButton.match(/\.buyToken\(([^)]*)\)/)[1];
     assert.deepEqual(
         call.split(",").map((argument) => argument.trim()),
-        ["nftAddress", "nftId", "listingId", "amountText", "parsedPrice"]
+        [
+            "nftAddress",
+            "nftId",
+            "listingId",
+            "amountText",
+            "parsedPrice",
+            // Names the sender only: no native value goes with the call.
+            "{ from: buyer }",
+        ]
     );
 
     for (const file of ["BuyButton", "BuyModal"]) {
