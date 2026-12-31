@@ -688,6 +688,19 @@ test("a replacement is found however long the RPC was away", async (t) => {
     assert.equal(ending, "repriced");
 });
 
+test("a replacement is found after the computer's clock was set back", async (t) => {
+    const chain = await openChain({ falseHead: true });
+    let back = 0;
+    const { now } = Date;
+    t.mock.method(Date, "now", () => now() - back);
+    const ending = await endOf(chain, undefined, () => {
+        chain.mine(spedUp);
+        chain.chain.head += 5;
+        back = 600 * 1000;
+    });
+    assert.equal(ending, "repriced");
+});
+
 test("a replacement that was mined just before the wait is found", async () => {
     const chain = await openChain({ falseHead: true });
     const ending = await endOf(chain, () => {

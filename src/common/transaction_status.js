@@ -91,10 +91,16 @@ const replacementReason = (transaction, mined) => {
  * come first, because it has only just been mined when the nonce shows it. `seen`
  * holds the blocks that don't have it and are too old to change.
  *
- * It goes back to when the wait `started`, and a little further. That is counted from
- * the newest block's own time, so a computer with a wrong clock looks as far.
+ * It goes back `waitedMs`, to when the wait began, and a little further. That is counted
+ * from the newest block's own time, so a computer with a wrong clock looks as far.
  */
-const findReplacement = async (transaction, provider, started, seen, watch) => {
+const findReplacement = async (
+    transaction,
+    provider,
+    waitedMs,
+    seen,
+    watch
+) => {
     const { from, nonce, hash } = transaction;
     const count = await provider.send("eth_getTransactionCount", [
         from.toLowerCase(),
@@ -104,7 +110,7 @@ const findReplacement = async (transaction, provider, started, seen, watch) => {
         return null;
     }
     const head = await readHead(provider);
-    const seconds = (Date.now() - started) / 1000 + REPLACEMENT_MARGIN_S;
+    const seconds = waitedMs / 1000 + REPLACEMENT_MARGIN_S;
     let oldest = null;
     for (let number = head; number >= 0 && !watch.done; number -= 1) {
         if (seen.has(number)) {
@@ -146,7 +152,8 @@ const findReplacement = async (transaction, provider, started, seen, watch) => {
 /** The receipt, or the error `wait` ends with, once the chain has either. */
 const watchResult = async (transaction, provider, everyMs, watch) => {
     const { hash } = transaction;
-    const started = Date.now();
+    let checkedAt = Date.now();
+    let waitedMs = 0;
     const seen = new Set();
 
     const look = async () => {
@@ -166,7 +173,7 @@ const watchResult = async (transaction, provider, everyMs, watch) => {
         const mined = await findReplacement(
             transaction,
             provider,
-            started,
+            waitedMs,
             seen,
             watch
         );
@@ -195,6 +202,10 @@ const watchResult = async (transaction, provider, everyMs, watch) => {
         if (watch.done) {
             break;
         }
+        // At least the sleep, in case the computer's clock was set back.
+        const now = Date.now();
+        waitedMs += Math.max(everyMs, now - checkedAt);
+        checkedAt = now;
         // No answer says nothing about the transaction, so it is asked for again.
         const result = await look().catch((e) => console.log(e));
         if (result?.error) {
