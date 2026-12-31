@@ -1,8 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
-import { useWalletProvider } from "../common/provider";
+import { formatError, isTransportFailure } from "../common/error";
+import {
+    forgetPendingBridge,
+    onPendingBridges,
+    readPendingBridges,
+    storePendingBridge,
+} from "../common/pendingBridge";
+import { focusInPlace } from "../common/returnFocus";
+import { createWalletProvider, useWalletProvider } from "../common/provider";
 import { holdReload } from "../common/reloadHold";
 import { waitForSuccess } from "../common/transaction_status";
 import {
@@ -47,6 +61,17 @@ function responseHasMessage(value) {
     return Boolean(value && typeof value.message === "string");
 }
 
+/** What a wallet's rejection means on this page, which isn't only VinuChain's. */
+function walletReason(error) {
+    if (error?.code === -32002) {
+        return "Your wallet already has a request open. Answer it there, then try again.";
+    }
+    if (isTransportFailure(error)) {
+        return "Your wallet or the network did not answer. Check your wallet, then try again.";
+    }
+    return formatError(error);
+}
+
 function getErrorMessage(error) {
     if (error instanceof Error) {
         return error.message;
@@ -54,7 +79,8 @@ function getErrorMessage(error) {
     if (typeof error === "string") {
         return error;
     }
-    return "Unexpected bridge error";
+    // Wallets reject with plain objects.
+    return walletReason(error);
 }
 
 function isWalletAddChainError(error) {
@@ -200,6 +226,11 @@ function validateDestination(route, value) {
     return isDestinationAccount(value.trim(), route.toChain.chainType);
 }
 
+const EARLIER_RESULT = {
+    confirmed: "and it was confirmed:",
+    failed: "and it failed, or was cancelled or replaced:",
+};
+
 export default function Bridge({ location }) {
     const query = useMemo(
         () => new URLSearchParams(location.search),
@@ -233,11 +264,49 @@ export default function Bridge({ location }) {
     const [actionMessage, setActionMessage] = useState(null);
     const [lastTx, setLastTx] = useState(null);
     const [lastSubmission, setLastSubmission] = useState(null);
-
+    // Sent by this tab before a reload, or by a run that the user has left. What
+    // this page sends itself is in `actionMessage`.
+    const [earlier, setEarlier] = useState([]);
+    const ownHashes = useRef(new Set());
+    const directionRef = useRef(null);
     useEffect(() => {
-        holdReload(sending);
+        const show = () =>
+            setEarlier(
+                readPendingBridges().filter(
+                    ({ hash, chainType }) =>
+                        getBridgeEvmChain(chainType) &&
+                        !ownHashes.current.has(hash)
+                )
+            );
+        show();
+        return onPendingBridges(show);
+    }, []);
+
+    // A run that the user has left goes on waiting, but sends nothing more.
+    const isOpen = useRef(false);
+    useEffect(() => {
+        isOpen.current = true;
+        return () => {
+            isOpen.current = false;
+        };
+    }, []);
+
+    // A layout effect, to be in place before the wallet answers the switch.
+    useLayoutEffect(() => {
+        holdReload(busy);
         // Also when the user leaves the page, where a wait may never end.
         return () => holdReload(false);
+    }, [busy]);
+
+    useEffect(() => {
+        if (!sending) return undefined;
+        const ask = (event) => {
+            event.preventDefault();
+            // Some browsers only ask if this is set.
+            event.returnValue = true;
+        };
+        window.addEventListener("beforeunload", ask);
+        return () => window.removeEventListener("beforeunload", ask);
     }, [sending]);
 
     useEffect(() => {
@@ -495,14 +564,30 @@ export default function Bridge({ location }) {
         setLastSubmission(null);
 
         try {
-            await switchToBridgeChain(walletProvider, sourceChain);
+            await switchToBridgeChain(walletProvider, sourceChain).catch(
+                (e) => {
+                    throw new Error(
+                        `The network was not switched, so nothing was sent. ${walletReason(
+                            e
+                        )}`
+                    );
+                }
+            );
+
+            // ethers refuses a provider made before the switch.
+            const provider = createWalletProvider(
+                walletProvider.provider,
+                walletAddress
+            );
+            const { isCurrent } = provider.page;
+            provider.page.isCurrent = () => isOpen.current && isCurrent();
 
             // Re-read the active chain after the switch to guard against the
             // wallet ignoring or rejecting the switch request silently.
-            const activeNetwork = await walletProvider.getNetwork();
+            const activeNetwork = await provider.getNetwork();
             if (Number(activeNetwork.chainId) !== Number(sourceChain.chainId)) {
                 throw new Error(
-                    `Wallet is on chain ${activeNetwork.chainId}, expected ${sourceChain.chainId} (${sourceChain.name}). Switch networks and retry.`
+                    `Wallet is on chain ${activeNetwork.chainId}, expected ${sourceChain.chainId} (${sourceChain.name}), so nothing was sent. Switch networks and retry.`
                 );
             }
 
@@ -573,10 +658,9 @@ export default function Bridge({ location }) {
                 throw new Error(rejection);
             }
 
-            setSending(true);
             setActionMessage("Checking bridge allowance...");
 
-            const signer = walletProvider.getSigner();
+            const signer = provider.getSigner();
             // { did, notSent, hash } of the last confirmed approval.
             let confirmed = null;
 
@@ -587,7 +671,7 @@ export default function Bridge({ location }) {
                 try {
                     // Before the gas estimate, which would fail on another
                     // network, and once more when the wallet is asked.
-                    await walletProvider.checkWallet(chainId);
+                    await provider.checkWallet(chainId);
                     return await signer.sendUncheckedTransaction({
                         ...request,
                         from: walletAddress,
@@ -610,13 +694,23 @@ export default function Bridge({ location }) {
                 }
             };
 
-            const sendAndWait = async (request, onSent = () => {}) => {
+            const sendAndWait = async (what, request, onSent = () => {}) => {
                 let timer;
+                let sent = null;
+                let ended = {};
+                setSending(true);
                 try {
-                    return await waitForSuccess(
+                    const mined = await waitForSuccess(
                         send(request),
-                        walletProvider,
+                        provider,
                         (hash) => {
+                            sent = {
+                                hash,
+                                chainType: sourceChain.chainType,
+                                what,
+                            };
+                            if (isOpen.current) ownHashes.current.add(hash);
+                            storePendingBridge(sent);
                             onSent(hash);
                             timer = setTimeout(
                                 () =>
@@ -627,7 +721,22 @@ export default function Bridge({ location }) {
                             );
                         }
                     );
+                    ended = { hash: mined, result: "confirmed" };
+                    return mined;
+                } catch (e) {
+                    // The receipt is of what was mined in its place.
+                    ended = {
+                        hash: e?.receipt?.transactionHash ?? sent?.hash,
+                        result: "failed",
+                    };
+                    throw e;
                 } finally {
+                    // Once sent, it ends only with a result.
+                    if (sent) forgetPendingBridge(sent.hash);
+                    if (sent && !isOpen.current) {
+                        // Also if its note was dismissed: the result is news.
+                        storePendingBridge({ ...sent, ...ended });
+                    }
                     clearTimeout(timer);
                 }
             };
@@ -678,13 +787,18 @@ export default function Bridge({ location }) {
                             spenderNotice ??
                                 "Approving WanBridge token spend..."
                         );
-                        const hash = await sendAndWait({
-                            to: approveCheck.token,
-                            data: erc20.interface.encodeFunctionData(
-                                "approve",
-                                [approveCheck.to, amount]
-                            ),
-                        });
+                        const hash = await sendAndWait(
+                            amount === 0
+                                ? "reset of an old approval"
+                                : "approval",
+                            {
+                                to: approveCheck.token,
+                                data: erc20.interface.encodeFunctionData(
+                                    "approve",
+                                    [approveCheck.to, amount]
+                                ),
+                            }
+                        );
                         confirmed =
                             amount === 0
                                 ? {
@@ -724,6 +838,7 @@ export default function Bridge({ location }) {
 
             setActionMessage(targetNotice ?? "Sending bridge transaction...");
             const minedHash = await sendAndWait(
+                "bridge transaction",
                 {
                     to: txData.tx.to,
                     data: txData.tx.data,
@@ -843,9 +958,45 @@ export default function Bridge({ location }) {
                 <section className="bridge-grid">
                     <div className="bridge-panel">
                         <h2 className="title is-4">Route</h2>
+                        {earlier.map(({ hash, chainType, what, result }) => {
+                            const chain = getBridgeEvmChain(chainType);
+                            return (
+                                <div
+                                    className="notification is-warning"
+                                    key={hash}
+                                >
+                                    <p>
+                                        This tab sent{" "}
+                                        {what === "approval" ? "an" : "a"}{" "}
+                                        {what} on {chain.name}{" "}
+                                        {EARLIER_RESULT[result] ??
+                                            "and has not seen its result. Check it before you bridge again:"}{" "}
+                                        <a
+                                            href={`${chain.explorerUrl}/tx/${hash}`}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                        >
+                                            {hash}
+                                        </a>
+                                    </p>
+                                    <button
+                                        type="button"
+                                        className="button is-small"
+                                        onClick={() => {
+                                            // This button goes away.
+                                            focusInPlace(directionRef.current);
+                                            forgetPendingBridge(hash);
+                                        }}
+                                    >
+                                        Dismiss
+                                    </button>
+                                </div>
+                            );
+                        })}
                         <div className="bridge-direction">
                             <button
                                 type="button"
+                                ref={directionRef}
                                 className={
                                     direction === "into" ? "is-active" : ""
                                 }

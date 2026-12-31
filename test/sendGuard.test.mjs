@@ -127,12 +127,23 @@ for (const [what, sendIt] of Object.entries(SENDS)) {
     });
 }
 
-test("a new provider for the same wallet does not stop the bridge's old one", async () => {
+test("the bridge's own provider can send while the page has another one for the same wallet", async () => {
     const { wallet, provider } = connect();
     await settled();
     setWalletProvider(createWalletProvider(provider.provider));
     await send(provider);
     assert.equal(wallet.sent.length, 1);
+});
+
+test("a provider made for an account refuses a wallet that had already left it", async () => {
+    const { wallet, provider } = connect({ account: OTHER });
+    const own = createWalletProvider(provider.provider, OWNER);
+    const request = { from: OWNER, to: MARKETPLACE, data: "0x" };
+    await assert.rejects(own.getSigner().sendUncheckedTransaction(request), {
+        code: "NOT_SENT",
+        message: /another account/,
+    });
+    assert.deepEqual(wallet.sent, []);
 });
 
 test("a provider keeps to the account that the wallet reported, whatever a read says", async () => {
