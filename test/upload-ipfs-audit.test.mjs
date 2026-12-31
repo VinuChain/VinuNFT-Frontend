@@ -260,10 +260,12 @@ test("a malformed body is a 400 that does not echo the JSON parser", async () =>
     // parseBody is shared with wanbridge-create-tx, which calls it outside a
     // try, so unguarded it is a 500 there. The rejection is the handler's own
     // sentence rather than "Unexpected end of JSON input".
+    process.env.PINATA_API_JWT = "pinata.jwt.secret";
     const res = response();
     const events = await captureAuditEvents(() => handler(request("{"), res));
 
     assert.equal(res.statusCode, 400);
+    assert.equal(res.headers["content-type"], "application/json");
     const body = JSON.parse(res.body);
     assert.equal(body.error, "Malformed request body.");
     assert.equal(/JSON|token|Unexpected/i.test(body.error), false);
