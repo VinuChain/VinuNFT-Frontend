@@ -6,6 +6,7 @@ import { v1 } from "../common/abi";
 
 import { defaultReadProvider } from "../common/provider";
 import { ethers } from "ethers";
+import { readHead } from "../common/eventScan";
 import { getAllEvents, parseHistory, scanToHead } from "../common/history";
 import { formatError } from "../common/error";
 import { coverageSentence } from "../common/utils";
@@ -91,9 +92,9 @@ export default function Activity() {
             setEvents(allEvents);
             // The feed is complete without this read, which only says how old
             // it is, so its failure leaves the lag unknown and nothing else.
-            const newHead = await defaultReadProvider
-                .getBlockNumber()
-                .catch(() => null);
+            const newHead = await readHead(defaultReadProvider).catch(
+                () => null
+            );
             setCoverage({
                 scannedThrough: headBlock,
                 lag: newHead === null ? null : Math.max(0, newHead - headBlock),
