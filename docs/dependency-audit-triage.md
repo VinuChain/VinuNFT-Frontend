@@ -548,6 +548,15 @@ other counts stayed at 9 low, 22 high and 0 critical. The limits are unchanged.
 On `af61a18`, the dependency check counted 30 high entries against a limit
 of 22. Six were for `ws` 8.23.3 and two for `js-yaml` 3.15.2.
 
+Yarn counts each advisory once per dependency path.
+[GHSA-8862-65x6-997w](https://github.com/advisories/GHSA-8862-65x6-997w)
+and [GHSA-25qv-j4h4-x525](https://github.com/advisories/GHSA-25qv-j4h4-x525)
+each appeared on three paths to `ws` through `ethers > @ethersproject/providers`,
+`gatsby > socket.io > engine.io` and `eth-provider`.
+[GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j)
+appeared on two paths to `js-yaml` through `gatsby > eslint` and
+`gatsby > eslint > @eslint/eslintrc`.
+
 The lockfile now selects `ws` 8.23.4 under the existing `^8.21.0` Yarn
 resolution and `js-yaml` 3.15.3 under `^3.13.1`. A clean frozen install
 confirmed both versions. Neither package added a dependency.
