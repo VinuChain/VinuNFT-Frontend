@@ -9,11 +9,21 @@ const isFixed = (node) => {
 };
 
 /** Whether a key pressed on `node` scrolls the page. */
-const scrolls = (key, node) =>
-    /^Page(Up|Down)$/.test(key) ||
-    // In a field these type, move the caret or change the choice.
-    (/^( |Home|End|Arrow.*)$/.test(key) &&
-        !node.matches?.("input, select, textarea"));
+const scrolls = (key, node) => {
+    if (/^Page(Up|Down)$/.test(key)) return true;
+    // Space types in a field, and presses the other controls.
+    if (key === " ")
+        return !node.matches?.(
+            "button, input, select, textarea, [role=tab], [role=link]"
+        );
+    // These move the caret or change the choice, where there is one.
+    return (
+        /^(Home|End|Arrow.*)$/.test(key) &&
+        !node.matches?.(
+            "input:not([type=checkbox], [type=file]), select, textarea"
+        )
+    );
+};
 
 // A page has one header. Its error strip can also restore keyboard focus.
 let restoreFocus;

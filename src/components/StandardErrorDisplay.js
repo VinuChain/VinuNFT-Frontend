@@ -9,7 +9,6 @@ function PageError({ message, onClose }) {
     const toggle = useRef(null);
     const closeButton = useRef(null);
     const cameFrom = useRef(null);
-    const isPressed = useRef(false);
     const [isOpen, setOpen] = useState(false);
     const [isLong, setLong] = useState(false);
 
@@ -36,16 +35,20 @@ function PageError({ message, onClose }) {
     }, [isOpen, message]);
 
     const close = (event) => {
-        // A mouse click or a tap leaves the page where it is. After a key or
-        // assistive technology the focus goes back to where it came from, or
-        // to the top of the page if that is gone or hidden. A key's click has
-        // no count in `detail`. A screen reader's can have one, but no press.
-        if (event.detail === 0 || !isPressed.current) {
+        // After a key the focus goes back to where it came from, or to the top
+        // of the page if that is gone or hidden. A key's click has no count in
+        // `detail`.
+        if (event.detail === 0) {
             cameFrom.current?.focus();
             if (document.activeElement !== cameFrom.current) {
                 document.querySelector(".vinunft-header__home")?.focus();
             }
             keepInViewNextFrame(document.activeElement);
+        } else if (["mouse", ""].includes(event.nativeEvent.pointerType)) {
+            // A screen reader can send the same click as a mouse. The focus
+            // goes back, but the page stays where it is. After a tap it does
+            // not: in a field it would open the phone's keyboard.
+            cameFrom.current?.focus({ preventScroll: true });
         }
         onClose();
     };
@@ -57,6 +60,13 @@ function PageError({ message, onClose }) {
                 // Null when the window gets its focus back, for example.
                 if (relatedTarget && !currentTarget.contains(relatedTarget)) {
                     cameFrom.current = relatedTarget;
+                }
+            }}
+            onBlur={({ target, relatedTarget }) => {
+                // Left for the page itself. When the window loses its focus,
+                // the control stays the active one.
+                if (!relatedTarget && document.activeElement !== target) {
+                    cameFrom.current = null;
                 }
             }}
         >
@@ -89,7 +99,6 @@ function PageError({ message, onClose }) {
                     ref={closeButton}
                     className="delete"
                     aria-label="Close the error"
-                    onPointerDown={() => (isPressed.current = true)}
                     onClick={close}
                 ></button>
             </div>
