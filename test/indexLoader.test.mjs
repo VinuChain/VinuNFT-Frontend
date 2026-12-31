@@ -23,6 +23,7 @@ const {
 const { deserialize, emptyState, ingest, serialize } = await import(
     "../src/common/indexer.js"
 );
+const { scanToHead } = await import("../src/common/history.js");
 const { paceProvider } = await import("../src/common/rpcPacer.js");
 
 const fixture = JSON.parse(
@@ -123,6 +124,9 @@ function fakeProvider({
         async send(method, params) {
             if (method === "eth_getTransactionReceipt") {
                 return provider.receipt(params[0]);
+            }
+            if (method === "eth_blockNumber") {
+                return ethers.utils.hexValue(await provider.getBlockNumber());
             }
             assert.equal(method, "eth_getLogs");
             const [{ address, fromBlock, toBlock }] = params;
@@ -467,7 +471,8 @@ test("the head block read is retried like a range", async () => {
     };
     const { headBlock } = await loadIndex(provider);
     assert.equal(headBlock, HEAD);
-    assert.equal(reads, 3);
+    // And once more after the scan.
+    assert.equal(reads, 4);
 });
 
 test("a load the RPC would not answer says so in plain words", async (t) => {
@@ -1787,13 +1792,20 @@ test("a fee split that was checked is kept when the RPC can no longer answer for
     assert.deepEqual(rest(warm), rest(cold));
 });
 
+/** `provider`'s RPC gives no head before the function this returns is called with it. */
+const holdHead = (provider) => {
+    let answer;
+    const head = new Promise((resolve) => (answer = resolve));
+    provider.getBlockNumber = () => head;
+    return answer;
+};
+
 test("our RPC does not share a load that runs through a wallet", async (t) => {
     const data = withStorage(t);
     const fake = listedAt(HEAD - 50, 669);
     const wallet = fakeProvider({ logs: [...ALL_LOGS, fake] });
     // The wallet is disconnected while its load waits for the head block.
-    let answer;
-    wallet.getBlockNumber = () => new Promise((resolve) => (answer = resolve));
+    const answer = holdHead(wallet);
     const through = loadIndex(wallet);
     const own = ownRpc();
     const before = await loadIndex(own);
@@ -1813,11 +1825,8 @@ test("a wallet's load that ends after ours does not replace this tab's index", a
     const data = withStorage(t);
     const wallet = fakeProvider();
     const own = ownRpc();
-    let answerHead;
-    wallet.getBlockNumber = () =>
-        new Promise((resolve) => (answerHead = resolve));
-    // The wallet's scan starts while ours runs, so the logs kept are the
-    // wallet's, and our RPC does not use those.
+    const answerHead = holdHead(wallet);
+    // The wallet's scan starts while ours runs, and ends after it.
     own.failLogs = () => answerHead(HEAD);
     let walletScans;
     const walletScan = new Promise((resolve) => (walletScans = resolve));
@@ -1839,10 +1848,14 @@ test("a wallet's load that ends after ours does not replace this tab's index", a
     await ours;
     await through;
 
-    // With no stored copy, only this tab's index saves a full scan.
+    // With no stored copy, only this tab's index saves reading each token's text.
     data.clear();
+    const textReads = () =>
+        own.calls.filter(({ fn }) => fn === "textURI").length;
+    const before = textReads();
+    assert.ok(before > 0);
     await loadIndex(own);
-    assert.equal(own.counts.getLogs, RANGES + 1);
+    assert.equal(textReads(), before);
 });
 
 test("a format that a replaced wallet's load reads does not get into our index", async (t) => {
@@ -1857,9 +1870,7 @@ test("a format that a replaced wallet's load reads does not get into our index",
     };
     const own = ownRpc();
     const wallet = fakeProvider({ textUri: "data:text/html,<p>hi</p>" });
-    let answerHead;
-    wallet.getBlockNumber = () =>
-        new Promise((resolve) => (answerHead = resolve));
+    const answerHead = holdHead(wallet);
 
     // Our index is kept, but its formats are still being read. Only now does the
     // wallet's node answer. It is behind, so its load starts from that index.
@@ -1944,9 +1955,7 @@ const twoWallets = () => ({
 test("a new wallet does not get the load that still runs through the one before", async (t) => {
     withStorage(t);
     const { first, second, hasFirst } = twoWallets();
-    let answerHead;
-    first.getBlockNumber = () =>
-        new Promise((resolve) => (answerHead = resolve));
+    const answerHead = holdHead(first);
     const through = loadIndex(first);
     // Asked for by both pages at once, it is still one load.
     const next = loadIndex(second);
@@ -2044,9 +2053,7 @@ for (const answers of [true, false]) {
         const wallet = fakeProvider({
             logs: [...ALL_LOGS, listedAt(HEAD - 50, 670)],
         });
-        let answerHead;
-        wallet.getBlockNumber = () =>
-            new Promise((resolve) => (answerHead = resolve));
+        const answerHead = holdHead(wallet);
         const { getLogs } = wallet;
         let asked;
         const scanning = new Promise((resolve) => (asked = resolve));
@@ -2107,6 +2114,270 @@ test("item history does not use logs read up to a head that was far too high", a
     assert.ok(!lists(await readHistory(provider), 670));
 });
 
+/** Our RPC through ethers' own provider class: only what the node answers is fake. */
+function ethersRpc(options) {
+    const node = fakeProvider(options);
+    const provider = new ethers.providers.StaticJsonRpcProvider(
+        "http://127.0.0.1:1",
+        { chainId: 207, name: "vinu" }
+    );
+    provider.send = async (method, params) => {
+        if (method === "eth_call") {
+            const [tx, tag] = params;
+            return node.call(tx, tag === "latest" ? tag : Number(tag));
+        }
+        if (method === "eth_getLogs") {
+            const [{ address, fromBlock, toBlock }] = params;
+            return node.getLogs({
+                address,
+                fromBlock: Number(fromBlock),
+                toBlock: Number(toBlock),
+            });
+        }
+        return node.send(method, params);
+    };
+    return { node, provider: paceProvider(provider, (send) => send()) };
+}
+
+test("a head that falls back is seen, though ethers remembers the higher one", async (t) => {
+    const data = withStorage(t);
+    const logs = [...ALL_LOGS, listedAt(HEAD - 1000, 83)];
+    const { node, provider } = ethersRpc({ logs, head: HEAD + 200 });
+    assert.equal(sourceOf((await loadIndex(provider)).state), 83);
+    // Now ethers' own answer stays at HEAD + 200 or above.
+    assert.equal(await provider.getBlockNumber(), HEAD + 200);
+
+    logs.pop();
+    node.head = HEAD;
+    assert.equal(await provider.getBlockNumber(), HEAD + 200);
+    const { state, headBlock } = await loadIndex(provider);
+    assert.equal(headBlock, HEAD);
+    assert.equal(sourceOf(state), "chain");
+    assert.equal(storedBlock(data), HEAD);
+
+    // Item history and /activity/ go to the same head.
+    const contract = new ethers.Contract(
+        MARKETPLACE,
+        marketplaceIface,
+        provider
+    );
+    const { firstBlock } = fixture.contracts.marketplace;
+    assert.equal(
+        await scanToHead([{ contract, fromBlock: firstBlock }]),
+        HEAD
+    );
+});
+
+/**
+ * Give `heads`, one for each read of the head, then the last one for good. A scan of
+ * the whole chain reads it before and after it gets its turn, then after its logs.
+ */
+const headsOf = (provider, heads) => {
+    const left = [...heads];
+    provider.getBlockNumber = async () => {
+        provider.head = left.length > 1 ? left.shift() : left[0];
+        return provider.head;
+    };
+};
+
+test("a scan up to a head that was far too high is not kept, and runs again", async (t) => {
+    const data = withStorage(t);
+    // Not on the chain yet when the RPC first claims to be past it.
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs });
+    headsOf(provider, [HEAD + 1000, HEAD + 1000, HEAD]);
+    const { state, headBlock } = await loadIndex(provider);
+    assert.equal(headBlock, HEAD);
+    assert.equal(state.lastIndexedBlock, HEAD);
+    assert.equal(storedBlock(data), HEAD);
+    assert.ok(provider.counts.getLogs >= 2 * RANGES);
+
+    logs.push(listedAt(HEAD + 500, 81));
+    headsOf(provider, [HEAD + 900]);
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+});
+
+test("nodes up to 128 blocks apart do not reject a scan, and nothing is missed", async (t) => {
+    for (const [behind, kept] of [
+        [3, true],
+        [128, true],
+        [129, false],
+    ]) {
+        const data = withStorage(t);
+        reset();
+        const logs = [...ALL_LOGS];
+        const provider = ownRpc({ logs });
+        headsOf(provider, [HEAD, HEAD, HEAD - behind]);
+        const { state } = await loadIndex(provider);
+        const reached = kept ? HEAD : HEAD - behind;
+        assert.equal(state.lastIndexedBlock, reached, `${behind} behind`);
+        assert.equal(storedBlock(data), reached, `${behind} behind`);
+        assert.equal(provider.counts.getLogs, kept ? RANGES : 2 * RANGES);
+
+        // What the node that is behind did not have yet comes with the next load.
+        logs.push(listedAt(HEAD - behind + 1, 81));
+        headsOf(provider, [HEAD + 1]);
+        assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+    }
+});
+
+test("a chain that grows during the scan does not reject it", async (t) => {
+    withStorage(t);
+    const provider = ownRpc();
+    headsOf(provider, [HEAD, HEAD, HEAD + 1000]);
+    const { headBlock } = await loadIndex(provider);
+    assert.equal(headBlock, HEAD);
+    assert.equal(provider.counts.getLogs, RANGES);
+});
+
+test("a head that is too high before every scan ends in an error, and leaves the index as it was", async (t) => {
+    const data = withStorage(t);
+    const provider = ownRpc();
+    await loadIndex(provider);
+    const stored = data.get(STORED);
+    const before = provider.counts.getLogs;
+
+    // Within reach of the stored index each time, and too high for the scan.
+    const up = HEAD + 129;
+    headsOf(provider, [up, HEAD, up, HEAD, up, HEAD]);
+    await assert.rejects(loadIndex(provider), {
+        message:
+            "The RPC's block height went back, so the events could not be read. Try again in a minute.",
+    });
+    assert.equal(provider.counts.getLogs, before + 3, "three scans at most");
+    assert.equal(data.get(STORED), stored);
+
+    headsOf(provider, [HEAD]);
+    assert.equal((await loadIndex(provider)).state.lastIndexedBlock, HEAD);
+    assert.equal(provider.counts.getLogs, before + 4);
+});
+
+test("an index rejected as too far past the head stays rejected once the chain has caught up", async (t) => {
+    const data = withStorage(t);
+    const logs = [...ALL_LOGS, listedAt(HEAD - 1000, 83)];
+    const provider = ownRpc({ logs, head: HEAD + 130 });
+    assert.equal(sourceOf((await loadIndex(provider)).state), 83);
+
+    // The RPC is back on the real chain, but refuses the scan.
+    logs.pop();
+    provider.head = HEAD;
+    provider.failLogs = () => new Error("refused");
+    await assert.rejects(loadIndex(provider));
+    provider.failLogs = () => null;
+    for (const head of [HEAD + 2, HEAD + 131]) {
+        provider.head = head;
+        const { state } = await loadIndex(provider);
+        assert.equal(sourceOf(state), "chain", `at ${head - HEAD}`);
+        const { index } = JSON.parse(data.get(STORED));
+        assert.equal(sourceOf(deserialize(index)), "chain");
+    }
+});
+
+test("an index read through a wallet that was too far past its head is not used again", async (t) => {
+    withStorage(t);
+    const logs = [...ALL_LOGS, listedAt(HEAD - 1000, 83)];
+    const wallet = fakeProvider({ logs, head: HEAD + 130 });
+    assert.equal(sourceOf((await loadIndex(wallet)).state), 83);
+    logs.pop();
+    wallet.head = HEAD;
+    wallet.failLogs = () => new Error("refused");
+    await assert.rejects(loadIndex(wallet));
+    wallet.failLogs = () => null;
+    wallet.head = HEAD + 2;
+    assert.equal(sourceOf((await loadIndex(wallet)).state), "chain");
+});
+
+test("item history does not use logs from a false head that the index has seen through", async (t) => {
+    withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs });
+    await loadIndex(provider);
+    logs.push(listedAt(HEAD - 50, 670));
+    provider.head = HEAD + 500;
+    assert.ok(lists(await readHistory(provider), 670));
+    provider.head = HEAD + 501;
+    provider.failLogs = () => new Error("refused");
+    await assert.rejects(readHistory(provider));
+    provider.failLogs = () => null;
+
+    logs.pop();
+    provider.head = HEAD + 1;
+    await loadIndex(provider);
+    provider.head = HEAD + 5;
+    await loadIndex(provider);
+    // The chain has caught up, so by its head alone the false one looks right.
+    provider.head = HEAD + 400;
+    assert.ok(!lists(await readHistory(provider), 670));
+});
+
+test("a wallet's load goes on by itself when the scan of ours it waits for fails", async (t) => {
+    const index = async (wallet) =>
+        assert.equal((await loadIndex(wallet)).state.lastIndexedBlock, HEAD);
+    const history = async (wallet) =>
+        assert.equal((await readHistory(wallet)).length, ALL_LOGS.length);
+    // From the start, or from what the wallet has read itself. History reads each
+    // of the three contracts by itself.
+    for (const [read, readBefore, ranges] of [
+        [index, false, RANGES],
+        [index, true, 1],
+        [history, true, 3],
+    ]) {
+        withStorage(t);
+        reset();
+        const wallet = fakeProvider({ head: HEAD - 10 });
+        if (readBefore) await readHistory(wallet);
+        wallet.head = HEAD;
+        const before = wallet.counts.getLogs;
+
+        const own = ownRpc();
+        const { getLogs } = own;
+        let fail;
+        const failed = new Promise((resolve) => (fail = resolve));
+        own.getLogs = async (filter) => {
+            await failed;
+            await getLogs(filter);
+            throw new Error("refused");
+        };
+        const contracts = Object.values(fixture.contracts).map(
+            ({ address, firstBlock }) => ({
+                contract: new ethers.Contract(address, textIface, own),
+                fromBlock: firstBlock,
+            })
+        );
+        const ours = assert.rejects(scanContracts(contracts, HEAD), {
+            message: "refused",
+        });
+        const through = read(wallet);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(wallet.counts.getLogs, before, "it waits for ours");
+        // Its own RPC may refuse as well. What it read before is still used then.
+        if (readBefore) wallet.failLogs = () => new Error("refused too");
+        fail();
+        await ours;
+        if (readBefore) {
+            await assert.rejects(through, { message: "refused too" });
+            wallet.failLogs = () => null;
+            wallet.counts.getLogs = before;
+            await read(wallet);
+        }
+        await through.catch(() => {});
+        assert.equal(wallet.counts.getLogs - before, ranges);
+    }
+});
+
+test("a wallet with all the logs it needs does not wait for a scan of ours", { timeout: 10000 }, async (t) => {
+    withStorage(t);
+    const wallet = fakeProvider();
+    await readHistory(wallet);
+    const read = wallet.counts.getLogs;
+    const own = ownRpc();
+    own.getLogs = () => new Promise(() => {});
+    readHistory(own);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal((await readHistory(wallet)).length, ALL_LOGS.length);
+    assert.equal(wallet.counts.getLogs, read);
+});
+
 test("a wallet whose node is far behind leaves the logs of our RPC alone", async () => {
     // No storage, so only the logs save our next load a full scan.
     reset();
@@ -2117,6 +2388,21 @@ test("a wallet whose node is far behind leaves the logs of our RPC alone", async
     assert.equal(state.lastIndexedBlock, HEAD - 1000);
     assert.equal((await loadIndex(own)).state.lastIndexedBlock, HEAD);
     assert.equal(own.counts.getLogs, RANGES + 1);
+});
+
+test("a wallet whose node is far behind does not drop our index", async () => {
+    reset();
+    const own = ownRpc();
+    await loadIndex(own);
+    const calls = own.counts.call;
+    const wallet = fakeProvider({
+        head: HEAD - 1000,
+        failLogs: () => new Error("refused"),
+    });
+    await assert.rejects(loadIndex(wallet), { message: "refused" });
+    // Without it, our next load would read each creator and text again.
+    await loadIndex(own);
+    assert.equal(own.counts.call, calls);
 });
 
 test("an account switch costs one range once our RPC has read the logs", async (t) => {
@@ -2338,7 +2624,8 @@ test("a scanning tab is never silent for longer than one call takes to fail", as
     }
     assert.equal(ended.state.lastIndexedBlock, HEAD);
     const gaps = turns.heardAt.slice(1).map((at, i) => at - turns.heardAt[i]);
-    // The head, the first ranges, 3 creators, then 3 reads for each of 2 sales.
-    assert.equal(gaps.filter((gap) => gap > 40000).length, 11);
+    // The head, the first ranges, the head again, 3 creators, then 3 reads for each
+    // of 2 sales.
+    assert.equal(gaps.filter((gap) => gap > 40000).length, 12);
     assert.ok(Math.max(...gaps) <= 45500, `silent for ${Math.max(...gaps)} ms`);
 });

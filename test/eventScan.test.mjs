@@ -12,6 +12,7 @@ const {
     MAX_UNFILTERED_LOG_BLOCK_RANGE,
     SCAN_CONCURRENCY,
 } = await import("../src/common/eventScan.js");
+const { paceProvider } = await import("../src/common/rpcPacer.js");
 
 // Measured 2026-09-02 against BOTH VinuChain RPCs — https://rpc.vinuchain.org
 // (chain 207) and https://vinufoundation-rpc.com (chain 206). They answer
@@ -30,6 +31,7 @@ const UNFILTERED_NODE_LIMIT = 100;
 // Real deployment truth, confirmed via each contract's creation transaction.
 const MARKETPLACE_FIRST_BLOCK = 2232125;
 const HEAD_AT_AUDIT = 14719796;
+const HEAD_HEX = `0x${HEAD_AT_AUDIT.toString(16)}`;
 
 test("MAX_LOG_BLOCK_RANGE matches the limit the node actually enforces", () => {
     assert.equal(MAX_LOG_BLOCK_RANGE, NODE_LIMIT);
@@ -138,7 +140,12 @@ function fakeContract(head, logs = [], address = "0xCafe") {
             },
         },
         provider: {
-            getBlockNumber: async () => head,
+            head,
+            getNetwork: async () => ({ chainId: 207 }),
+            async send(method) {
+                assert.equal(method, "eth_blockNumber");
+                return `0x${this.head.toString(16)}`;
+            },
             getLogs: async (params) => {
                 const { fromBlock, toBlock } = params;
                 asked.push([fromBlock, toBlock]);
@@ -158,6 +165,12 @@ function fakeContract(head, logs = [], address = "0xCafe") {
             },
         },
     };
+}
+
+/** `contract`, read through this app's own RPC rather than a wallet's. */
+function throughOurRpc(contract) {
+    paceProvider(contract.provider, (send) => send());
+    return contract;
 }
 
 /** What ethers throws when a request gets no answer, as a masked 429 does. */
@@ -315,6 +328,7 @@ test("queryFilterChunked: a delta scan re-reads the recent tail, so an orphaned 
 
     // The head MUST advance past the cached toBlock, or allContractEvents
     // early-returns the cached promise and this passes for the wrong reason.
+    c.provider.head = 400000;
     const second = await queryFilterChunked(c, { topics: [SIG_A] }, 0, 400000);
     assert.deepEqual(
         second.map((e) => e.transactionHash),
@@ -327,6 +341,7 @@ test("queryFilterChunked: the rescan window never re-reads below fromBlock", asy
     _resetLogCache();
     const c = fakeContract(300000, [log(250000, SIG_A)]);
     await queryFilterChunked(c, { topics: [SIG_A] }, 250000, 300000);
+    c.provider.head = 400000;
     await queryFilterChunked(c, { topics: [SIG_A] }, 250000, 400000);
     for (const [from] of c.asked) {
         assert.ok(from >= 250000, `rescan asked for ${from}, below fromBlock`);
@@ -337,6 +352,7 @@ test("queryFilterChunked: rescanning does not duplicate an unchanged log", async
     _resetLogCache();
     const c = fakeContract(300000, [log(299999, SIG_A)]);
     await queryFilterChunked(c, { topics: [SIG_A] }, 0, 300000);
+    c.provider.head = 400000;
     const second = await queryFilterChunked(c, { topics: [SIG_A] }, 0, 400000);
     assert.equal(second.length, 1, "the rescanned tail must replace, not append");
 });
@@ -393,14 +409,15 @@ test("queryFilterChunked: a head block that goes unanswered once is asked for ag
     _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A)]);
     let attempts = 0;
-    c.provider.getBlockNumber = async () => {
+    c.provider.send = async () => {
         attempts++;
         if (attempts === 1) throw unanswered();
-        return 300000;
+        return "0x493e0";
     };
     const events = await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
     assert.deepEqual(events.map((e) => e.blockNumber), [10]);
-    assert.equal(attempts, 2);
+    // And once more after the scan.
+    assert.equal(attempts, 3);
 });
 
 test("queryFilterChunked: once a pass has rejected it sends nothing more", async () => {
@@ -560,7 +577,7 @@ test("scanContracts: a scan stopped while it waits for another one sends nothing
 
 test("scanContracts: a finished scan is built on, also when its caller has stopped since", async () => {
     _resetLogCache();
-    const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
+    const c = throughOurRpc(fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]));
     const targets = [{ contract: c, fromBlock: 0 }];
     let lost = false;
     await scanContracts(targets, HEAD_AT_AUDIT, () => {
@@ -581,7 +598,8 @@ test("scanContracts: an answer is reported once, however many ways a scan waits 
     const started = new Promise((resolve) => (release = resolve));
     const provider = {
         getNetwork: async () => ({}),
-        send: () => provider.getLogs(),
+        send: async (method) =>
+            method === "eth_blockNumber" ? HEAD_HEX : provider.getLogs(),
     };
     const [market, text, image] = ["0xaa", "0xbb", "0xcc"].map((address) => {
         const contract = fakeContract(HEAD_AT_AUDIT + 100, [], address);
@@ -609,14 +627,15 @@ test("scanContracts: an answer is reported once, however many ways a scan waits 
     release();
     await Promise.all(scans);
     assert.equal(reads, 18);
-    assert.equal(reported, 18);
+    // Each scan reads the head once more after its logs.
+    assert.equal(reported, 2 * 18);
 });
 
 test("scanContracts: many scans that wait for each other all stop at once", { timeout: 10000 }, async () => {
     _resetLogCache();
     const provider = {
         getNetwork: async () => ({}),
-        send: async () => [],
+        send: async (method) => (method === "eth_blockNumber" ? HEAD_HEX : []),
     };
     const [market, text, image] = ["0xaa", "0xbb", "0xcc"].map((address) => {
         const contract = fakeContract(HEAD_AT_AUDIT + 100, [], address);
@@ -671,7 +690,9 @@ test("scanContracts: a stopped scan does not go on for one that has failed", { t
 
 test("scanContracts: finished scans are let go of, except the one that starts first", async () => {
     _resetLogCache();
-    const c = fakeContract(HEAD_AT_AUDIT + 100, [log(10, SIG_A)]);
+    const c = throughOurRpc(
+        fakeContract(HEAD_AT_AUDIT + 100, [log(10, SIG_A)])
+    );
     let reported = 0;
     const scan = (fromBlock, toBlock) =>
         scanContracts([{ contract: c, fromBlock }], toBlock, () => {
@@ -698,13 +719,15 @@ test("scanContracts: only finished scans of the same contract are let go of", as
     const [a, b] = ["0xaa", "0xbb"].map((address) =>
         fakeContract(HEAD_AT_AUDIT + 100, [], address)
     );
+    // Through one provider, so both have their logs in one cache.
+    b.provider = throughOurRpc(a).provider;
     const from = HEAD_AT_AUDIT - 1000;
     const scan = (contract, fromBlock) =>
         scanContracts([{ contract, fromBlock }], HEAD_AT_AUDIT);
     const asks = async (contract, fromBlock) => {
-        contract.asked.length = 0;
+        a.asked.length = 0;
         await queryFilterChunked(contract, {}, fromBlock, HEAD_AT_AUDIT);
-        return contract.asked.length;
+        return a.asked.length;
     };
     await scan(a, 0);
     // A scan of another contract, and a read of history in the same one.
@@ -778,8 +801,8 @@ test("scanContracts: reports each answered range, and stops when the report thro
     await scanContracts(targets, HEAD_AT_AUDIT, () => {
         answered += 1;
     });
-    assert.equal(answered, c.asked.length);
-    assert.equal(answered, 148);
+    assert.equal(c.asked.length, 148);
+    assert.equal(answered, 148 + 1, "the ranges, then the head");
 
     _resetLogCache();
     c.asked.length = 0;

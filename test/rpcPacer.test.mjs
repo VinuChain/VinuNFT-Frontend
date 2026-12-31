@@ -8,7 +8,7 @@ const { v1 } = await import("../src/common/abi.js");
 const { createPacer, MAX_CALLS_PER_WINDOW, MAX_IN_FLIGHT } = await import(
     "../src/common/rpcPacer.js"
 );
-const { scanContracts, _resetLogCache } = await import(
+const { readHead, scanContracts, _resetLogCache } = await import(
     "../src/common/eventScan.js"
 );
 
@@ -142,8 +142,13 @@ const AUTHOR = "0x12BD0b15D5010De455DCe7944265Fe1D35a84023";
 const authorWord = ethers.utils.hexZeroPad(AUTHOR.toLowerCase(), 32);
 
 test("a card read and a scan draw on one limiter, and no call asks for the chain id", async () => {
-    respond = ({ method }) => ok(method === "eth_call" ? authorWord : []);
     const RANGES = 14;
+    const answers = {
+        eth_call: authorWord,
+        eth_getLogs: [],
+        eth_blockNumber: ethers.utils.hexValue(100001 * RANGES),
+    };
+    respond = ({ method }) => ok(answers[method]);
     const scan = scanContracts(
         ["marketplace", "text", "image"].map((name) => ({
             contract: contract(name),
@@ -158,7 +163,9 @@ test("a card read and a scan draw on one limiter, and no call asks for the chain
     const methods = requests.map((request) => request.method);
     assert.equal(methods.filter((m) => m === "eth_getLogs").length, RANGES);
     assert.equal(methods.filter((m) => m === "eth_call").length, 1);
-    assert.equal(methods.length, RANGES + 1, `also sent ${methods}`);
+    // The scan reads the head once its logs are in.
+    assert.equal(methods.at(-1), "eth_blockNumber");
+    assert.equal(methods.length, RANGES + 2, `also sent ${methods}`);
 
     assert.ok(Math.max(...requests.map((r) => r.open)) <= 4);
     // The card read is one of the calls the window counts.
@@ -173,7 +180,7 @@ test("a card read and a scan draw on one limiter, and no call asks for the chain
 
 for (const [what, read, result, expected] of [
     ["a card read", () => contract("text").authorOf(1), authorWord, AUTHOR],
-    ["the head block", () => defaultReadProvider.getBlockNumber(), "0x10", 16],
+    ["the head block", () => readHead(defaultReadProvider), "0x10", 16],
 ]) {
     test(`${what}: a 429 is one HTTP request, then one paced retry`, async () => {
         respond = (request, n) => (n === 1 ? TOO_MANY : ok(result));

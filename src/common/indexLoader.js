@@ -5,7 +5,7 @@ import { formatError, isTransportFailure } from "./error";
 import {
     checkRunningScans,
     MAX_LOG_BLOCK_RANGE,
-    readWithRetry,
+    readHead,
     REORG_RESCAN_DEPTH,
     scanContracts,
 } from "./eventScan";
@@ -202,10 +202,17 @@ async function startingPoint(readProvider, progress = () => {}) {
         state?.lastIndexedBlock > headBlock + REORG_RESCAN_DEPTH;
     for (;;) {
         progress();
-        headBlock = await readWithRetry(readProvider, () =>
-            readProvider.getBlockNumber()
-        );
+        headBlock = await readHead(readProvider);
         progress();
+        // Forgotten for good: once the chain has caught up, it would look right. A
+        // wallet's node may be behind, so it decides only about its own index.
+        if (
+            index &&
+            isTooFar(index) &&
+            (ownRpc || index.wallet === readProvider)
+        ) {
+            index = null;
+        }
         if (!isTooFar(stored)) {
             break;
         }
@@ -231,19 +238,27 @@ async function startingPoint(readProvider, progress = () => {}) {
  * one meanwhile. Each stored copy is then made by a scan that began after the
  * copy before it was stored, so an answer that arrives late cannot undo what
  * another tab corrected.
+ *
+ * Also again if the head it scanned to turns out to have been far too high.
  */
 async function bringUpToDate(start, readProvider, keep, progress) {
     for (let scans = 1; ; scans += 1) {
-        const { overtaken, ...result } = await extend(
-            start,
-            readProvider,
-            keep,
-            progress
-        );
-        // The last result is shown even so. The next load starts from what the
-        // other tab stored.
-        if (!overtaken || scans === MAX_SCANS) {
-            return result;
+        try {
+            const { overtaken, ...result } = await extend(
+                start,
+                readProvider,
+                keep,
+                progress
+            );
+            // The last result is shown even so. The next load starts from what the
+            // other tab stored.
+            if (!overtaken || scans === MAX_SCANS) {
+                return result;
+            }
+        } catch (error) {
+            if (!error.headFellBack || scans === MAX_SCANS) {
+                throw error;
+            }
         }
         start = await startingPoint(readProvider, progress);
     }
