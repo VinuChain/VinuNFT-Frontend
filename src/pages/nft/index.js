@@ -184,6 +184,7 @@ function useListingRefresh({
             return null;
         }
 
+        const sellerReads = [];
         async function readListings() {
             let count;
             try {
@@ -220,16 +221,17 @@ function useListingRefresh({
                     price: formatted,
                 });
             }
-            publish({ listings });
+            publish({ listings, listingCount: count });
             const sellers = new Set(listings.map(({ seller }) => seller));
             sellers.delete(ethers.constants.AddressZero);
             for (const seller of sellers) {
-                balanceOf(seller).then((balance) => {
+                const read = balanceOf(seller);
+                sellerReads.push(read);
+                read.then((balance) => {
                     if (!current) return;
                     setView((previous) => ({
                         ...previous,
                         balances: { ...previous.balances, [seller]: balance },
-                        sellerFailed: previous.sellerFailed || balance == null,
                     }));
                 });
             }
@@ -239,9 +241,16 @@ function useListingRefresh({
         }
 
         Promise.all([readOwner(), readListings()]).then(
-            ([ownerError, listingError]) => {
+            async ([ownerError, listingError]) => {
                 const error = ownerError || listingError;
-                publish({ error, ready: !error, retrying: false });
+                // The owner's availability depends only on their balance and
+                // all rows. Keep the retry in place for other sellers too.
+                publish({ error, ready: !error });
+                const balances = await Promise.all(sellerReads);
+                publish({
+                    sellerFailed: balances.includes(null),
+                    retrying: false,
+                });
             }
         );
         return () => {
@@ -258,6 +267,12 @@ function useListingRefresh({
             "A seller balance could not be read.");
     return {
         listings: view.listings,
+        // A failed count or row gives no answer. Only a confirmed count
+        // can put a missing id outside the range of existing listings.
+        listingAt: (index) =>
+            view.listingCount != null && index >= view.listingCount
+                ? null
+                : view.listings?.find((row) => row.id === index),
         walletAddress: sameWallet ? view.address : null,
         balance: sameWallet ? view.balance ?? null : null,
         balances: active ? view.balances : {},
@@ -329,6 +344,7 @@ function NFTDetail({ location }) {
     const [exists, setExists] = useState(true);
     const {
         listings,
+        listingAt,
         walletAddress,
         balance: userBalance,
         balances: listingSellerBalances,
@@ -691,8 +707,7 @@ function NFTDetail({ location }) {
 
     const userAvailableAmount = (selected) => {
         if (listingRemainder == null) return null;
-        const current =
-            selected && listings.find((row) => row.id === selected.id);
+        const current = selected && listingAt(selected.id);
         const released =
             current && current.seller === walletAddress ? current.amount : 0;
         const available = addAmounts(listingRemainder, released);
@@ -1070,6 +1085,7 @@ function NFTDetail({ location }) {
                                     (listing) => listing.price == null
                                 )}
                                 listingGroups={listingGroups()}
+                                listingAt={listingAt}
                             />
 
                             <hr />

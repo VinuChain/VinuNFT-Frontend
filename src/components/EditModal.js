@@ -4,8 +4,10 @@ import { joiResolver } from "@hookform/resolvers/joi";
 import { positiveQuantity, subtractAmounts } from "../common/amounts";
 import schemas from "../common/schemas";
 import config from "../config";
+import ActionButton from "./ActionButton";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
+import { useReturnFocus } from "../common/returnFocus";
 
 const defaultValues = {
     amount: "",
@@ -13,9 +15,10 @@ const defaultValues = {
 };
 
 export default function EditModal({
-    isOpen,
-    setIsOpen,
-    onClose,
+    onDismiss,
+    onSubmit,
+    checkError,
+    removed,
     balance,
     availableAmount,
     retryListings,
@@ -29,10 +32,14 @@ export default function EditModal({
         balance != null && availableAmount != null && !amountTooLarge;
     const [editAmount, setAmountSelected] = useState(false);
     const [editPrice, setEditPrice] = useState(false);
+    const [confirmedAmount, setConfirmedAmount] = useState(oldAmount);
+    const changed = confirmedAmount !== oldAmount;
+    const submitButton = React.useRef(null);
+    const confirmButton = useReturnFocus();
 
     const {
         register,
-        formState: { isDirty, isValid, errors },
+        formState: { isDirty, isValid, isSubmitting, errors },
         handleSubmit,
         watch,
     } = useForm({
@@ -45,14 +52,12 @@ export default function EditModal({
     const watchAmount = positiveQuantity(watch("amount"));
     const watchPrice = watch("price");
 
-    const closeModal = (data) => {
-        if (data && editAmount && !canEditAmount) return;
-        setIsOpen(false);
-        if (data) {
-            const amount = editAmount ? data.amount : null;
-            const price = editPrice ? data.price : null;
-            onClose(amount, price);
-        }
+    const submit = (data) => {
+        if (removed || changed || (editAmount && !canEditAmount)) return;
+        return onSubmit(
+            editAmount ? data.amount : null,
+            editPrice ? data.price : null
+        );
     };
 
     const warningMessage = () => {
@@ -84,18 +89,58 @@ export default function EditModal({
             (canEditAmount && watchAmount != null && watchAmount <= balance)) &&
         (!editPrice || !!watchPrice);
 
-    if (!isOpen) return <></>;
+    const overAvailable =
+        editAmount && canEditAmount && watchAmount > availableAmount;
+    const warning =
+        overAvailable && watchAmount <= balance ? warningMessage() : null;
+
+    const disabled =
+        removed ||
+        changed ||
+        isSubmitting ||
+        (!isValid && isDirty) ||
+        !validCheckboxes();
 
     return (
-        <ModalCard
-            title="Edit Listing"
-            onDismiss={() => closeModal(null, null)}
-        >
+        <ModalCard title="Edit Listing" onDismiss={onDismiss}>
             <section className="modal-card-body nft-quantity">
                 <p>
-                    Current listing: {oldAmount?.toString()} for {oldPrice}{" "}
+                    {removed ? "Previous listing" : "Current listing"}:{" "}
+                    {oldAmount?.toString()} for {oldPrice}{" "}
                     {config.tokens[paymentToken].symbol}
                 </p>
+                {removed && (
+                    <p role="alert" className="notification is-warning">
+                        This listing is no longer available. Your draft has not
+                        been sent.
+                    </p>
+                )}
+                {!removed && changed && (
+                    <div className="notification is-warning">
+                        <p role="alert">
+                            The listed amount changed from{" "}
+                            {confirmedAmount.toString()} to{" "}
+                            {oldAmount.toString()}. Review your edit before
+                            continuing.
+                        </p>
+                        <button
+                            ref={confirmButton}
+                            type="button"
+                            className="button is-small"
+                            onClick={() => {
+                                setConfirmedAmount(oldAmount);
+                                submitButton.current.focus();
+                            }}
+                        >
+                            Confirm current amount
+                        </button>
+                    </div>
+                )}
+                {!removed && checkError && (
+                    <p role="alert" className="notification is-danger">
+                        {checkError}
+                    </p>
+                )}
                 {balance != null && <p>Balance: {balance.toString()}</p>}
                 <AvailableBalance
                     balance={balance}
@@ -108,7 +153,9 @@ export default function EditModal({
                         <input
                             type="checkbox"
                             checked={editAmount}
-                            disabled={!editAmount && !canEditAmount}
+                            disabled={
+                                isSubmitting || (!editAmount && !canEditAmount)
+                            }
                             className="mr-1"
                             onChange={(e) =>
                                 setAmountSelected(e.target.checked)
@@ -142,6 +189,7 @@ export default function EditModal({
                                 min="1"
                                 step="1"
                                 placeholder={oldAmount}
+                                readOnly={isSubmitting}
                                 {...register("amount")}
                             />
                             {errors.amount ? (
@@ -162,6 +210,7 @@ export default function EditModal({
                         <input
                             type="checkbox"
                             checked={editPrice}
+                            disabled={isSubmitting}
                             className="mr-1"
                             onChange={(e) => setEditPrice(e.target.checked)}
                         />
@@ -178,6 +227,7 @@ export default function EditModal({
                                 min="0"
                                 step="0.1"
                                 placeholder={oldPrice}
+                                readOnly={isSubmitting}
                                 {...register("price")}
                             />
                             {errors.price ? (
@@ -193,31 +243,26 @@ export default function EditModal({
                     )}
                 </div>
 
-                {editAmount &&
-                canEditAmount &&
-                watchAmount > availableAmount ? (
-                    watchAmount <= balance ? (
-                        <p className="notification is-warning">
-                            <b>Warning</b>: {warningMessage()}
-                        </p>
-                    ) : (
-                        <p className="notification is-danger">
-                            <b>Error</b>: Cannot list more tokens than you own (
-                            {balance?.toString()}).
-                        </p>
-                    )
+                {warning ? (
+                    <p className="notification is-warning">
+                        <b>Warning</b>: {warning}
+                    </p>
+                ) : overAvailable ? (
+                    <p className="notification is-danger">
+                        <b>Error</b>: Cannot list more tokens than you own (
+                        {balance?.toString()}).
+                    </p>
                 ) : (
                     <></>
                 )}
             </section>
             <footer className="modal-card-foot">
-                <button
-                    className="button is-black"
-                    disabled={(!isValid && isDirty) || !validCheckboxes()}
-                    onClick={handleSubmit(closeModal)}
-                >
-                    Edit
-                </button>
+                <ActionButton
+                    label="Edit"
+                    terms={[oldAmount?.toString(), oldPrice, warning]}
+                    buttonRef={submitButton}
+                    onClick={disabled ? undefined : handleSubmit(submit)}
+                />
             </footer>
         </ModalCard>
     );

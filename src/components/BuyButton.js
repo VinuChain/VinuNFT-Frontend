@@ -22,8 +22,6 @@ export default function BuyButton({
     sellerBalance,
     onUpdate,
 }) {
-    sellerBalance = sellerBalance || 0;
-
     const nftAddress = config.contractAddresses.v1[nftType];
     const marketplaceAddress = config.contractAddresses.v1.marketplace;
     const marketplaceABI = v1.marketplace;
@@ -44,7 +42,7 @@ export default function BuyButton({
 
     const [buyModalOpen, setBuyModalOpen] = useState(false);
 
-    const buy = async (amount) => {
+    const buy = async (amount, buyer) => {
         if (amount === null) {
             setStandardError("Please enter an amount.");
             return;
@@ -138,7 +136,8 @@ export default function BuyButton({
                 nftId,
                 listingId,
                 amountText,
-                parsedPrice
+                parsedPrice,
+                { from: buyer }
             );
         const { success } = await handleTransaction(
             transactionFunction,
@@ -153,7 +152,7 @@ export default function BuyButton({
         <div>
             <button
                 className="button is-black"
-                disabled={sellerBalance === 0}
+                disabled={!sellerBalance}
                 onClick={() => setBuyModalOpen(true)}
             >
                 Buy

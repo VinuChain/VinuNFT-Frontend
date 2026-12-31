@@ -11,6 +11,7 @@ import { useTransactionHelper } from "../common/transaction_status";
 
 import { useSetRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
+import { exactNumber } from "../common/amounts";
 import { formatTokenAmount, parseTokenAmount } from "../common/utils";
 import { tokenAddressToId } from "../common/user";
 
@@ -30,6 +31,8 @@ export function ListingEditor({
     nftType,
     nftId,
     listing,
+    removed,
+    onListingChange,
     balance,
     availableAmount,
     retryListings,
@@ -44,34 +47,52 @@ export function ListingEditor({
 
     const handleTransaction = useTransactionHelper();
 
-    const active = React.useRef(true);
-    React.useEffect(() => {
-        active.current = true;
-        return () => {
-            active.current = false;
-        };
-    }, []);
+    const [checkError, setCheckError] = React.useState(null);
+    const pending = React.useRef(null);
+    // A dismissed draft or a different wallet cannot finish this check.
+    React.useLayoutEffect(
+        () => () => {
+            pending.current = null;
+        },
+        [walletProvider, nftType, nftId]
+    );
     const setStandardError = useSetRecoilState(standardErrorState);
 
-    if (!listing) return null;
     const { id: listingId, amount: oldAmount, price: oldPrice } = listing;
     const paymentToken = tokenAddressToId[listing.paymentToken];
+    // Refreshes rebuild every row. Only changes to the offer matter for
+    // price edits. Quantity edits also depend on the current availability.
+    React.useLayoutEffect(() => {
+        if (pending.current) pending.current.changed = true;
+    }, [
+        listingId,
+        oldAmount,
+        oldPrice,
+        listing.seller,
+        listing.paymentToken,
+        removed,
+    ]);
+    React.useLayoutEffect(() => {
+        if (pending.current?.editsAmount) pending.current.changed = true;
+    }, [balance, availableAmount]);
+
     const edit = async (newAmount, newPrice) => {
         if (newAmount === null && newPrice === null) {
-            setStandardError("Please enter an amount or a price.");
+            setCheckError("Please enter an amount or a price.");
             return;
         }
 
         if (!nftId) {
-            setStandardError("Could not determine the ID of the NFT.");
+            setCheckError("Could not determine the ID of the NFT.");
             return;
         }
         if (!walletProvider) {
-            setStandardError("Please connect a wallet.");
+            setCheckError("Please connect a wallet.");
             return;
         }
 
         setStandardError(null);
+        setCheckError(null);
 
         const marketplaceContract = new ethers.Contract(
             marketplaceAddress,
@@ -79,9 +100,11 @@ export function ListingEditor({
             walletProvider
         );
 
-        // Retrieve a fresh price
+        const request = { editsAmount: newAmount !== null };
+        pending.current = request;
         const current = () =>
-            active.current && currentWalletProvider() === walletProvider;
+            pending.current === request &&
+            currentWalletProvider() === walletProvider;
         let listingInfo;
         try {
             listingInfo = await marketplaceContract.getListing(
@@ -90,22 +113,39 @@ export function ListingEditor({
                 listingId
             );
         } catch (error) {
-            if (current())
-                setStandardError(
+            if (current()) {
+                pending.current = null;
+                setCheckError(
                     `Could not check the listing before editing: ${formatError(
                         error
                     )}`
                 );
+            }
             return;
         }
         if (!current()) return;
+        pending.current = null;
+        if (request.changed) {
+            setCheckError(
+                "The listing or balance changed during the check. Review your edit and try again."
+            );
+            return;
+        }
         if (
             listingInfo.seller !== listing.seller ||
             listingInfo.paymentToken !== listing.paymentToken
         ) {
-            setStandardError(
-                "This listing has changed. Refresh and try again."
-            );
+            setCheckError("This listing has changed. Refresh and try again.");
+            return;
+        }
+
+        if (!listingInfo.amount.eq(String(oldAmount))) {
+            onListingChange({
+                ...listing,
+                amount: exactNumber(listingInfo.amount),
+                price: formatTokenAmount(listingInfo.price, paymentToken),
+            });
+            onUpdate();
             return;
         }
 
@@ -131,10 +171,12 @@ export function ListingEditor({
                 listingId,
                 parseTokenAmount(newPrice, paymentToken).toString(),
                 String(newAmount),
-                String(expectedAmount)
+                String(expectedAmount),
+                { from: listing.seller }
             );
         }
 
+        onDismiss();
         const { success } = await handleTransaction(
             edit,
             `Edit listing for NFT #${nftId}`
@@ -146,9 +188,10 @@ export function ListingEditor({
 
     return (
         <EditModal
-            isOpen
-            setIsOpen={onDismiss}
-            onClose={edit}
+            onDismiss={onDismiss}
+            onSubmit={edit}
+            checkError={checkError}
+            removed={removed}
             balance={balance}
             availableAmount={availableAmount}
             retryListings={retryListings}

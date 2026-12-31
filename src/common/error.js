@@ -162,6 +162,15 @@ const WRONG_NETWORK =
     "Your wallet is on another network. Switch it to VinuChain. " +
     CHECK_BEFORE_RESENDING;
 
+// ethers refuses to send for an account the wallet has moved away from.
+const isOtherAccount = (e) =>
+    e?.operation === "overrides.from" ||
+    textsOf(e ?? {}).some((text) => /from address mismatch/.test(text));
+
+const OTHER_ACCOUNT =
+    "Your wallet is on another account, so nothing was sent. Switch back to " +
+    "the account you started with, or reload the page.";
+
 const NO_USABLE_ANSWER =
     "The network gave no usable answer. If a wallet is connected, check that it " +
     "is on VinuChain, then reload the page.";
@@ -196,6 +205,9 @@ const formatError = (e) => {
     }
     if (isWalletRejection(e)) {
         return "You rejected the request in your wallet";
+    }
+    if (isOtherAccount(e)) {
+        return OTHER_ACCOUNT;
     }
     if (e?.code === "TRANSACTION_REPLACED") {
         return e.reason === "cancelled"

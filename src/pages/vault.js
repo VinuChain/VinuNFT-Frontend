@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useReadProvider, useWalletProvider } from "../common/provider";
 import { NFTCard } from "../components";
 import InfiniteScroll from "react-infinite-scroll-component";
@@ -9,6 +9,7 @@ import { Header } from "../components";
 import { Helmet } from "react-helmet";
 import { useRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
+import { useReturnFocus } from "../common/returnFocus";
 import StandardErrorDisplay from "../components/StandardErrorDisplay";
 
 import "bulma/css/bulma.min.css";
@@ -16,21 +17,34 @@ import "bulma-extensions/dist/css/bulma-extensions.min.css";
 import "../styles/globals.css";
 
 export default function Vault() {
-    const [readProvider] = useReadProvider();
     const [walletProvider] = useWalletProvider();
+    const [readProvider] = useReadProvider(walletProvider);
     const [session, setSession] = useState(null);
     const [, setStandardError] = useRecoilState(standardErrorState);
     const [limit, setLimit] = useState(20);
     const [attempt, setAttempt] = useState(0);
     const [failed, setFailed] = useState(false);
+    const ownershipError = useRef(null);
+    const retryButton = useReturnFocus();
+    const clearOwnershipError = () => {
+        const previous = ownershipError.current;
+        if (previous == null) return;
+        ownershipError.current = null;
+        setStandardError((message) => (message === previous ? null : message));
+    };
     const retry = () => {
-        setStandardError(null);
+        clearOwnershipError();
         setFailed(false);
         if (!current) setAttempt((n) => n + 1);
     };
     const fail = (error) => {
         setFailed(true);
-        setStandardError(formatError(error));
+        // A card can report the very same RPC error after this one. Give
+        // ownership failures their own context in the shared banner.
+        ownershipError.current = `Could not check ownership. ${formatError(
+            error
+        )}`;
+        setStandardError(ownershipError.current);
     };
     const current =
         session &&
@@ -45,7 +59,7 @@ export default function Vault() {
         setSession(null);
         setFailed(false);
         setLimit(20);
-        if (!walletProvider) return;
+        if (!walletProvider || !readProvider) return;
         let active = true;
         async function start() {
             try {
@@ -78,14 +92,16 @@ export default function Vault() {
         start();
         return () => {
             active = false;
+            clearOwnershipError();
         };
     }, [walletProvider, readProvider, attempt]);
 
-    // Only start another batch once the previous ownership answers are in.
-    // Never publish a batch (or its error) to a newer wallet session.
+    // Scrolling can raise the limit while a sparse batch is in flight. Keep
+    // that batch running until the session changes or it returns its cards.
+    const needsBatch =
+        !failed && current && !current.done && current.cards.length < limit;
     useEffect(() => {
-        if (failed || !current || current.done || current.cards.length >= limit)
-            return;
+        if (!needsBatch) return;
         let active = true;
         const { collections, offset, address } = current;
         const end = offset + 20;
@@ -120,7 +136,7 @@ export default function Vault() {
         return () => {
             active = false;
         };
-    }, [current, limit, failed]);
+    }, [current, needsBatch]);
 
     return (
         <div>
@@ -130,12 +146,19 @@ export default function Vault() {
             <Header />
             <StandardErrorDisplay />
             <div className="columns m-4">
-                <div className="column">
+                <div
+                    role="region"
+                    aria-label="Owned NFTs"
+                    tabIndex={-1}
+                    className="column"
+                >
                     <h1 className="title has-text-centered">Owned NFTs</h1>
                     {!walletProvider ? (
                         <p className="has-text-centered">
                             Connect a wallet to view owned NFTs
                         </p>
+                    ) : !readProvider ? (
+                        <p>Checking wallet network…</p>
                     ) : !current ? (
                         !failed && <p>Loading...</p>
                     ) : (
@@ -170,6 +193,7 @@ export default function Vault() {
                     )}
                     {walletProvider && failed && (
                         <button
+                            ref={retryButton}
                             type="button"
                             className="button"
                             onClick={retry}

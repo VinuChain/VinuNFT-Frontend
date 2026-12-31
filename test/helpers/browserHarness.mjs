@@ -700,6 +700,19 @@ export function installMockWallet(
     );
 }
 
+/** Run the page's timers of `from` ms after `to` ms, to not wait for them. */
+export const hurry = (page, from, to) =>
+    page.evaluate(
+        ([from, to]) => {
+            for (const name of ["setTimeout", "setInterval"]) {
+                const original = window[name];
+                window[name] = (run, ms, ...args) =>
+                    original(run, ms === from ? to : ms, ...args);
+            }
+        },
+        [from, to]
+    );
+
 /** Merge more answers into a running page, e.g. to raise an allowance. */
 export const setChainAnswers = (page, answers) =>
     page.evaluate((a) => Object.assign(window.__chainState.answers, a), answers);

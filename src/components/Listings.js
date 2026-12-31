@@ -19,6 +19,7 @@ export default function Listings({
     walletProvider,
     id,
     listingGroups,
+    listingAt,
     hasUnsupported,
     walletAddress,
     userBalance,
@@ -42,6 +43,24 @@ export default function Listings({
         listingGroups
             ? listingGroups.filter((group) => group.seller !== walletAddress)
             : null;
+    // Only a raw row or a confirmed count can change the status of the
+    // open offer. An unread row leaves the last confirmed status intact.
+    const latest = selected && listingAt(selected.id);
+    const removed =
+        selected &&
+        (latest === undefined
+            ? selected.removed === true
+            : latest?.seller !== selected.seller ||
+              latest?.paymentToken !== selected.paymentToken);
+    React.useEffect(() => {
+        if (latest === undefined) return;
+        if (removed) {
+            setEditing((draft) => draft && { ...draft, removed: true });
+        } else if (latest) {
+            // A sent edit closes the dialog, and must not open it again.
+            setEditing((draft) => draft && latest);
+        }
+    }, [latest, removed]);
 
     return (
         <div role="region" aria-label="Listings" tabIndex={-1}>
@@ -61,18 +80,20 @@ export default function Listings({
             ) : (
                 <></>
             )}
-            <ListingEditor
-                nftType={nftType}
-                nftId={id}
-                listing={selected}
-                onDismiss={() => setEditing(null)}
-                balance={userBalance}
-                onUpdate={onUpdate}
-                availableAmount={
-                    selected ? userAvailableAmount(selected) : null
-                }
-                retryListings={retryListings}
-            />
+            {selected && (
+                <ListingEditor
+                    nftType={nftType}
+                    nftId={id}
+                    listing={selected}
+                    removed={removed}
+                    onListingChange={setEditing}
+                    onDismiss={() => setEditing(null)}
+                    balance={userBalance}
+                    onUpdate={onUpdate}
+                    availableAmount={userAvailableAmount(selected)}
+                    retryListings={retryListings}
+                />
+            )}
             <div>
                 {userListingGroup() ? (
                     <div>

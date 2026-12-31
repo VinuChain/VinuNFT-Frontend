@@ -2,19 +2,11 @@ import React from "react";
 import SpokenStatus from "./SpokenStatus";
 import ReactTooltip from "react-tooltip";
 import { addAmounts } from "../common/amounts";
+import { useReturnFocus } from "../common/returnFocus";
 
 export function ListingStatus({ retryListings }) {
     const [retried, setRetried] = React.useState(false);
-    const button = React.useRef(null);
-    // React detaches the ref before removing the focused button. Leave
-    // focus alone if the visitor has already moved to another control.
-    const setButton = React.useCallback((node) => {
-        const previous = button.current;
-        if (!node && previous && previous === document.activeElement) {
-            previous.closest('[role="dialog"], [role="region"]')?.focus();
-        }
-        button.current = node;
-    }, []);
+    const button = useReturnFocus();
 
     const checkAgain = () => {
         setRetried(true);
@@ -28,7 +20,7 @@ export function ListingStatus({ retryListings }) {
             <span aria-hidden="true">{message}</span>{" "}
             {(retryListings || retried) && (
                 <button
-                    ref={setButton}
+                    ref={button}
                     aria-label="Check again for listings and balance"
                     type="button"
                     className="button is-small"
