@@ -563,10 +563,11 @@ test("scanContracts: a scan stopped by its caller goes on for the reads that wai
 
 test("scanContracts: a scan stopped while it waits for another one sends nothing", async () => {
     _resetLogCache();
-    // Ten more ranges, all of which it could send at once.
-    const further = HEAD_AT_AUDIT + 1000010;
+    // Three more ranges, all of which it could send at once.
+    const head = 14500000;
+    const further = head + 249999;
     const c = fakeContract(further, [log(10, SIG_A)]);
-    const history = queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
+    const history = queryFilterChunked(c, {}, 0, head);
     const scan = scanContracts(
         [{ contract: c, fromBlock: 0 }],
         further,
@@ -576,7 +577,7 @@ test("scanContracts: a scan stopped while it waits for another one sends nothing
     );
     await assert.rejects(scan, { message: "taken over" });
     assert.equal((await history).length, 1);
-    assert.equal(c.asked.length, 148);
+    assert.equal(c.asked.length, 145);
 });
 
 test("scanContracts: a finished scan is built on, also when its caller has stopped since", async () => {

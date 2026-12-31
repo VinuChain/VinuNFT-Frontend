@@ -4,6 +4,7 @@ import { v1 } from "./abi";
 import { formatError, isTransportFailure } from "./error";
 import {
     checkRunningScans,
+    isDue,
     MAX_LOG_BLOCK_RANGE,
     readHead,
     REORG_RESCAN_DEPTH,
@@ -214,7 +215,8 @@ const resumeFrom = (state) =>
  *
  * An index a little past the head is good: the node that answered is behind the
  * one that was scanned. Further past it than a reorg reaches, it is another
- * chain's, or bad data. The head is read after the index, because in a tab that
+ * chain's, or bad data. One that is due to be scanned again from the start is not
+ * continued either, but stays stored until that scan has ended. The head is read after the index, because in a tab that
  * was suspended between the two an older head would make a good index look so.
  */
 async function startingPoint(readProvider, progress = () => {}) {
@@ -233,10 +235,14 @@ async function startingPoint(readProvider, progress = () => {}) {
             : { state: null, id: null };
     }
 
+    if (isDue(stored.state?.lastIndexedBlock, headBlock)) {
+        stored = { state: null, id: stored.id };
+    }
     let own = index;
     if (
         own &&
         (isTooFar(own.state, headBlock) ||
+            isDue(own.state.lastIndexedBlock, headBlock) ||
             (own.wallet && own.wallet !== readProvider))
     ) {
         own = null;

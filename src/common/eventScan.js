@@ -38,11 +38,23 @@ export const SCAN_CONCURRENCY = MAX_IN_FLIGHT;
  * (indexCache.js) resumes the same way.
  *
  * ponytail: a reorg deeper than this window is not detected, and the stored
- * index carries what it orphaned over to later visits. The cheap
+ * index carries what it orphaned over to later visits, until `isDue`. The cheap
  * alternative — scanning only up to the `finalized`/`safe` block tag — is
  * unavailable because this RPC rejects both tags.
  */
 export const REORG_RESCAN_DEPTH = 128;
+
+/**
+ * Whether what was read up to `block` is due to be read again from the start by a scan
+ * to `head`. A reorg deeper than REORG_RESCAN_DEPTH, or a node far behind that answers
+ * a range as if it were complete, leaves an error that no other scan corrects. So
+ * nothing is built on from one period of FULL_SCAN_PERIOD blocks into the next. That
+ * is about four weeks: 26 to 29 days at the rates measured. A head below the start of
+ * the period never makes anything due.
+ */
+const FULL_SCAN_PERIOD = 250000;
+const periodOf = (block) => Math.floor(block / FULL_SCAN_PERIOD);
+export const isDue = (block, head) => periodOf(block) < periodOf(head);
 
 /**
  * One read, retried whichever provider it goes to. A cold scan is ~135 ranges
@@ -308,13 +320,15 @@ function dropOldTails(cache, address) {
  * ends, and whoever waits for it gets its error.
  *
  * Neither can one that went further past `toBlock` than a reorg reaches: the blocks
- * in between may be gone, or this RPC is too far behind to tell.
+ * in between may be gone, or this RPC is too far behind to tell. Nor one that is due
+ * to be read again.
  */
 function lastGoodEntry(cache, key, toBlock) {
     let entry = cache.get(key);
     while (
         entry &&
         (entry.toBlock > toBlock + REORG_RESCAN_DEPTH ||
+            isDue(entry.toBlock, toBlock) ||
             (entry.pass.ended ? entry.pass.failed : isAbandoned(entry.pass)))
     ) {
         entry = entry.previous;

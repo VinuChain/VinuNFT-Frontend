@@ -114,9 +114,10 @@ fixture at head 14724734:
   settlements and formats are resolved once and kept.
 - Reload, or a new tab: ceil((L + 128) / 100,001) `eth_getLogs` for L new blocks,
   which is **1** for up to 99,873 of them (10.5 to 11.5 days at the measured
-  rates), plus 1 `eth_blockNumber`, 1 `eth_getBlockByNumber` and 1 `textURI` per
-  listed text token. Each sale whose fee split could not be read is asked about
-  again (up to 2 `eth_call` and a receipt), so this grows with the sales until
+  rates) and 3 at most, or the cold load's 125 or more once in 250,000 blocks,
+  plus 1 `eth_blockNumber`, 1 `eth_getBlockByNumber` and 1 `textURI` per listed
+  text token. Each sale whose fee split could not be read is asked about again (up
+  to 2 `eth_call` and a receipt), so this grows with the sales until
   [#55](https://github.com/VinuChain/VinuNFT-Frontend/issues/55) lands. See *The
   Stored Index*.
 
@@ -197,9 +198,17 @@ behind. ethers' `getBlockNumber` never returns less than it did before, so `read
 asks for `eth_blockNumber` itself. A head below the first contract's block does not count
 either.
 
+**Every 250,000 blocks, a scan starts from the first block again.** That is every 26 to 29
+days at the measured rates. A scan never goes on from an index, or from logs a tab
+keeps, whose last block is in an earlier such period than the head (`isDue`). So an error
+that no short scan corrects ends there at the latest. A node that is behind the start of
+the period does not set this off. The old index stays stored until the new scan has
+ended, and if that fails, the next load tries again. The tabs that are open then share
+the scan like a first one. For one visit it takes as long as a first load.
+
 A load reads the store first and the chain's head after. "Its own" is the index the
-tab already holds, if that is not more than 128 blocks past the head either. The
-load shows what it starts from plus the blocks it scans:
+tab already holds, if that is not more than 128 blocks past the head or from an earlier
+period either. The load shows what it starts from plus the blocks it scans:
 
 | The store holds | The load starts from | Left in the store |
 | --- | --- | --- |
@@ -208,6 +217,7 @@ load shows what it starts from plus the blocks it scans:
 | the copy its own was stored as or made from | its own | that index |
 | another index | the stored one | that index |
 | an index more than 128 past the head | its own, else the first block | a new mark |
+| an index from an earlier period | its own if that is not, else the first block | that index |
 | anything unusable | its own, else the first block | a new mark |
 
 When its scan ends:
@@ -253,15 +263,15 @@ take over from each other forever. Without Web Locks, BroadcastChannel or storag
 that can be written, each tab scans on its own.
 
 **A reorg deeper than 128 blocks is not detected.** What it orphaned stays in the
-stored index over later visits, until the index is deleted for another reason. The
+stored index over later visits, until the next scan from the first block. The
 same goes for logs left out by a node that is more than 128 blocks behind and
 answers a range as if it were complete, and for an RPC that shows blocks the chain does
 not have.
 
 Before the index was stored, all three lasted until the page was reloaded. Now a reload
-or Refresh does not help: the visitor has to clear the site's data in the browser. To
-correct every browser at once, raise `INDEX_SCHEMA_VERSION` (`indexer.js`), and each
-one scans again.
+or Refresh does not help, but the first load after the next multiple of 250,000 blocks
+does, within 29 days. Clearing the site's data in the browser helps at once. So does
+raising `INDEX_SCHEMA_VERSION` (`indexer.js`), for every browser.
 
 ## Search, Filters, Sort And Paging
 
