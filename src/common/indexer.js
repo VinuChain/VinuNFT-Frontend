@@ -1,5 +1,6 @@
 import { ethers } from "ethers";
 import config from "../config";
+import { exactNumber } from "./amounts";
 import { expandTransfers } from "./history";
 import { settlementBreakdown } from "./settlement";
 
@@ -175,19 +176,6 @@ export function normaliseEvent(log) {
             // Ownership, pause and approval logs carry no indexed state.
             return [];
     }
-}
-
-/**
- * A uint256 as a Number up to the safe integer limit, then a BigInt from 2^53 up.
- *
- * Both compare with `<`, `>` and `<=`. Adding them needs BigInt() on each side,
- * and JSX needs String(): React renders a bare BigInt as nothing.
- */
-export function exactNumber(value) {
-    const number = Number(value);
-    return Number.isSafeInteger(number) || Number.isNaN(number)
-        ? number
-        : BigInt(value);
 }
 
 export function emptyState() {
