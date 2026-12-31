@@ -3,7 +3,9 @@ import test from "node:test";
 import { ethers } from "ethers";
 import { chromium } from "playwright";
 import {
+    DEFAULT_BLOCK,
     hasBuild,
+    hurry,
     startStaticServer,
     routeOffline,
     installMockWallet,
@@ -130,6 +132,7 @@ async function runBridge(browser, origin, createBody, options = {}) {
     // First input is the amount; the destination is prefilled with the connected
     // account because the target chain is EVM.
     await page.locator("input").first().fill("5");
+    await options.beforeSubmit?.(page);
     // No wait needed: the fees on this route are flat, so nothing rendered is
     // computed from the amount.
     await page
@@ -247,6 +250,57 @@ test(
             );
             assert.match(text, /Confirmed on VinuChain/, text.slice(-600));
             assert.match(text, /deliver on BNB Chain/i, text.slice(-600));
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "a bridge goes on after the wallet's node gave a false head",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: async (page) => {
+                    // ethers looks every four seconds, and the app every ten.
+                    await hurry(page, 4000, 100);
+                    await hurry(page, 10000, 300);
+                    await page.evaluate((falseHead) => {
+                        window.__chainState.blockNumber = falseHead;
+                        // Only the first `__mined` transactions have a receipt.
+                        window.__mined = 0;
+                        const request = window.ethereum.request.bind(window.ethereum);
+                        window.ethereum.request = async (call) =>
+                            call.method === "eth_getTransactionReceipt" &&
+                            parseInt(call.params[0].slice(-2), 16) >= window.__mined
+                                ? null
+                                : request(call);
+                    }, ethers.utils.hexValue(Number(DEFAULT_BLOCK) + 5000));
+                },
+            });
+            const mineNext = (block) =>
+                page.evaluate((block) => {
+                    window.__chainState.blockNumber = block;
+                    window.__mined += 1;
+                }, ethers.utils.hexValue(block));
+
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            // ethers still looks once at the false head, before this mines.
+            await page.waitForTimeout(1000);
+            await mineNext(Number(DEFAULT_BLOCK) + 1);
+            await waitForWalletCalls(page, "eth_sendTransaction", 2);
+            await page.waitForTimeout(1000);
+            assert.equal(
+                await page.locator(`a[href*="${BRIDGE_TX_HASH}"]`).count(),
+                0
+            );
+            await mineNext(Number(DEFAULT_BLOCK) + 2);
+            await page.locator(`a[href*="${BRIDGE_TX_HASH}"]`).first().waitFor();
+            await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
         } finally {
             await browser.close();
             server.close();

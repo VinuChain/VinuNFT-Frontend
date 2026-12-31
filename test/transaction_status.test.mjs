@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
+import { RecoilRoot } from "recoil";
 import { ethers } from "ethers";
 import { chainReceipt } from "./helpers/browserHarness.mjs";
 
@@ -11,7 +14,15 @@ const {
     nextStoredTransactions,
     restoreUnresolved,
     RESTORE_WATCH_MS,
+    useTransactionHelper,
+    waitForResult,
 } = await import("../src/common/transaction_status.js");
+const { defaultReadProvider } = await import("../src/common/provider.js");
+
+const rawReceipt = (hash, fields) => ({
+    ...chainReceipt(fields),
+    transactionHash: hash,
+});
 
 const REPLACEMENT = `0x${"22".repeat(32)}`;
 
@@ -196,15 +207,12 @@ test("a restored transaction is watched until it settles", async () => {
     // again: the notification stayed "approved" forever even after it mined.
     const seen = [];
     const provider = {
-        getTransactionReceipt: async () => {
-            seen.push("receipt");
-            return null;
-        },
-        waitForTransaction: async (hash) => {
-            seen.push(hash);
-            // Never settles for the first entry, mines for the second.
+        send: async (method, [hash]) => {
+            assert.equal(method, "eth_getTransactionReceipt");
+            seen.push(hash.slice(0, 4));
+            // Never settles for the first entry, mines on the third read for the second.
             if (hash.startsWith("0xaa")) return new Promise(() => {});
-            return { status: 1 };
+            return seen.length < 4 ? null : rawReceipt(hash);
         },
     };
     const entries = [
@@ -214,16 +222,19 @@ test("a restored transaction is watched until it settles", async () => {
     ];
 
     const updates = [];
-    restoreUnresolved(entries, provider, (id, status) =>
-        updates.push([id, status.status])
+    restoreUnresolved(
+        entries,
+        provider,
+        (id, status) => updates.push([id, status.status]),
+        1
     );
     // The unsettled first entry must not starve the second: the loop used to
     // await each transaction in turn.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 100));
 
     assert.deepEqual(updates, [[2, "success"]]);
-    assert.equal(seen.includes("receipt"), false, "a single receipt query gives up too early");
-    assert.equal(seen.length, 2, "a settled transaction is not re-watched");
+    // A single receipt query gives up too early, and a settled one is not re-watched.
+    assert.deepEqual(seen, ["0xaa", "0xbb", "0xbb", "0xbb"]);
     assert.ok(RESTORE_WATCH_MS > 0, "the watch is bounded, so a dropped transaction stops polling");
 });
 
@@ -305,10 +316,10 @@ test("an unread transaction is still there after a reload", () => {
 test("a watch asks again when the RPC does not answer", async () => {
     let asked = 0;
     const provider = {
-        waitForTransaction: async () => {
+        send: async (method, [hash]) => {
             asked += 1;
             if (asked < 3) throw unanswered();
-            return { status: 1 };
+            return rawReceipt(hash);
         },
     };
     const updates = [];
@@ -339,14 +350,14 @@ test("an error after the receipt arrived is not reported as a failure", () => {
 test("a watch never outlives its bound, even if its timer fires late", async (t) => {
     let now = NOW;
     t.mock.method(Date, "now", () => now);
-    const waits = [];
+    let asked = 0;
     const provider = {
-        waitForTransaction: async (hash, confirmations, wait) => {
-            waits.push(wait);
-            if (waits.length === 1) {
+        send: async () => {
+            asked += 1;
+            if (asked === 1) {
                 now += 60000;
             } else {
-                // Close to the end, and past it before the retry fires.
+                // Close to the end, and past it before the next read.
                 now = NOW + RESTORE_WATCH_MS - 100;
                 setTimeout(() => (now += 60000), 0);
             }
@@ -361,5 +372,308 @@ test("a watch never outlives its bound, even if its timer fires late", async (t)
         5
     );
 
-    assert.deepEqual(waits, [RESTORE_WATCH_MS, RESTORE_WATCH_MS - 60000]);
+    assert.equal(asked, 2);
+});
+
+// === waiting for a transaction, after the RPC gave a false head ===
+
+const HEAD = 14_700_000;
+const SENDER = ethers.utils.getAddress(`0x${"a1".repeat(20)}`);
+const SHOP = ethers.utils.getAddress(`0x${"b2".repeat(20)}`);
+const { hexValue } = ethers.utils;
+const eventually = async (check) => {
+    for (let i = 0; i < 400 && !check(); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(check());
+};
+
+/**
+ * A chain behind ethers' own providers. `falseHead` gives each of them one head that
+ * is 5,000 too high before the transaction is sent.
+ */
+async function openChain({ falseHead }) {
+    const sent = { hash: SENT.hash, nonce: 7, to: SHOP, input: "0xabcdef", value: "0x5" };
+    const chain = { head: HEAD, mined: null, status: "0x1", logs: [], failing: false };
+    const calls = [];
+    const raw = (tx) => ({
+        ...tx,
+        from: SENDER.toLowerCase(),
+        nonce: hexValue(tx.nonce),
+        gas: "0x5208",
+        gasPrice: "0x1",
+        type: "0x0",
+        blockHash: null,
+        blockNumber: null,
+        transactionIndex: null,
+    });
+    const isMined = (hash) => chain.mined?.hash === hash;
+    const answer = (method, [first] = []) => {
+        switch (method) {
+            case "eth_chainId":
+                return "0xcf";
+            case "eth_accounts":
+                return [SENDER];
+            case "eth_blockNumber":
+                return hexValue(chain.head);
+            case "eth_estimateGas":
+                return "0x5208";
+            case "eth_sendTransaction":
+                return sent.hash;
+            case "eth_getTransactionByHash":
+                return first === sent.hash
+                    ? { ...raw(sent), blockNumber: isMined(first) ? hexValue(chain.at) : null }
+                    : null;
+            case "eth_getTransactionCount":
+                return hexValue(chain.mined ? 8 : 7);
+            case "eth_getTransactionReceipt":
+                return isMined(first)
+                    ? rawReceipt(first, { status: chain.status, blockNumber: hexValue(chain.at) })
+                    : null;
+            case "eth_getBlockByNumber": {
+                const number = Number(first);
+                if (number > chain.head) return null;
+                return {
+                    number: first,
+                    hash: `0x${"cd".repeat(32)}`,
+                    parentHash: `0x${"ce".repeat(32)}`,
+                    timestamp: "0x65000000",
+                    nonce: "0x0000000000000000",
+                    difficulty: "0x0",
+                    gasLimit: "0x1c9c380",
+                    gasUsed: "0x0",
+                    miner: ethers.constants.AddressZero,
+                    extraData: "0x",
+                    transactions:
+                        chain.mined && number === chain.at ? [raw(chain.mined)] : [],
+                };
+            }
+            default:
+                throw new Error(`unexpected ${method}`);
+        }
+    };
+    const reader = new ethers.providers.StaticJsonRpcProvider("http://127.0.0.1:0", 207);
+    reader.send = async (method, params) => {
+        calls.push(method);
+        if (chain.failing) throw unanswered();
+        return answer(method, params);
+    };
+    const wallet = new ethers.providers.Web3Provider({
+        request: async ({ method, params }) => answer(method, params),
+    });
+    wallet.pollingInterval = 20;
+
+    chain.head = HEAD + (falseHead ? 5000 : 0);
+    await Promise.all([wallet.getBlockNumber(), reader.getBlockNumber()]);
+    chain.head = HEAD;
+    calls.length = 0;
+    // ethers looks for a replacement in the blocks after it was mined, too.
+    const growing = setInterval(() => (chain.head += 1), 100);
+    const send = () =>
+        wallet.getSigner().sendTransaction({ to: SHOP, data: "0xabcdef", value: 5 });
+    /** Mine `tx`, the one that was sent or what takes its place, in a new block. */
+    const mine = (tx = {}, status = "0x1") => {
+        chain.mined = { ...sent, ...tx };
+        chain.status = status;
+        chain.head += 1;
+        chain.at = chain.head;
+    };
+    // ethers goes on polling for good after a false head.
+    const close = () => {
+        clearInterval(growing);
+        wallet.removeAllListeners();
+        wallet.polling = false;
+    };
+    return { chain, calls, reader, wallet, send, mine, close };
+}
+
+const cancelled = { hash: REPLACEMENT, to: SENDER, input: "0x", value: "0x0" };
+const ENDINGS = [
+    ["mined", {}, "0x1", undefined, undefined, "success"],
+    ["reverted", {}, "0x0", "CALL_EXCEPTION", "transaction failed", "error"],
+    ["sped up", { hash: REPLACEMENT }, "0x1", "TRANSACTION_REPLACED", "repriced", "success"],
+    [
+        "sped up and reverted",
+        { hash: REPLACEMENT },
+        "0x0",
+        "TRANSACTION_REPLACED",
+        "repriced",
+        "error",
+    ],
+    ["cancelled", cancelled, "0x1", "TRANSACTION_REPLACED", "cancelled", "error"],
+    [
+        "replaced",
+        { hash: REPLACEMENT, input: "0x1234" },
+        "0x1",
+        "TRANSACTION_REPLACED",
+        "replaced",
+        "error",
+    ],
+];
+
+for (const [ending, tx, minedStatus, code, reason, status] of ENDINGS) {
+    // With a normal head ethers' own `wait` decides: the second check comes too late.
+    for (const falseHead of [false, true]) {
+        test(`a transaction that is ${ending} ends the same ${
+            falseHead ? "after a false head" : "with a normal head"
+        }`, async () => {
+            const { chain, reader, send, mine, close } = await openChain({ falseHead });
+            try {
+                const transaction = await send();
+                const waiting = waitForResult(
+                    transaction,
+                    reader,
+                    falseHead ? 20 : 60000
+                ).then(
+                    (receipt) => ({ receipt }),
+                    (error) => ({ error })
+                );
+                await new Promise((resolve) => setTimeout(resolve, 100));
+                mine(tx, minedStatus);
+                const { receipt, error } = await Promise.race([
+                    waiting,
+                    new Promise((resolve) =>
+                        setTimeout(resolve, 5000, { error: new Error("still waiting") })
+                    ),
+                ]);
+
+                assert.notEqual(error?.message, "still waiting");
+                assert.equal(error?.code, code);
+                assert.equal(error?.reason, reason);
+                const result = error
+                    ? classifyTransactionError(error, transaction)
+                    : { status: "success", hash: receipt.transactionHash, receipt };
+                assert.equal(result.status, status);
+                if (code !== "CALL_EXCEPTION") {
+                    assert.equal(result.hash, tx.hash ?? SENT.hash);
+                }
+                const mined = receipt ?? error.receipt;
+                assert.equal(mined.status, Number(minedStatus));
+                assert.equal(mined.blockNumber, chain.at);
+                if (code === "TRANSACTION_REPLACED") {
+                    assert.equal(error.cancelled, reason !== "repriced");
+                }
+            } finally {
+                close();
+            }
+        });
+    }
+}
+
+test("a transaction restored after a false head is resolved", async () => {
+    const { reader, mine, close } = await openChain({ falseHead: true });
+    const updates = [];
+    const watching = restoreUnresolved(
+        [{ id: 1, status: "approved", hash: SENT.hash }],
+        reader,
+        (id, { status }) => updates.push([id, status]),
+        20
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(updates, []);
+    mine();
+    await Promise.race([watching, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    close();
+    assert.deepEqual(updates, [[1, "success"]]);
+});
+
+test("an RPC that does not answer never ends the wait", async () => {
+    const { chain, calls, reader, send, mine, close } = await openChain({
+        falseHead: true,
+    });
+    try {
+        const transaction = await send();
+        chain.failing = true;
+        let ended = false;
+        const waiting = waitForResult(transaction, reader, 20).finally(() => (ended = true));
+        await eventually(() => calls.length > 8);
+        assert.equal(ended, false);
+        mine();
+        chain.failing = false;
+        assert.equal((await waiting).transactionHash, SENT.hash);
+    } finally {
+        close();
+    }
+});
+
+test("each check of a pending transaction costs two calls, and none follows ethers' answer", async () => {
+    const { chain, calls, reader, send, mine, close } = await openChain({
+        falseHead: false,
+    });
+    try {
+        const transaction = await send();
+        const waiting = waitForResult(transaction, reader, 20);
+        await eventually(() => calls.length >= 8);
+        assert.deepEqual(calls.slice(0, 8), [
+            "eth_blockNumber",
+            "eth_getBlockByNumber",
+            ...Array(3)
+                .fill(["eth_getTransactionReceipt", "eth_getTransactionCount"])
+                .flat(),
+        ]);
+        // Only the wallet's node says that it was mined.
+        chain.failing = true;
+        mine();
+        await waiting;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const after = calls.length;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.equal(calls.length, after);
+    } finally {
+        close();
+    }
+});
+
+test("a page learns that its mint was mined, and which token, after a false head", async (t) => {
+    const { reader, send, mine, close } = await openChain({ falseHead: true });
+    // The page checks for itself every ten seconds. Not here.
+    const { setTimeout: later } = globalThis;
+    t.mock.method(globalThis, "setTimeout", (run, ms, ...args) =>
+        later(run, ms === 10000 ? 50 : ms, ...args)
+    );
+    t.mock.method(defaultReadProvider, "send", async (method, params) => {
+        const result = await reader.send(method, params);
+        if (method !== "eth_getTransactionReceipt" || !result) return result;
+        return {
+            ...chainReceipt({ transferSingle: { nft: "text", id: 7 } }),
+            transactionHash: params[0],
+            logs: chainReceipt({ transferSingle: { nft: "text", id: 7 } }).logs.map((log) => ({
+                ...log,
+                transactionHash: params[0],
+            })),
+        };
+    });
+    let handleTransaction;
+    renderToString(
+        createElement(
+            RecoilRoot,
+            null,
+            createElement(() => {
+                handleTransaction = useTransactionHelper();
+                return null;
+            })
+        )
+    );
+    const seen = [];
+    try {
+        const handling = handleTransaction(send, "Mint", (status, transaction, ok, receipt) => {
+            seen.push([status, ok, receipt?.events[0].args.id.toString()]);
+        });
+        await eventually(() => seen.length === 2);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        mine();
+        const result = await Promise.race([
+            handling,
+            new Promise((resolve) => setTimeout(resolve, 5000, "still waiting")),
+        ]);
+
+        assert.equal(result.success, true);
+        assert.deepEqual(seen, [
+            ["pending", undefined, undefined],
+            ["approved", undefined, undefined],
+            ["success", true, "7"],
+        ]);
+    } finally {
+        close();
+    }
 });
