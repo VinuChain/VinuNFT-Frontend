@@ -2956,6 +2956,8 @@ for (const action of ["a mouse press", "a wheel scroll", "Page Down"])
                             hide();
                             const before = scrollY;
                             await new Promise((done) => setTimeout(done, 300));
+                            // A slow machine can draw none in that time.
+                            await window.waitForFrames(3);
                             if (action === "a mouse press")
                                 send(PointerEvent, "pointerup");
                             return scrollY - before;
@@ -3025,6 +3027,7 @@ for (const [what, name, key, stays] of [
                             const from = top();
                             send(key);
                             await new Promise((done) => setTimeout(done, 300));
+                            await window.waitForFrames(3);
                             return { from, to: top() };
                         },
                         [key, frames]
