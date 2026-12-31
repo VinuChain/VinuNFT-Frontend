@@ -6,7 +6,7 @@ import { useSetRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
 import { tokenAddressToId } from "../common/user";
 
-import { useWalletProvider } from "../common/provider";
+import { currentWalletProvider, useWalletProvider } from "../common/provider";
 
 import BuyModal from "./BuyModal";
 import { useTransactionHelper } from "../common/transaction_status";
@@ -22,20 +22,27 @@ export default function BuyButton({
     sellerBalance,
     onUpdate,
 }) {
-    sellerBalance = sellerBalance || 0;
-
     const nftAddress = config.contractAddresses.v1[nftType];
     const marketplaceAddress = config.contractAddresses.v1.marketplace;
     const marketplaceABI = v1.marketplace;
 
     const [walletProvider] = useWalletProvider();
+    const active = React.useRef(true);
+    React.useEffect(() => {
+        active.current = true;
+        return () => {
+            active.current = false;
+        };
+    }, []);
+    const current = () =>
+        active.current && currentWalletProvider() === walletProvider;
     const setStandardError = useSetRecoilState(standardErrorState);
 
     const handleTransaction = useTransactionHelper();
 
     const [buyModalOpen, setBuyModalOpen] = useState(false);
 
-    const buy = async (amount) => {
+    const buy = async (amount, buyer) => {
         if (amount === null) {
             setStandardError("Please enter an amount.");
             return;
@@ -75,6 +82,7 @@ export default function BuyButton({
                 nftId,
                 listingId
             );
+            if (!current()) return;
             const nftContract = new ethers.Contract(
                 nftAddress,
                 v1[nftType],
@@ -84,7 +92,9 @@ export default function BuyButton({
                 listingInfo.seller,
                 marketplaceAddress
             );
+            if (!current()) return;
         } catch (e) {
+            if (!current()) return;
             setStandardError(
                 `Could not check the listing before buying: ${formatError(e)}`
             );
@@ -106,7 +116,8 @@ export default function BuyButton({
             );
             return;
         }
-        if (listingInfo.amount.lt(amount)) {
+        const amountText = String(amount);
+        if (listingInfo.amount.lt(amountText)) {
             setStandardError(
                 `Only ${listingInfo.amount.toString()} of this listing is left. Refresh and try again.`
             );
@@ -124,8 +135,9 @@ export default function BuyButton({
                 nftAddress,
                 nftId,
                 listingId,
-                amount,
-                parsedPrice
+                amountText,
+                parsedPrice,
+                { from: buyer }
             );
         const { success } = await handleTransaction(
             transactionFunction,
@@ -140,7 +152,7 @@ export default function BuyButton({
         <div>
             <button
                 className="button is-black"
-                disabled={sellerBalance === 0}
+                disabled={!sellerBalance}
                 onClick={() => setBuyModalOpen(true)}
             >
                 Buy

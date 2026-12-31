@@ -9,8 +9,8 @@ export default function NFTOwners({ balances }) {
                 Object.keys(balances).map((owner, index) => {
                     return (
                         <div key={index}>
-                            <p className="is-size-6">
-                                {balances[owner]} <span>×</span>{" "}
+                            <p className="is-size-6 nft-quantity">
+                                {balances[owner].toString()} <span>×</span>{" "}
                                 <span>
                                     <Address
                                         address={owner}

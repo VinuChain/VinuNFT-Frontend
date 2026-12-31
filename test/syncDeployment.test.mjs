@@ -129,6 +129,11 @@ test("refuses a generation src/config.js does not have, instead of overwriting v
         assert.match(output, /REFUSED/);
         assert.match(output, /could not find contractAddresses\.v2\.text/);
         assert.match(output, /add the v2 block alongside the existing one before syncing/);
+        const empty = variantRecord(dir, (r) => ({ ...r, contracts: {} }));
+        const result = run(dir, empty, ["--generation", "v2"]);
+        assert.equal(result.code, 1, result.output);
+        assert.match(result.output, /REFUSED.*nothing written/);
+        assert.match(result.output, /no contracts for v2/);
         // v1 must be untouched: a cutover that replaces it deletes the history
         // of every token minted on the old contracts.
         assert.match(readFileSync(join(root, "src/config.js"), "utf8"), /text: 2234593/);
@@ -178,23 +183,26 @@ test("refuses a record from another chain", () => {
     }
 });
 
-test("refuses a record missing one of the deployed contracts", () => {
-    // A partial record syncs the contracts it names and reports success, while
-    // the omitted one keeps its old address, first block and ABI — exactly the
-    // mixed-generation frontend this script exists to prevent.
+test("refuses a missing, null or empty contract map and names every missing contract", (t) => {
     const dir = fixture();
-    try {
-        const name = variantRecord(dir, (r) => {
-            const contracts = { ...r.contracts };
-            delete contracts.image;
-            return { ...r, contracts };
-        });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    for (const contracts of [undefined, null, {}]) {
+        const name = variantRecord(dir, (r) => ({ ...r, contracts }));
         const { code, output } = run(dir, name);
-        assert.equal(code, 1);
-        assert.match(output, /REFUSED/);
+        assert.equal(code, 1, output);
+        assert.match(output, /REFUSED.*nothing written/);
+        for (const key of ["text", "image", "marketplace"]) assert.ok(output.includes(key), output);
+    }
+});
+
+test("refuses a missing or null contract entry", (t) => {
+    const dir = fixture();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    for (const image of [undefined, null]) {
+        const name = variantRecord(dir, (r) => ({ ...r, contracts: { ...r.contracts, image } }));
+        const { code, output } = run(dir, name);
+        assert.equal(code, 1, output);
+        assert.match(output, /REFUSED.*nothing written/);
         assert.match(output, /image/);
-        assert.equal(output.includes("wrote "), false);
-    } finally {
-        rmSync(dir, { recursive: true, force: true });
     }
 });

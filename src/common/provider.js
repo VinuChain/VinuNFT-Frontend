@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { ethers } from "ethers";
 import config from "../config";
+import { withReadDeadline } from "./readDeadline";
 import { paceProvider } from "./rpcPacer";
 
 // Every call to the public RPC goes through one pacer. ethers would retry a 429
@@ -22,8 +23,12 @@ var defaultReadProvider = paceProvider(
     )
 );
 
+export const createWalletProvider = (wallet) =>
+    withReadDeadline(new ethers.providers.Web3Provider(wallet));
+
 var _readProvider = defaultReadProvider;
 var _walletProvider = null;
+var _readerForWallet = null;
 var _readListeners = new Set();
 var _writeListeners = new Set();
 
@@ -42,13 +47,17 @@ const _useForceUpdate = (listeners) => {
     };
 };
 
-const useReadProvider = () => {
+// Account-specific pages can wait for WalletButton's network check. Until
+// then the last reader may belong to a different wallet or network.
+const useReadProvider = (wallet) => {
     const update = _useForceUpdate(_readListeners);
     const setReadProvider = (newProvider) => {
         _readProvider = newProvider;
+        _readerForWallet = _walletProvider;
         update();
     };
-    return [_readProvider, setReadProvider];
+    const pending = wallet && wallet !== _readerForWallet;
+    return [pending ? null : _readProvider, setReadProvider];
 };
 
 const useWalletProvider = () => {
@@ -66,8 +75,14 @@ const useWalletProvider = () => {
 // after the wallet has changed or gone while it was waiting.
 const currentWalletProvider = () => _walletProvider;
 
+// The reader as of now, for async work. While a new wallet's network is being
+// checked, that is the public RPC.
+const currentReadProvider = () =>
+    _readerForWallet === _walletProvider ? _readProvider : defaultReadProvider;
+
 const restoreDefaultReadProvider = () => {
     _readProvider = defaultReadProvider;
+    _readerForWallet = _walletProvider;
     for (const listener of Array.from(_readListeners)) {
         listener();
     }
@@ -84,6 +99,7 @@ const ensProvider = new ethers.providers.StaticJsonRpcProvider(
 );
 
 export {
+    currentReadProvider,
     currentWalletProvider,
     defaultReadProvider,
     ensProvider,
