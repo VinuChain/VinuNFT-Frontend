@@ -258,6 +258,11 @@ same goes for logs left out by a node that is more than 128 blocks behind and
 answers a range as if it were complete, and for an RPC that shows blocks the chain does
 not have.
 
+Before the index was stored, all three lasted until the page was reloaded. Now a reload
+or Refresh does not help: the visitor has to clear the site's data in the browser. To
+correct every browser at once, raise `INDEX_SCHEMA_VERSION` (`indexer.js`), and each
+one scans again.
+
 ## Search, Filters, Sort And Paging
 
 `src/common/marketplaceDiscovery.js` is the ONE implementation of "which rows
