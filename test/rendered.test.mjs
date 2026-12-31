@@ -2794,24 +2794,17 @@ for (const order of [
                 assert.equal(held, before, "page moved during press");
                 const isWheel = order === "a wheel scroll before release";
                 const next = page.locator('input[name="description"]:focus');
-                const place = async () => (await next.boundingBox()).y;
-                let wheeled, under;
                 if (isWheel) {
-                    // It takes the focused field under the header. WebKit can
-                    // still put back its own scroll, so look again.
-                    for (let tries = 0; tries < 5; tries++) {
-                        await next.evaluate((node) => {
-                            node.dispatchEvent(
-                                new WheelEvent("wheel", { bubbles: true })
-                            );
-                            const { top } = node.getBoundingClientRect();
-                            scrollBy(0, top - 40);
-                        });
-                        wheeled = await scrolledTo(page);
-                        under = await place();
-                        if (Math.abs(under - 40) < 1) break;
-                    }
-                    assert.notEqual(await coveredBy(next), null);
+                    // It takes the focused field under the header, 80px high.
+                    const top = await next.evaluate((node) => {
+                        const top = () => node.getBoundingClientRect().top;
+                        node.dispatchEvent(
+                            new WheelEvent("wheel", { bubbles: true })
+                        );
+                        scrollBy(0, top() - 40);
+                        return top();
+                    });
+                    assert.ok(Math.abs(top - 40) < 1, `it is at ${top}`);
                 }
                 await page.mouse.up();
                 if (order === "two pointers") {
@@ -2827,14 +2820,11 @@ for (const order of [
                 }
                 if (!tabbed) await page.keyboard.up("Tab");
                 const released = await scrolledTo(page);
-                // The menu closes above the field. Chromium and Firefox scroll by
-                // its height to keep the field in place, and WebKit does not.
+                // The menu closes above the field, and the browser scrolls to keep
+                // the field in place. WebKit rounds that to a pixel.
                 if (isWheel) {
-                    const now = await place();
-                    assert.ok(
-                        released === wheeled || Math.abs(now - under) < 1,
-                        `wheel scroll undone: ${wheeled} to ${released}, field at ${now}`
-                    );
+                    const { y } = await next.boundingBox();
+                    assert.ok(Math.abs(y - 40) < 2, `scroll undone: ${y}`);
                 }
                 assert.equal(
                     await menu.count(),
@@ -3000,9 +2990,25 @@ for (const [what, name, key, stays] of [
             });
             try {
                 await installFrameWait(page);
+                const node = {
+                    input: page.locator('input[name="title"]'),
+                    button: page.locator("button", { hasText: /^Mint$/ }),
+                    checkbox: page.locator('input[type="checkbox"]').first(),
+                }[name];
+                // Room to scroll the last button under the header.
+                await page.evaluate(
+                    () => (document.body.style.paddingBottom = "1000px")
+                );
                 for (const frames of [0, 1]) {
-                    const { from, to } = await page.evaluate(
-                        async ([name, key, frames]) => {
+                    // Its top goes under the header, 80px high. Firefox can
+                    // move the page once more after that.
+                    await node.evaluate((node) => {
+                        document.activeElement.blur();
+                        scrollBy(0, node.getBoundingClientRect().top - 40);
+                    });
+                    await scrolledTo(page);
+                    const { from, to } = await node.evaluate(
+                        async (node, [key, frames]) => {
                             const send = (key) =>
                                 document.activeElement.dispatchEvent(
                                     new KeyboardEvent("keydown", {
@@ -3010,26 +3016,7 @@ for (const [what, name, key, stays] of [
                                         bubbles: true,
                                     })
                                 );
-                            const node = {
-                                input: () =>
-                                    document.querySelector(
-                                        'input[name="title"]'
-                                    ),
-                                button: () =>
-                                    [
-                                        ...document.querySelectorAll("button"),
-                                    ].find((n) => n.textContent === "Mint"),
-                                checkbox: () =>
-                                    document.querySelector(
-                                        'input[type="checkbox"]'
-                                    ),
-                            }[name]();
                             const top = () => node.getBoundingClientRect().top;
-                            document.activeElement.blur();
-                            // Room to scroll the last button under the header.
-                            document.body.style.paddingBottom = "1000px";
-                            // Its top is under the header, 80px high.
-                            scrollBy(0, top() - 40);
                             send("Tab");
                             node.focus({ preventScroll: true });
                             if (frames) await window.waitForFrames(frames);
@@ -3040,7 +3027,7 @@ for (const [what, name, key, stays] of [
                             await new Promise((done) => setTimeout(done, 300));
                             return { from, to: top() };
                         },
-                        [name, key, frames]
+                        [key, frames]
                     );
                     const what = `${from} to ${to} after ${frames} frames`;
                     assert.ok(from < 80, what);
