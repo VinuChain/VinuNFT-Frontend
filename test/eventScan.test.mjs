@@ -251,7 +251,7 @@ test("queryFilterChunked: a failing sub-range rejects rather than returning part
     const c = fakeContract(500000, [log(10, SIG_A)]);
     const real = c.provider.getLogs;
     c.provider.getLogs = async (args) => {
-        if (args.fromBlock > 200000) throw new Error("node unavailable");
+        if (args.fromBlock >= 200000) throw new Error("node unavailable");
         return real(args);
     };
     await assert.rejects(
@@ -279,7 +279,7 @@ test("queryFilterChunked: a failed pass is not cached, so a retry can succeed", 
     const real = c.provider.getLogs;
     let failing = true;
     c.provider.getLogs = async (args) => {
-        if (failing && args.fromBlock > 200000) {
+        if (failing && args.fromBlock >= 200000) {
             throw new Error("throttled");
         }
         return real(args);
@@ -363,7 +363,7 @@ test("queryFilterChunked: a transiently failing sub-range is retried, not fatal"
     const real = c.provider.getLogs;
     let attempts = 0;
     c.provider.getLogs = async (args) => {
-        if (args.fromBlock === 200002) {
+        if (args.fromBlock === 200000) {
             attempts++;
             if (attempts === 1) throw unanswered();
         }
@@ -380,7 +380,7 @@ test("queryFilterChunked: a permanently failing sub-range still rejects", async 
     const c = fakeContract(300000, [log(10, SIG_A)]);
     const real = c.provider.getLogs;
     c.provider.getLogs = async (args) => {
-        if (args.fromBlock === 200002) throw unanswered();
+        if (args.fromBlock === 200000) throw unanswered();
         return real(args);
     };
     // Retries must not let an outage be served as a complete history.
@@ -416,7 +416,7 @@ test("queryFilterChunked: a head block that goes unanswered once is asked for ag
     };
     const events = await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
     assert.deepEqual(events.map((e) => e.blockNumber), [10]);
-    // And once more after the scan.
+    // And once more before the last range.
     assert.equal(attempts, 3);
 });
 
@@ -627,7 +627,7 @@ test("scanContracts: an answer is reported once, however many ways a scan waits 
     release();
     await Promise.all(scans);
     assert.equal(reads, 18);
-    // Each scan reads the head once more after its logs.
+    // Each scan reads the head once more, before its last range.
     assert.equal(reported, 2 * 18);
 });
 
@@ -802,7 +802,7 @@ test("scanContracts: reports each answered range, and stops when the report thro
         answered += 1;
     });
     assert.equal(c.asked.length, 148);
-    assert.equal(answered, 148 + 1, "the ranges, then the head");
+    assert.equal(answered, 148 + 1, "the ranges and the head");
 
     _resetLogCache();
     c.asked.length = 0;

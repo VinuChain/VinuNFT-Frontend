@@ -472,7 +472,7 @@ test("the head block read is retried like a range", async () => {
     };
     const { headBlock } = await loadIndex(provider);
     assert.equal(headBlock, HEAD);
-    // And once more after the scan.
+    // And once more before the last range.
     assert.equal(reads, 4);
 });
 
@@ -2171,7 +2171,8 @@ test("a head that falls back is seen, though ethers remembers the higher one", a
 
 /**
  * Give `heads`, one for each read of the head, then the last one for good. A scan of
- * the whole chain reads it before and after it gets its turn, then after its logs.
+ * the whole chain reads it before and after it gets its turn, then before its last
+ * range.
  */
 const headsOf = (provider, heads) => {
     const left = [...heads];
@@ -2326,6 +2327,33 @@ test("the chain is known to be there before the last range is asked for", async 
     provider.head = HEAD + 145;
     await loadIndex(provider);
     provider.head = HEAD + 5000;
+    assert.equal(sourceOf((await loadIndex(provider)).state), 81);
+});
+
+test("a false head just past the end of a range hides nothing, though the chain grows during the scan", async (t) => {
+    withStorage(t);
+    const logs = [...ALL_LOGS];
+    const provider = ownRpc({ logs });
+    // Counted from the first block, a range would end 6 blocks below this head.
+    const edge = FIRST_BLOCK + RANGES * 100001;
+    const falseHead = edge + 5;
+    let head = edge - 150;
+    let reads = 0;
+    provider.getBlockNumber = async () => (++reads <= 2 ? falseHead : head);
+    // The chain grows by 27 blocks, one of them with a listing, once every range
+    // before the last one has been answered.
+    const { getLogs } = provider;
+    provider.getLogs = async (filter) => {
+        const answer = await getLogs(filter);
+        if (provider.counts.getLogs === RANGES) {
+            logs.push(listedAt(edge - 135, 81));
+            head = falseHead - 128;
+        }
+        return answer;
+    };
+    await loadIndex(provider);
+    assert.equal(logs.length, ALL_LOGS.length + 1);
+    head = edge + 5000;
     assert.equal(sourceOf((await loadIndex(provider)).state), 81);
 });
 

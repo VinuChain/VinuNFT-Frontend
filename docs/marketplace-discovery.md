@@ -185,7 +185,11 @@ would have replaced is deleted, as far as the browser still allows that.
 **The head is what the RPC answers now.** ethers' `getBlockNumber` never returns less
 than it did before, so `readHead` asks for `eth_blockNumber` itself. A scan reads the
 head again just before it asks for its last range, because the RPC answers a range past
-its last block as if it were empty, and later scans would never read those blocks. If
+its last block as if it were empty, and later scans would never read those blocks. The
+ranges before the last one are safe without a check of their own: the last one is always
+as long as it can be, so for the chain to have been short of them, and near enough to
+the first head by the time of the check, it would have to grow by about 99,873 blocks in
+between. That takes more than ten days. If
 the scan goes more than 128 blocks past that second head, what it read is dropped and
 it runs again, up to three scans in all. After the third, the load fails with a message.
 Up to 128 blocks need no new scan: nodes behind one RPC can be a few blocks apart, and

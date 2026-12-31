@@ -540,12 +540,15 @@ async function fetchContractEvents(
             return kept.concat(decodeLogs(contract, own));
         });
 
-    const ranges = blockRanges(scanFrom, toBlock, maxSpan);
-    const last = ranges.pop();
-    const logs = await read(ranges);
-    if (!last) {
-        return listsOf(logs);
+    if (scanFrom > toBlock) {
+        return listsOf([]);
     }
+    // The last range is always as long as it can be. Before the head is read below,
+    // the chain can then only have been short of the ranges before it if it has grown
+    // by nearly that much since.
+    const last = [Math.max(scanFrom, toBlock - maxSpan), toBlock];
+    const ranges = blockRanges(scanFrom, last[0] - 1, maxSpan);
+    const logs = await read(ranges);
     try {
         // The RPC answers for blocks it does not have with no logs and no error.
         // After a head that was too high, what those blocks hold later would never be
