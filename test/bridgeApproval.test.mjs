@@ -512,6 +512,93 @@ for (const [what, sentBefore, hash, allowance] of [
     );
 }
 
+test(
+    "a network switch that fails for another reason than a refusal says what to do",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, INTO_CREATE_TX, {
+                ...INTO,
+                beforeSubmit: (page) =>
+                    page.evaluate(() => {
+                        window.__failure = {
+                            code: -32002,
+                            message:
+                                "Request of type 'wallet_switchEthereumChain' already pending for origin https://www.vinunft.org. Please wait.",
+                        };
+                        const request = window.ethereum.request.bind(window.ethereum);
+                        window.ethereum.request = async (call) => {
+                            if (call.method === "wallet_switchEthereumChain") {
+                                throw window.__failure;
+                            }
+                            return request(call);
+                        };
+                    }),
+            });
+            await waitForBody(
+                page,
+                /nothing was sent\. Your wallet already has a request open\. Answer it there/,
+                "the open request"
+            );
+            await page.evaluate(() => {
+                window.__failure = { code: -32603, message: "Internal JSON-RPC error." };
+            });
+            await page.locator(".bridge-primary").click();
+            await waitForBody(
+                page,
+                /nothing was sent\. Your wallet or the network did not answer\. Check your wallet/,
+                "the wallet's own failure"
+            );
+            assert.deepEqual(await sendsOf(page), []);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "a reload before the first transaction does not ask",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: (page) =>
+                    page.evaluate(() => {
+                        const request = window.ethereum.request.bind(window.ethereum);
+                        window.ethereum.request = async (call) => {
+                            // allowance(address,address)
+                            if (
+                                call.method === "eth_call" &&
+                                call.params[0].data.startsWith("0xdd62ed3e")
+                            ) {
+                                window.__reading = true;
+                                return new Promise(() => {});
+                            }
+                            return request(call);
+                        };
+                    }),
+            });
+            const asked = [];
+            page.on("dialog", (dialog) => {
+                asked.push(dialog.type());
+                dialog.accept();
+            });
+            await page.waitForFunction(() => window.__reading);
+            await waitForBody(page, /Checking bridge allowance/, "the allowance check");
+            await page.reload({ waitUntil: "domcontentloaded" });
+            assert.deepEqual(asked, []);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
 /** Follows a link in the app and comes back, without loading a new page. */
 const leaveAndReturn = async (page) => {
     await page.locator('header a[href^="/marketplace"]').first().click();
@@ -545,7 +632,10 @@ test(
             assert.equal(await earlierNote(page).count(), 0, "a note about its own run");
             await leaveAndReturn(page);
             await waitForTextMatch(earlierNote(page), /has not seen its result/);
+            await page.getByRole("button", { name: "Dismiss" }).click();
+            await earlierNote(page).waitFor({ state: "detached" });
 
+            // The result is news, so the note comes back with it.
             await page.evaluate(() => (window.__held = false));
             await waitForTextMatch(earlierNote(page), /it was confirmed/);
             // The run would ask for the bridge transaction right after it.

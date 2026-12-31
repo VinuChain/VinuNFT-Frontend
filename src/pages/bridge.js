@@ -8,7 +8,7 @@ import React, {
 import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
-import { formatError } from "../common/error";
+import { formatError, isTransportFailure } from "../common/error";
 import {
     forgetPendingBridge,
     onPendingBridges,
@@ -60,6 +60,17 @@ function responseHasMessage(value) {
     return Boolean(value && typeof value.message === "string");
 }
 
+/** What a wallet's rejection means on this page, which isn't only VinuChain's. */
+function walletReason(error) {
+    if (error?.code === -32002) {
+        return "Your wallet already has a request open. Answer it there, then try again.";
+    }
+    if (isTransportFailure(error)) {
+        return "Your wallet or the network did not answer. Check your wallet, then try again.";
+    }
+    return formatError(error);
+}
+
 function getErrorMessage(error) {
     if (error instanceof Error) {
         return error.message;
@@ -68,7 +79,7 @@ function getErrorMessage(error) {
         return error;
     }
     // Wallets reject with plain objects.
-    return formatError(error);
+    return walletReason(error);
 }
 
 function isWalletAddChainError(error) {
@@ -554,7 +565,7 @@ export default function Bridge({ location }) {
             await switchToBridgeChain(walletProvider, sourceChain).catch(
                 (e) => {
                     throw new Error(
-                        `The network was not switched, so nothing was sent. ${formatError(
+                        `The network was not switched, so nothing was sent. ${walletReason(
                             e
                         )}`
                     );
@@ -645,7 +656,6 @@ export default function Bridge({ location }) {
                 throw new Error(rejection);
             }
 
-            setSending(true);
             setActionMessage("Checking bridge allowance...");
 
             const signer = provider.getSigner();
@@ -686,6 +696,7 @@ export default function Bridge({ location }) {
                 let timer;
                 let sent = null;
                 let ended = {};
+                setSending(true);
                 try {
                     const mined = await waitForSuccess(
                         send(request),
