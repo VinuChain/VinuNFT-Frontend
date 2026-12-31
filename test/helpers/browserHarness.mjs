@@ -854,6 +854,20 @@ export async function walletsInReach(page) {
     return wallets;
 }
 
+/** Hold back which network the wallet is on, until the returned function is called. */
+export async function holdNetwork(page) {
+    await page.evaluate(() => {
+        const { ethereum } = window;
+        const { request } = ethereum;
+        const answer = new Promise((done) => (window.__answerNetwork = done));
+        ethereum.request = async (call) => {
+            if (call.method === "eth_chainId") await answer;
+            return request.call(ethereum, call);
+        };
+    });
+    return () => page.evaluate(() => window.__answerNetwork());
+}
+
 /** Drive the Web3Modal picker through to the injected wallet. */
 export async function connectWallet(page) {
     // The button is in the server HTML, so it is visible before it works.
