@@ -32,6 +32,8 @@ import {
     openModal,
     footerButton,
     setChainAnswers,
+    png,
+    sends,
 } from "./helpers/browserHarness.mjs";
 
 useBrowser();
@@ -1583,19 +1585,24 @@ async function mintText(page) {
     await page.locator("button", { hasText: /^Mint$/ }).click();
 }
 
-test("a mint whose result is not known says so on the next page too", { skip: !hasBuild }, async () => {
+test("a mint that stops before its transaction says so on the next page too", { skip: !hasBuild }, async () => {
     const { page, context } = await openPage("/mint/", {}, {}, { viewport: DESKTOP });
     try {
         await pressConnect(page);
         await isConnected(page);
-        // The mock wallet's receipt has no events.
-        await mintText(page);
-        const error = pageError(page).filter({ hasText: /^The mint was mined but the receipt carries no new token/ });
-        await error.waitFor();
+        await page.locator('input[name="title"]').fill("Art");
+        await page.locator('input[name="description"]').fill("An image");
+        // There is no upload service here.
+        await page.locator("input.file-input").setInputFiles({ name: "art.png", mimeType: "image/png", buffer: png() });
+        await page.locator('img[src^="blob:"]').first().waitFor();
+        await page.locator("button", { hasText: /^Mint$/ }).click();
+        await pageError(page).waitFor();
+        const message = await pageError(page).textContent();
+        assert.equal((await sends(page)).length, 0);
         await page.evaluate(() => window.___navigate("/media/"));
         await page.locator(".media-kit-page").waitFor();
         await page.waitForTimeout(300);
-        assert.equal(await error.count(), 1);
+        assert.equal(await pageError(page).textContent({ timeout: 1000 }), message);
     } finally {
         await context.close();
     }

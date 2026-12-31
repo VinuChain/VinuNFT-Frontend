@@ -3519,7 +3519,7 @@ test(
             await toggle.waitFor({ state: "detached" });
             assert.ok(
                 await error
-                    .locator(".delete")
+                    .locator(".message-body")
                     .evaluate((node) => node === document.activeElement)
             );
         } finally {
