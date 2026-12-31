@@ -193,7 +193,7 @@ fails and nothing changes.
 If it is there, at most the last 16 blocks were read too early. The next scan starts 127
 blocks below that head, so it reads them again, and at least 112 real blocks before them.
 Those are what is left for a reorg, or a node that is behind, after such a head. Until the
-chain has passed it, a load takes the index as current and scans nothing, so an event in
+chain has reached it, a load takes the index as current and scans nothing, so an event in
 those blocks can show up to 16 blocks late, about two and a half minutes.
 
 The index, item history, `/activity/` and a wallet's reads all go to such a head, so
@@ -239,13 +239,13 @@ starts from, one through a wallet's RPC, and one whose store does not answer or 
 no room for a mark. A wallet's load starts from the same as any other, but leaves
 the store as it was in every row.
 
-**A warm index can know more than a new scan.** Once a sale is more than 128 blocks
-below the last indexed block, a fee split that was read is kept, although the RPC may
-no longer answer for the block of that sale. A scan from the start then shows that
-split as unknown. A newer sale is read again by each load, so its split is lost if
-the RPC has dropped that block by then, which it does after about 15.
-[#55](https://github.com/VinuChain/VinuNFT-Frontend/issues/55) ends that. Apart from this and the block at which a
-creator was read, both give the same state.
+**A warm index can know more than a new scan.** Once a sale is more than 128 blocks below
+the last indexed block, a fee split that was read is kept, although the RPC may no longer
+answer for the block of that sale. A scan from the start then shows that split as
+unknown. A newer sale is read again by each load, so its split is lost if the RPC has
+dropped that block by then, which it does after about 15.
+[#55](https://github.com/VinuChain/VinuNFT-Frontend/issues/55) ends that. Apart from this
+and the block at which a creator was read, both give the same state.
 
 **A creator or a format is kept only while its token exists.** The contract gives an
 id once, and deletes the author and the text when the last copy is burnt. A token

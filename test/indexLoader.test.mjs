@@ -2259,6 +2259,31 @@ for (const [what, before, after] of [
         const { state } = await loadIndex(provider);
         assert.equal(sourceOf(state), after ?? "chain");
     });
+
+    test(`${what} from item history as well, in a tab that stays open`, async () => {
+        reset();
+        const block = HEAD - 111;
+        const logs = [...ALL_LOGS];
+        if (before) logs.push(listedAt(block, before));
+        const provider = ownRpc({ logs, head: HEAD + 16 });
+        provider.chain = HEAD;
+        const { contract, fromBlock } = marketplaceTo(provider);
+        const listed = async () => {
+            const head = await scanToHead([{ contract, fromBlock }]);
+            const events = await queryFilterChunked(
+                contract,
+                {},
+                fromBlock,
+                head
+            );
+            return [82, 83].filter((id) => lists(events, id));
+        };
+        assert.deepEqual(await listed(), before ? [before] : []);
+        if (before) logs.pop();
+        if (after) logs.push(listedAt(block, after));
+        provider.chain = provider.head = HEAD + 5000;
+        assert.deepEqual(await listed(), after ? [after] : []);
+    });
 }
 
 /**
