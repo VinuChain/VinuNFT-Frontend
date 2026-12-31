@@ -208,7 +208,7 @@ test("after a step mines, an older node's answer is never used", async () => {
 // `falseHeads` is how many head reads in a row are 5,000 blocks too high.
 // `readHead` reads three heads before it fails, so four take a second attempt.
 for (const falseHeads of [1, 4]) {
-    test(`funds are read at the real head after ${falseHeads} false`, async () => {
+    test(`funds are read at the real head after ${falseHeads} false one(s)`, async () => {
         const real = MINED + 1;
         let heads = 0;
         const { provider, tags } = fakeProvider((method, tag, [number]) => {
