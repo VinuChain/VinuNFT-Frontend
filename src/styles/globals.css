@@ -1248,8 +1248,7 @@ input[type="radio"] {
 /* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
  * error (25, or 31 in a very short window), the header with its menu (30),
  * dialogs (40), tooltips (999), toasts (9999), the buy dialog (10000,
- * BuyModal.js) and, while an error is open, the wallet picker (10000), the
- * Markdown editor when it fills the screen (99999). `body` makes these outrank
+ * BuyModal.js) and the wallet picker (10000), the Markdown editor when it fills the screen (99999). `body` makes these outrank
  * Bulma's own rules in any order. White is 5.6:1 on this red. */
 body .message.is-danger {
     /* In very short windows, give up padding before cutting into the
@@ -1357,23 +1356,31 @@ body .message.is-danger :focus-visible {
 }
 
 /* By itself the wallet picker sits at 2, under the header, the page error and
- * the toasts. */
+ * the toasts. Named twice to outrank the library's own rule. Its 100vh reaches
+ * under the toolbar of a phone's browser. */
 .web3modal-modal-lightbox.web3modal-modal-lightbox {
+    height: 100dvh;
     z-index: 10000;
 }
 
+/* Clear of the Close button, which stays in view. */
+.web3modal-modal-card {
+    scroll-padding-bottom: 48px;
+}
+
 .wallet-picker__close {
-    background: none;
+    background: #fff;
     border: 0;
     border-radius: 0;
     border-top: 1px solid #dcdce3;
+    bottom: 0;
     color: #07100d;
     cursor: pointer;
     font: inherit;
     font-weight: 600;
     grid-column: 1 / -1;
-    min-height: 44px;
-    padding: 12px;
+    height: 48px;
+    position: sticky;
 }
 
 .wallet-picker__close:hover {

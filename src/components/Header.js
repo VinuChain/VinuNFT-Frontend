@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { RoutingLink, WalletButton } from ".";
 import { currentWalletProvider, useWalletProvider } from "../common/provider";
+import ignoreHeldKey from "../common/ignoreHeldKey";
 import { followFocus } from "../common/keepInView";
 import { isReloadHeld } from "../common/reloadHold";
 import config from "../config";
@@ -89,6 +90,7 @@ export default function Header() {
             const button = target.closest(".vinunft-wallet__button");
             if (!button) return;
             if (shell.current.contains(button)) burger.current.focus();
+            ignoreHeldKey();
             setActive(false);
         };
         document.addEventListener("click", closeMenu, true);

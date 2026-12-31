@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
@@ -212,6 +212,7 @@ export default function Bridge({ location }) {
             : "into";
 
     const [walletProvider] = useWalletProvider();
+    const routeStatus = useRef(null);
     const [walletAddress, setWalletAddress] = useState(null);
     const [catalog, setCatalog] = useState(null);
     const [catalogError, setCatalogError] = useState(null);
@@ -921,6 +922,8 @@ export default function Bridge({ location }) {
                         </label>
 
                         <p
+                            ref={routeStatus}
+                            tabIndex={-1}
                             className={
                                 canSign
                                     ? "notification is-success"
@@ -932,7 +935,7 @@ export default function Bridge({ location }) {
 
                         {!walletProvider ? (
                             <div className="bridge-wallet-inline">
-                                <WalletButton />
+                                <WalletButton focusAfter={routeStatus} />
                             </div>
                         ) : (
                             <></>

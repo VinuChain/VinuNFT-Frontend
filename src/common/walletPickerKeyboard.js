@@ -1,32 +1,20 @@
 import coverPage from "./coverPage";
+import ignoreHeldKey from "./ignoreHeldKey";
 
 /**
  * Web3Modal's wallet picker works only with a mouse or touch: it handles no
  * keys, and its options are plain boxes. This makes the open picker a dialog,
  * like useModalFocus does for the site's own. That hook can't be used here,
  * because Web3Modal draws the picker itself, outside the page.
- */
-
-const isShown = (node) => node?.getClientRects().length > 0;
-
-/** Focus the header's menu button, or its home link on a wide screen. */
-export function focusHeader() {
-    [".vinunft-header__burger", ".vinunft-header__home"]
-        .map((selector) => document.querySelector(selector))
-        .find(isShown)
-        ?.focus();
-}
-
-/**
- * Call it once the picker is open. `opener` is the button that opened it.
- * Returns the function to call once the picker has closed.
+ *
+ * Call it once the picker is open, with the button that opened it. `close`
+ * closes the picker. Call `leave` once it has closed, however that happened.
  */
 export function enterWalletPicker(opener) {
     const picker = document.getElementById("WEB3_CONNECT_MODAL_ID");
     const card = picker.querySelector(".web3modal-modal-card");
     const options = [...picker.querySelectorAll(".web3modal-provider-wrapper")];
-    const dismiss = () =>
-        picker.querySelector(".web3modal-modal-hitbox").click();
+    const close = () => picker.querySelector(".web3modal-modal-hitbox").click();
 
     card.setAttribute("role", "dialog");
     card.setAttribute("aria-modal", "true");
@@ -38,18 +26,18 @@ export function enterWalletPicker(opener) {
         option.querySelector("img").alt = "";
     }
 
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "wallet-picker__close";
-    close.textContent = "Close";
+    const closeButton = document.createElement("button");
+    closeButton.type = "button";
+    closeButton.className = "wallet-picker__close";
+    closeButton.textContent = "Close";
     // Safari skips buttons on Tab unless they have a tabindex.
-    close.tabIndex = 0;
-    close.addEventListener("click", dismiss);
-    card.append(close);
+    closeButton.tabIndex = 0;
+    closeButton.addEventListener("click", close);
+    card.append(closeButton);
 
-    const controls = [...options, close];
+    const controls = [...options, closeButton];
     controls[0].focus();
-    // Toasts are beside the page, not in it.
+    // Starting from the toasts covers everything around them: the whole page.
     const uncoverPage = coverPage(document.querySelector(".Toastify"));
 
     // The wallet may now show a prompt of its own on the page.
@@ -61,8 +49,7 @@ export function enterWalletPicker(opener) {
         });
     }
 
-    // Beside the page and the picker. A page that has just been gone back to
-    // takes the focus too.
+    // A wallet's prompt is outside both the picker and the page.
     const page = document.getElementById("___gatsby");
     const isInWalletPrompt = () => {
         const { activeElement, body } = document;
@@ -73,56 +60,56 @@ export function enterWalletPicker(opener) {
         );
     };
 
-    let isKeyDown = false;
-    let hasLeft = false;
-
-    const onKey = (event) => {
-        const { type, key, shiftKey, repeat } = event;
-        isKeyDown = type === "keydown";
-
-        // The key that closed the picker would press the button that has the
-        // focus now.
-        if (hasLeft) {
-            if (!isKeyDown || repeat) event.preventDefault();
-            if (!repeat) stopListening();
-            return;
-        }
-
-        if (!isKeyDown || isInWalletPrompt()) return;
-
+    const onKeyDown = (event) => {
+        if (isInWalletPrompt()) return;
+        const { key, shiftKey, repeat } = event;
         const focused = document.activeElement;
         const at = controls.indexOf(focused);
         if (key === "Escape") {
             event.preventDefault();
-            dismiss();
+            close();
         } else if (key === "Tab" && !asked) {
             event.preventDefault();
             // From outside the controls (-1), Shift+Tab goes to the last one.
             const next = shiftKey ? (at < 0 ? -1 : at - 1) : at + 1;
             (controls.at(next) ?? controls[0]).focus();
-        } else if (key === "Enter" || key === " ") {
+        } else if (
+            (key === "Enter" || key === " ") &&
+            options.includes(focused)
+        ) {
+            event.preventDefault();
             // The key that opened the picker can still be down.
-            if (repeat) event.preventDefault();
-            else if (options.includes(focused)) {
-                event.preventDefault();
-                focused.click();
-            }
+            if (!repeat) focused.click();
         }
     };
-    const stopListening = () => {
-        document.removeEventListener("keydown", onKey, true);
-        document.removeEventListener("keyup", onKey, true);
-    };
-    document.addEventListener("keydown", onKey, true);
-    document.addEventListener("keyup", onKey, true);
+    document.addEventListener("keydown", onKeyDown, true);
 
-    return () => {
-        hasLeft = true;
-        if (!isKeyDown) stopListening();
+    const returnFocus = () => {
+        // The menu that holds the button may be closed, or the page gone.
+        const target = [
+            opener,
+            document.querySelector(".vinunft-header__burger"),
+            document.querySelector(".vinunft-header__home"),
+        ].find((node) => node?.getClientRects().length > 0);
+        target?.focus();
+    };
+
+    const leave = () => {
+        document.removeEventListener("keydown", onKeyDown, true);
         uncoverPage();
-
-        if (isInWalletPrompt()) return;
-        if (isShown(opener)) opener.focus();
-        else focusHeader();
+        if (!isInWalletPrompt()) {
+            ignoreHeldKey();
+            returnFocus();
+            return;
+        }
+        // Some prompts go away only after the wallet has answered.
+        const changes = new MutationObserver(() => {
+            if (isInWalletPrompt()) return;
+            changes.disconnect();
+            if (document.activeElement === document.body) returnFocus();
+        });
+        changes.observe(document.body, { childList: true, subtree: true });
     };
+
+    return { close, leave };
 }

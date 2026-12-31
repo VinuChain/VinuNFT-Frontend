@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import Web3Modal from "web3modal";
 import {
     createWalletProvider,
@@ -12,7 +12,8 @@ import ethProvider from "eth-provider";
 import { useRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
 import { safePalProviderOptions } from "../common/safepal";
-import { enterWalletPicker, focusHeader } from "../common/walletPickerKeyboard";
+import { useReturnFocus } from "../common/returnFocus";
+import { enterWalletPicker } from "../common/walletPickerKeyboard";
 import { replaceWalletSubscription } from "../common/walletSubscription";
 import {
     isSameWallet,
@@ -20,18 +21,20 @@ import {
     requestAccountPicker,
 } from "../common/accountPicker";
 
-export default function WalletButton() {
+/**
+ * Where the page drops the button once a wallet is connected, `focusAfter` is a
+ * ref to what gets its focus.
+ */
+export default function WalletButton({ focusAfter }) {
     const [, setReadProvider] = useReadProvider();
     const [walletProvider, setWalletProvider] = useWalletProvider();
     const [, setStandardError] = useRecoilState(standardErrorState);
 
-    // The bridge page's own button goes away once a wallet is connected. React
-    // detaches it before removing it, so it can still have the focus.
-    const button = useRef(null);
-    const attach = useCallback((node) => {
-        if (!node && button.current === document.activeElement) focusHeader();
-        button.current = node;
-    }, []);
+    const button = useReturnFocus(focusAfter);
+
+    // The picker is outside the page, so it would stay open on the next one.
+    const picker = useRef(null);
+    useEffect(() => () => picker.current?.close(), []);
 
     const providerOptions = {
         frame: {
@@ -96,12 +99,12 @@ export default function WalletButton() {
         web3Modal.clearCachedProvider();
 
         let wallet;
-        let leavePicker;
 
         try {
             const connecting = web3Modal.connect();
             // With a single wallet to offer it connects without a picker.
-            if (web3Modal.show) leavePicker = enterWalletPicker(currentTarget);
+            if (web3Modal.show)
+                picker.current = enterWalletPicker(currentTarget);
             wallet = await connecting;
         } catch (e) {
             if (e?.message) {
@@ -113,7 +116,8 @@ export default function WalletButton() {
             }
             return;
         } finally {
-            leavePicker?.();
+            picker.current?.leave();
+            picker.current = null;
         }
 
         setStandardError(null);
@@ -209,7 +213,7 @@ export default function WalletButton() {
         <div className="vinunft-wallet">
             <button
                 type="button"
-                ref={attach}
+                ref={button}
                 className="vinunft-wallet__button"
                 onClick={connectWallet}
             >
