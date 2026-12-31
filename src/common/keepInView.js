@@ -31,11 +31,14 @@ export function keepInViewNextFrame(node) {
     restoreFocus?.(node);
 }
 
-/** Whether all of `node` is in the window, and clear of the header. */
-export function isInView(node, header) {
-    const { top, bottom } = node.getBoundingClientRect();
-    const under = Math.max(0, header.getBoundingClientRect().bottom);
-    return top >= under && bottom <= window.innerHeight;
+/** Whether all of the control with the focus is clear of the header and error. */
+export function isFocusInView() {
+    const node = document.activeElement;
+    const { top, bottom, under, over } = measure(
+        node,
+        node.contentDocument?.activeElement ?? node
+    );
+    return top >= under && bottom <= over;
 }
 
 /**
@@ -216,16 +219,21 @@ export function followFocus(leaveHeader) {
     };
 }
 
-function scrollClear(node, control) {
+/** The header, if it sticks. If not it covers nothing, and scrolls like the page. */
+function stickyHeader() {
     const header = document.querySelector(".vinunft-header-shell");
-    // One that does not stick covers nothing, and scrolls like the page.
-    const isSticky = header && getComputedStyle(header).position === "sticky";
-    if ((isSticky && header.contains(node)) || isFixed(node)) return;
-    // The frame itself can have the focus, and a pressed link must not move.
-    const isInFrame = control !== node;
-    if (isInFrame && !control?.matches(":focus-visible")) return;
+    return header && getComputedStyle(header).position === "sticky"
+        ? header
+        : null;
+}
+
+/**
+ * Where `control` is in the window, and the space between the header and the
+ * error. `node` is the control itself, or the frame that holds it.
+ */
+function measure(node, control) {
     let { top, bottom } = control.getBoundingClientRect();
-    if (isInFrame) {
+    if (control !== node) {
         const start = node.getBoundingClientRect().top + node.clientTop;
         top += start;
         bottom += start;
@@ -233,8 +241,16 @@ function scrollClear(node, control) {
     const error = document.querySelector(".message.is-danger");
     // At its full height: the end of the page pushes a sticky header up, and it
     // comes down again as this scrolls.
-    const under = isSticky ? header.offsetHeight : 0;
+    const under = stickyHeader()?.offsetHeight ?? 0;
     const over = error?.getBoundingClientRect().top ?? window.innerHeight;
+    return { top, bottom, under, over };
+}
+
+function scrollClear(node, control) {
+    if (stickyHeader()?.contains(node) || isFixed(node)) return;
+    // The frame itself can have the focus, and a pressed link must not move.
+    if (control !== node && !control?.matches(":focus-visible")) return;
+    const { top, bottom, under, over } = measure(node, control);
     const down = top - under - GAP;
     const up = bottom - over + GAP;
     // Less than a pixel is rounding.

@@ -5,7 +5,7 @@ import { currentWalletProvider, useWalletProvider } from "../common/provider";
 import ignoreHeldKey from "../common/ignoreHeldKey";
 import {
     followFocus,
-    isInView,
+    isFocusInView,
     keepInViewNextFrame,
 } from "../common/keepInView";
 import { isReloadHeld } from "../common/reloadHold";
@@ -67,10 +67,7 @@ export default function Header() {
             window.location.reload();
         }
 
-        // The visitor has gone to another page, which has its own header.
-        if (!shell.current) return;
-        const focused = document.activeElement;
-        inView.current = isInView(focused, shell.current) ? focused : null;
+        inView.current = isFocusInView() ? document.activeElement : null;
         setChainId(newChainId);
     }
 

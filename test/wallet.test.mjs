@@ -10,6 +10,7 @@ import {
     routeOffline,
     installMockWallet,
     connectWallet,
+    holdNetwork,
     pickInjectedWallet,
     bodyText,
     walletCalls,
@@ -659,15 +660,7 @@ for (const [focus, selector, at] of [
             await connectWallet(page);
             const alert = page.locator(".vinunft-header__network-alert");
             await alert.waitFor();
-            await page.evaluate(() => {
-                const { ethereum } = window;
-                const { request } = ethereum;
-                const answer = new Promise((done) => (window.__answerNetwork = done));
-                ethereum.request = async (call) => {
-                    if (call.method === "eth_chainId") await answer;
-                    return request.call(ethereum, call);
-                };
-            });
+            const answerNetwork = await holdNetwork(page);
             // The first page is gone by the time its answer comes.
             for (const name of ["Mint", "Bridge"]) {
                 await page.locator(".vinunft-header__menu a", { hasText: name }).click();
@@ -686,7 +679,7 @@ for (const [focus, selector, at] of [
             const top = () => content.evaluate((node) => node.getBoundingClientRect().top);
             const before = await top();
             assert.equal(await alert.count(), 0);
-            await page.evaluate(() => window.__answerNetwork());
+            await answerNetwork();
             await alert.waitFor();
             // Past the time in which the page keeps the focus in view.
             await page.waitForTimeout(500);
