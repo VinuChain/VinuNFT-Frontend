@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 
 // These tests scan from block 0, long before the contracts were there.
@@ -36,6 +36,8 @@ const UNFILTERED_NODE_LIMIT = 100;
 const MARKETPLACE_FIRST_BLOCK = 2232125;
 const HEAD_AT_AUDIT = 14719796;
 const HEAD_HEX = `0x${HEAD_AT_AUDIT.toString(16)}`;
+
+beforeEach(_resetLogCache);
 
 test("MAX_LOG_BLOCK_RANGE matches the limit the node actually enforces", () => {
     assert.equal(MAX_LOG_BLOCK_RANGE, NODE_LIMIT);
@@ -191,7 +193,6 @@ const log = (blockNumber, topic, logIndex = 0) => ({
 });
 
 test("queryFilterChunked: every request filters by contract address", async () => {
-    _resetLogCache();
     const c = fakeContract(HEAD_AT_AUDIT);
     await queryFilterChunked(c, { topics: [SIG_A] }, MARKETPLACE_FIRST_BLOCK, "latest");
 
@@ -207,14 +208,12 @@ test("queryFilterChunked: every request filters by contract address", async () =
 });
 
 test("queryFilterChunked: resolves 'latest' and covers up to the head block", async () => {
-    _resetLogCache();
     const c = fakeContract(250000);
     await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
     assert.equal(Math.max(...c.asked.map(([, to]) => to)), 250000);
 });
 
 test("queryFilterChunked: returns matching events in ascending block order", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(275000, SIG_A), log(10, SIG_A), log(150000, SIG_B)]);
     const events = await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
     assert.deepEqual(events.map((e) => e.blockNumber), [10, 275000]);
@@ -222,7 +221,6 @@ test("queryFilterChunked: returns matching events in ascending block order", asy
 });
 
 test("queryFilterChunked: a second filter reuses the cached pass, costing no requests", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A), log(20, SIG_B)]);
     await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
     const afterFirst = c.asked.length;
@@ -232,7 +230,6 @@ test("queryFilterChunked: a second filter reuses the cached pass, costing no req
 });
 
 test("queryFilterChunked: concurrent filters share one pass", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A), log(20, SIG_B)]);
     // History fires its filters together; without in-flight caching each one
     // starts its own full pass, which is what cost 1500 requests per page.
@@ -245,14 +242,12 @@ test("queryFilterChunked: concurrent filters share one pass", async () => {
 });
 
 test("queryFilterChunked: an undecodable log does not break the scan", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A), log(15, "0x" + "f".repeat(64))]);
     const events = await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
     assert.deepEqual(events.map((e) => e.blockNumber), [10]);
 });
 
 test("queryFilterChunked: a failing sub-range rejects rather than returning partial history", async () => {
-    _resetLogCache();
     const c = fakeContract(500000, [log(10, SIG_A)]);
     const real = c.provider.getLogs;
     c.provider.getLogs = async (args) => {
@@ -267,7 +262,6 @@ test("queryFilterChunked: a failing sub-range rejects rather than returning part
 });
 
 test("queryFilterChunked: honours an explicit numeric toBlock", async () => {
-    _resetLogCache();
     const c = fakeContract(9999999, [log(10, SIG_A), log(500000, SIG_A)]);
     const events = await queryFilterChunked(c, { topics: [SIG_A] }, 0, 100000);
     assert.deepEqual(events.map((e) => e.blockNumber), [10]);
@@ -279,7 +273,6 @@ test("scan concurrency is bounded", () => {
 });
 
 test("queryFilterChunked: a failed pass is not cached, so a retry can succeed", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A), log(250000, SIG_A)]);
     const real = c.provider.getLogs;
     let failing = true;
@@ -302,7 +295,6 @@ test("queryFilterChunked: a failed pass is not cached, so a retry can succeed", 
 });
 
 test("queryFilterChunked: a failed wider pass does not poison an earlier range", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A)]);
     const real = c.provider.getLogs;
     let failing = true;
@@ -319,7 +311,6 @@ test("queryFilterChunked: a failed wider pass does not poison an earlier range",
 // --- reorg safety, retry and removed-log handling ---------------------------
 
 test("queryFilterChunked: a delta scan re-reads the recent tail, so an orphaned log is dropped", async () => {
-    _resetLogCache();
     // `logs` is the contract's live log set; mutating it simulates the node
     // answering differently after a reorg replaced the tip.
     const logs = [log(299999, SIG_A, 0)];
@@ -342,7 +333,6 @@ test("queryFilterChunked: a delta scan re-reads the recent tail, so an orphaned 
 });
 
 test("queryFilterChunked: the rescan window never re-reads below fromBlock", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(250000, SIG_A)]);
     await queryFilterChunked(c, { topics: [SIG_A] }, 250000, 300000);
     await queryFilterChunked(c, { topics: [SIG_A] }, 250000, 400000);
@@ -352,7 +342,6 @@ test("queryFilterChunked: the rescan window never re-reads below fromBlock", asy
 });
 
 test("queryFilterChunked: rescanning does not duplicate an unchanged log", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(299999, SIG_A)]);
     await queryFilterChunked(c, { topics: [SIG_A] }, 0, 300000);
     const second = await queryFilterChunked(c, { topics: [SIG_A] }, 0, 400000);
@@ -360,7 +349,6 @@ test("queryFilterChunked: rescanning does not duplicate an unchanged log", async
 });
 
 test("queryFilterChunked: a transiently failing sub-range is retried, not fatal", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A), log(250000, SIG_A)]);
     const real = c.provider.getLogs;
     let attempts = 0;
@@ -378,7 +366,6 @@ test("queryFilterChunked: a transiently failing sub-range is retried, not fatal"
 });
 
 test("queryFilterChunked: a permanently failing sub-range still rejects", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A)]);
     const real = c.provider.getLogs;
     c.provider.getLogs = async (args) => {
@@ -393,7 +380,6 @@ test("queryFilterChunked: a permanently failing sub-range still rejects", async 
 });
 
 test("queryFilterChunked: an answer the node would repeat is not asked for again", async () => {
-    _resetLogCache();
     const c = fakeContract(10);
     let attempts = 0;
     c.provider.getLogs = async () => {
@@ -408,7 +394,6 @@ test("queryFilterChunked: an answer the node would repeat is not asked for again
 });
 
 test("queryFilterChunked: a head block that goes unanswered once is asked for again", async () => {
-    _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A)]);
     let attempts = 0;
     c.provider.send = async () => {
@@ -423,7 +408,6 @@ test("queryFilterChunked: a head block that goes unanswered once is asked for ag
 });
 
 test("queryFilterChunked: once a pass has rejected it sends nothing more", async () => {
-    _resetLogCache();
     const c = fakeContract(HEAD_AT_AUDIT);
     let sent = 0;
     let inFlight = 0;
@@ -447,7 +431,6 @@ test("queryFilterChunked: once a pass has rejected it sends nothing more", async
 });
 
 test("queryFilterChunked: once a range has failed for good, the others are not retried", async () => {
-    _resetLogCache();
     const c = fakeContract(HEAD_AT_AUDIT);
     const asked = [];
     c.provider.getLogs = async ({ fromBlock }) => {
@@ -460,7 +443,6 @@ test("queryFilterChunked: once a range has failed for good, the others are not r
 });
 
 test("queryFilterChunked: a failed refresh keeps what was already cached", async () => {
-    _resetLogCache();
     const logs = [log(10, SIG_A), log(HEAD_AT_AUDIT - 5, SIG_A)];
     const c = fakeContract(HEAD_AT_AUDIT, logs);
     const answer = c.provider.getLogs;
@@ -484,7 +466,6 @@ test("queryFilterChunked: a failed refresh keeps what was already cached", async
 });
 
 test("queryFilterChunked: a log flagged removed is skipped (defensive only)", async () => {
-    _resetLogCache();
     // DEFENSIVE: eth_getLogs on canonical blocks reports removed:false for
     // every log (checked against all 11 live marketplace logs) — a reverted log
     // is simply absent. removed:true comes from eth_getFilterChanges, which
@@ -562,7 +543,6 @@ test("scanContracts: a scan stopped by its caller goes on for the reads that wai
 });
 
 test("scanContracts: a scan stopped while it waits for another one sends nothing", async () => {
-    _resetLogCache();
     // Three more ranges, all of which it could send at once.
     const head = 14500000;
     const further = head + 249999;
@@ -581,7 +561,6 @@ test("scanContracts: a scan stopped while it waits for another one sends nothing
 });
 
 test("scanContracts: a finished scan is built on, also when its caller has stopped since", async () => {
-    _resetLogCache();
     const c = throughOurRpc(fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]));
     const targets = [{ contract: c, fromBlock: 0 }];
     let lost = false;
@@ -597,7 +576,6 @@ test("scanContracts: a finished scan is built on, also when its caller has stopp
 });
 
 test("scanContracts: an answer is reported once, however many ways a scan waits for it", async () => {
-    _resetLogCache();
     // One answer at a time, and none before every scan has started.
     let release;
     const started = new Promise((resolve) => (release = resolve));
@@ -636,7 +614,6 @@ test("scanContracts: an answer is reported once, however many ways a scan waits 
 });
 
 test("scanContracts: many scans that wait for each other all stop at once", { timeout: 10000 }, async () => {
-    _resetLogCache();
     const provider = {
         getNetwork: async () => ({}),
         send: async (method) => (method === "eth_blockNumber" ? HEAD_HEX : []),
@@ -659,7 +636,6 @@ test("scanContracts: many scans that wait for each other all stop at once", { ti
 });
 
 test("scanContracts: a stopped scan does not go on for one that has failed", { timeout: 10000 }, async (t) => {
-    _resetLogCache();
     const [a, b] = ["0xaa", "0xbb"].map((address) =>
         fakeContract(HEAD_AT_AUDIT + 1, [], address)
     );
@@ -693,7 +669,6 @@ test("scanContracts: a stopped scan does not go on for one that has failed", { t
 });
 
 test("scanContracts: finished scans are let go of, except the one that starts first", async () => {
-    _resetLogCache();
     const c = throughOurRpc(
         fakeContract(HEAD_AT_AUDIT + 100, [log(10, SIG_A)])
     );
@@ -719,7 +694,6 @@ test("scanContracts: finished scans are let go of, except the one that starts fi
 });
 
 test("scanContracts: only finished scans of the same contract are let go of", async () => {
-    _resetLogCache();
     const [a, b] = ["0xaa", "0xbb"].map((address) =>
         fakeContract(HEAD_AT_AUDIT + 100, [], address)
     );
@@ -798,7 +772,6 @@ test("a read that starts after a scan was stopped does not wait for it", { timeo
 });
 
 test("scanContracts: reports each answered range, and stops when the report throws", async () => {
-    _resetLogCache();
     const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
     const targets = [{ contract: c, fromBlock: 0 }];
     let answered = 0;

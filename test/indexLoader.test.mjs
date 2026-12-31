@@ -277,7 +277,12 @@ test("cold and warm scan cost: one request per range for all three contracts, th
     assert.equal(
         provider.counts.call - coldCalls,
         0,
-        "creators already resolved must not be re-read"
+        "creators, fee splits and formats already read must not be read again"
+    );
+    assert.equal(
+        provider.counts.receipt,
+        2,
+        "sales already checked must not be checked again"
     );
 });
 
@@ -358,7 +363,6 @@ test("a combined scan neither drops nor repeats what some contracts already have
     const ids = (events) =>
         events.map((e) => `${e.blockNumber}:${e.logIndex}:${e.event}`);
 
-    reset();
     const cold = (await scanContracts(targets, HEAD)).map(ids);
     assert.equal(cold.flat().length, 17);
 
@@ -761,18 +765,6 @@ test("a sale whose historical reads fail stays indexed with no split invented", 
             "an unreadable split is unknown, not zero"
         );
     }
-});
-
-test("settlements and formats are resolved once, not on every load", async () => {
-    const provider = fakeProvider();
-    await loadIndex(provider);
-    const cold = provider.counts.call;
-    const coldReceipts = provider.counts.receipt;
-
-    provider.head = HEAD + 50;
-    await loadIndex(provider);
-    assert.equal(provider.counts.call - cold, 0);
-    assert.equal(provider.counts.receipt - coldReceipts, 0);
 });
 
 test("a refresh after a reorg drops the orphaned listing instead of keeping it", async () => {
@@ -2412,7 +2404,6 @@ test("a wallet's load goes on by itself when the scan of ours it waits for fails
         [history, true, 3],
     ]) {
         withStorage(t);
-        reset();
         const wallet = fakeProvider({ head: HEAD - 10 });
         if (readBefore) await readHistory(wallet);
         wallet.head = HEAD;
