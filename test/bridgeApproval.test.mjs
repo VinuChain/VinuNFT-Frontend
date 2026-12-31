@@ -599,6 +599,52 @@ test(
     }
 );
 
+test(
+    "dismissing a note never leaves the focus under the header",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX);
+            await waitForBody(page, /Confirmed on VinuChain/, "the bridge");
+            const note = { hash: APPROVAL_TX_HASH, chainType: "VC", what: "approval" };
+            const hidden = [];
+            for (const below of [0, 20, 40, 60, 80, 100, 120]) {
+                await page.evaluate(
+                    ([key, note]) => sessionStorage.setItem(key, JSON.stringify([note])),
+                    ["vinunft-pending-bridge", note]
+                );
+                await page.reload({ waitUntil: "domcontentloaded" });
+                await waitForHydration(page);
+                await earlierNote(page).waitFor();
+                await page.getByRole("button", { name: "Dismiss" }).evaluate((node, below) => {
+                    const { bottom } = document
+                        .querySelector(".vinunft-header-shell")
+                        .getBoundingClientRect();
+                    scrollBy(0, node.getBoundingClientRect().top - bottom - below);
+                }, below);
+                await page.getByRole("button", { name: "Dismiss" }).click();
+                await earlierNote(page).waitFor({ state: "detached" });
+                await page.waitForTimeout(300);
+                const { text, top, header } = await page.evaluate(() => ({
+                    text: document.activeElement.textContent,
+                    top: document.activeElement.getBoundingClientRect().top,
+                    header: document
+                        .querySelector(".vinunft-header-shell")
+                        .getBoundingClientRect().bottom,
+                }));
+                assert.equal(text, "Into VinuChain");
+                if (top < header) hidden.push({ below, top, header });
+            }
+            assert.deepEqual(hidden, []);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
 /** Follows a link in the app and comes back, without loading a new page. */
 const leaveAndReturn = async (page) => {
     await page.locator('header a[href^="/marketplace"]').first().click();

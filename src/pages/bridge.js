@@ -15,6 +15,7 @@ import {
     readPendingBridges,
     storePendingBridge,
 } from "../common/pendingBridge";
+import { focusInPlace } from "../common/returnFocus";
 import { createWalletProvider, useWalletProvider } from "../common/provider";
 import { holdReload } from "../common/reloadHold";
 import { waitForSuccess } from "../common/transaction_status";
@@ -983,7 +984,7 @@ export default function Bridge({ location }) {
                                         className="button is-small"
                                         onClick={() => {
                                             // This button goes away.
-                                            directionRef.current.focus();
+                                            focusInPlace(directionRef.current);
                                             forgetPendingBridge(hash);
                                         }}
                                     >
