@@ -2997,6 +2997,8 @@ for (const [what, name, key, stays] of [
                     button: page.locator("button", { hasText: /^Mint$/ }),
                     checkbox: page.locator('input[type="checkbox"]').first(),
                 }[name];
+                // The button is disabled until the form is valid.
+                await node.click({ trial: true });
                 // Room to scroll the last button under the header.
                 await page.evaluate(
                     () => (document.body.style.paddingBottom = "1000px")
@@ -3009,7 +3011,7 @@ for (const [what, name, key, stays] of [
                         scrollBy(0, node.getBoundingClientRect().top - 40);
                     });
                     await scrolledTo(page);
-                    const { from, to } = await node.evaluate(
+                    const { from, to, hasFocus } = await node.evaluate(
                         async (node, [key, frames]) => {
                             const send = (key) =>
                                 document.activeElement.dispatchEvent(
@@ -3028,11 +3030,13 @@ for (const [what, name, key, stays] of [
                             send(key);
                             await new Promise((done) => setTimeout(done, 300));
                             await window.waitForFrames(3);
-                            return { from, to: top() };
+                            const hasFocus = document.activeElement === node;
+                            return { from, to: top(), hasFocus };
                         },
                         [key, frames]
                     );
                     const what = `${from} to ${to} after ${frames} frames`;
+                    assert.ok(hasFocus, `${what}, without the focus`);
                     assert.ok(from < 80, what);
                     // The place on screen: the browser corrects the scroll when
                     // something above changes its height.
