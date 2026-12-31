@@ -6,7 +6,7 @@ import {
     uploadPayloadDigest,
 } from "../common/uploadIntent";
 import { sniffImage } from "../common/imageSniff";
-import { clientKey, parseBody } from "../common/apiRateLimit";
+import { clientKey, parseBody, sendJson } from "../common/apiRateLimit";
 import {
     consumeRateLimit,
     RateLimitStoreError,
@@ -65,12 +65,6 @@ export const config = {
         },
     },
 };
-
-function sendJson(res, statusCode, body) {
-    res.status(statusCode);
-    res.setHeader("Content-Type", "application/json");
-    res.send(JSON.stringify(body));
-}
 
 // Keyed with a server secret: there are only 2^32 IPv4 addresses, so an unkeyed
 // hash of one is reversed by trying them all. The Pinata JWT is that secret

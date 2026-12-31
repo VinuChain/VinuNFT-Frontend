@@ -906,6 +906,25 @@ export async function signUpload(wallet, { auth, ...payload }, overrides = {}) {
     };
 }
 
+/** Runs `run` with these environment variables, then puts the old ones back. */
+export async function withEnv(overrides, run) {
+    const previous = {};
+    for (const [name, value] of Object.entries(overrides)) {
+        previous[name] = process.env[name];
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+    }
+
+    try {
+        return await run();
+    } finally {
+        for (const [name, value] of Object.entries(previous)) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+    }
+}
+
 /** The response half of a serverless handler call, recording what was sent. */
 export function response() {
     return {

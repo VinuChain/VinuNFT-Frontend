@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { response } from "./helpers/browserHarness.mjs";
+import { response, withEnv } from "./helpers/browserHarness.mjs";
 
 const { applyApiRateLimit, clientKey, parseBody, sendJson } = await import(
     "../src/common/apiRateLimit.js"
@@ -223,21 +223,15 @@ for (const [what, env, headers, socket, key] of [
     ],
     ["no address at all", {}, FORWARDED, undefined, "socket:unknown"],
 ]) {
-    test(`the key for ${what}`, (t) => {
-        const names = ["TRUSTED_CLIENT_IP_HEADER", "VERCEL"];
-        const previous = names.map((name) => process.env[name]);
-        const set = (name, value) => {
-            if (value === undefined) delete process.env[name];
-            else process.env[name] = value;
-        };
-        t.after(() => names.forEach((name, i) => set(name, previous[i])));
-        names.forEach((name) => set(name, env[name]));
-
-        assert.equal(
-            clientKey({ headers, socket: { remoteAddress: socket } }),
-            key
-        );
-    });
+    test(`the key for ${what}`, () =>
+        withEnv(
+            { TRUSTED_CLIENT_IP_HEADER: undefined, VERCEL: undefined, ...env },
+            () =>
+                assert.equal(
+                    clientKey({ headers, socket: { remoteAddress: socket } }),
+                    key
+                )
+        ));
 }
 
 test("a request with no socket is still counted", () => {
