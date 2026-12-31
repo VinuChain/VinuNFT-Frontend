@@ -8,7 +8,10 @@ const { v1 } = await import("../src/common/abi.js");
 const { createPacer, MAX_CALLS_PER_WINDOW, MAX_IN_FLIGHT } = await import(
     "../src/common/rpcPacer.js"
 );
-const { scanContracts, _resetLogCache } = await import(
+// These tests scan from block 0, long before the contracts were there.
+config.firstBlocks.v1 = { marketplace: 1 };
+
+const { readHead, scanContracts, _resetLogCache } = await import(
     "../src/common/eventScan.js"
 );
 
@@ -142,8 +145,12 @@ const AUTHOR = "0x12BD0b15D5010De455DCe7944265Fe1D35a84023";
 const authorWord = ethers.utils.hexZeroPad(AUTHOR.toLowerCase(), 32);
 
 test("a card read and a scan draw on one limiter, and no call asks for the chain id", async () => {
-    respond = ({ method }) => ok(method === "eth_call" ? authorWord : []);
     const RANGES = 14;
+    const answers = {
+        eth_call: authorWord,
+        eth_getLogs: [],
+    };
+    respond = ({ method }) => ok(answers[method]);
     const scan = scanContracts(
         ["marketplace", "text", "image"].map((name) => ({
             contract: contract(name),
@@ -171,14 +178,15 @@ test("a card read and a scan draw on one limiter, and no call asks for the chain
     }
 });
 
-for (const [what, read, result, expected] of [
+// `more` calls follow the one that is throttled.
+for (const [what, read, result, expected, more = 0] of [
     ["a card read", () => contract("text").authorOf(1), authorWord, AUTHOR],
-    ["the head block", () => defaultReadProvider.getBlockNumber(), "0x10", 16],
+    ["the head block", () => readHead(defaultReadProvider), "0x10", 16, 1],
 ]) {
     test(`${what}: a 429 is one HTTP request, then one paced retry`, async () => {
         respond = (request, n) => (n === 1 ? TOO_MANY : ok(result));
         assert.equal(await read(), expected);
-        assert.equal(requests.length, 2);
+        assert.equal(requests.length, 2 + more);
         assert.ok(requests[1].at - requests[0].at >= 300);
     });
 }

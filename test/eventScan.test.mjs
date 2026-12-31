@@ -1,15 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+// These tests scan from block 0, long before the contracts were there.
+const { default: config } = await import("../src/config.js");
+config.firstBlocks.v1 = { marketplace: 1 };
+
 const {
     blockRanges,
+    checkRunningScans,
     queryFilterChunked,
+    scanContracts,
     topicsMatch,
     _resetLogCache,
     MAX_LOG_BLOCK_RANGE,
     MAX_UNFILTERED_LOG_BLOCK_RANGE,
     SCAN_CONCURRENCY,
 } = await import("../src/common/eventScan.js");
+const { paceProvider } = await import("../src/common/rpcPacer.js");
 
 // Measured 2026-09-02 against BOTH VinuChain RPCs — https://rpc.vinuchain.org
 // (chain 207) and https://vinufoundation-rpc.com (chain 206). They answer
@@ -28,6 +35,7 @@ const UNFILTERED_NODE_LIMIT = 100;
 // Real deployment truth, confirmed via each contract's creation transaction.
 const MARKETPLACE_FIRST_BLOCK = 2232125;
 const HEAD_AT_AUDIT = 14719796;
+const HEAD_HEX = `0x${HEAD_AT_AUDIT.toString(16)}`;
 
 test("MAX_LOG_BLOCK_RANGE matches the limit the node actually enforces", () => {
     assert.equal(MAX_LOG_BLOCK_RANGE, NODE_LIMIT);
@@ -136,7 +144,13 @@ function fakeContract(head, logs = [], address = "0xCafe") {
             },
         },
         provider: {
-            getBlockNumber: async () => head,
+            head,
+            getNetwork: async () => ({ chainId: 207 }),
+            async send(method, [number] = []) {
+                if (method === "eth_getBlockByNumber") return { number };
+                assert.equal(method, "eth_blockNumber");
+                return `0x${this.head.toString(16)}`;
+            },
             getLogs: async (params) => {
                 const { fromBlock, toBlock } = params;
                 asked.push([fromBlock, toBlock]);
@@ -156,6 +170,12 @@ function fakeContract(head, logs = [], address = "0xCafe") {
             },
         },
     };
+}
+
+/** `contract`, read through this app's own RPC rather than a wallet's. */
+function throughOurRpc(contract) {
+    paceProvider(contract.provider, (send) => send());
+    return contract;
 }
 
 /** What ethers throws when a request gets no answer, as a masked 429 does. */
@@ -391,14 +411,15 @@ test("queryFilterChunked: a head block that goes unanswered once is asked for ag
     _resetLogCache();
     const c = fakeContract(300000, [log(10, SIG_A)]);
     let attempts = 0;
-    c.provider.getBlockNumber = async () => {
+    c.provider.send = async () => {
         attempts++;
         if (attempts === 1) throw unanswered();
-        return 300000;
+        return "0x493e0";
     };
     const events = await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
     assert.deepEqual(events.map((e) => e.blockNumber), [10]);
-    assert.equal(attempts, 2);
+    // The head twice, then the block below it.
+    assert.equal(attempts, 3);
 });
 
 test("queryFilterChunked: once a pass has rejected it sends nothing more", async () => {
@@ -474,4 +495,329 @@ test("queryFilterChunked: a log flagged removed is skipped (defensive only)", as
     ]);
     const events = await queryFilterChunked(c, { topics: [SIG_A] }, 0, "latest");
     assert.deepEqual(events.map((e) => e.blockNumber), [20]);
+});
+
+test("scanContracts: reports the answers of a scan it waits for, which goes on if the report throws", async () => {
+    for (const refuses of [false, true]) {
+        _resetLogCache();
+        const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
+        const history = queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
+        // One scan waits for history, and the next one waits for that.
+        const heard = [0, 0];
+        const scans = heard.map((_, i) =>
+            scanContracts(
+                [{ contract: c, fromBlock: 0 }],
+                HEAD_AT_AUDIT + 1 + i,
+                () => {
+                    heard[i] += 1;
+                    if (refuses) throw new Error("taken over");
+                }
+            )
+        );
+        const ends = Promise.allSettled(scans);
+        assert.equal((await history).length, 1);
+        // One that has thrown is not told again.
+        assert.ok(
+            heard.every((n) => (refuses ? n === 1 : n >= 147)),
+            `heard ${heard}`
+        );
+        assert.deepEqual(
+            (await ends).map(({ status }) => status),
+            Array(2).fill(refuses ? "rejected" : "fulfilled")
+        );
+    }
+});
+
+test("scanContracts: a scan stopped by its caller goes on for the reads that wait for it", async () => {
+    const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
+    const targets = [{ contract: c, fromBlock: 0 }];
+    // One read takes the scan's logs as they are, the other adds the next block.
+    for (const more of [0, 1]) {
+        _resetLogCache();
+        c.asked.length = 0;
+        let answered = 0;
+        const scan = scanContracts(targets, HEAD_AT_AUDIT, () => {
+            answered += 1;
+            throw new Error("taken over");
+        });
+        const read = queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT + more);
+        await assert.rejects(scan, { message: "taken over" });
+        assert.equal(answered, 1, "its caller is not told again");
+        assert.equal((await read).length, 1);
+        assert.equal(c.asked.length, 148 + more);
+    }
+
+    // A read that waits, but has been stopped itself, needs nothing.
+    _resetLogCache();
+    c.asked.length = 0;
+    const stop = () => {
+        throw new Error("taken over");
+    };
+    const ends = await Promise.allSettled([
+        scanContracts(targets, HEAD_AT_AUDIT, stop),
+        scanContracts(targets, HEAD_AT_AUDIT + 1, stop),
+    ]);
+    assert.ok(ends.every(({ status }) => status === "rejected"));
+    assert.ok(c.asked.length <= 2 * (1 + SCAN_CONCURRENCY));
+});
+
+test("scanContracts: a scan stopped while it waits for another one sends nothing", async () => {
+    _resetLogCache();
+    // Three more ranges, all of which it could send at once.
+    const head = 14500000;
+    const further = head + 249999;
+    const c = fakeContract(further, [log(10, SIG_A)]);
+    const history = queryFilterChunked(c, {}, 0, head);
+    const scan = scanContracts(
+        [{ contract: c, fromBlock: 0 }],
+        further,
+        () => {
+            throw new Error("taken over");
+        }
+    );
+    await assert.rejects(scan, { message: "taken over" });
+    assert.equal((await history).length, 1);
+    assert.equal(c.asked.length, 145);
+});
+
+test("scanContracts: a finished scan is built on, also when its caller has stopped since", async () => {
+    _resetLogCache();
+    const c = throughOurRpc(fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]));
+    const targets = [{ contract: c, fromBlock: 0 }];
+    let lost = false;
+    await scanContracts(targets, HEAD_AT_AUDIT, () => {
+        if (lost) throw new Error("taken over");
+    });
+    lost = true;
+    checkRunningScans();
+    c.asked.length = 0;
+    const [events] = await scanContracts(targets, HEAD_AT_AUDIT);
+    assert.equal(events.length, 1);
+    assert.equal(c.asked.length, 1);
+});
+
+test("scanContracts: an answer is reported once, however many ways a scan waits for it", async () => {
+    _resetLogCache();
+    // One answer at a time, and none before every scan has started.
+    let release;
+    const started = new Promise((resolve) => (release = resolve));
+    const provider = {
+        getNetwork: async () => ({}),
+        send: async (method) =>
+            method === "eth_blockNumber" ? HEAD_HEX : provider.getLogs(),
+    };
+    const [market, text, image] = ["0xaa", "0xbb", "0xcc"].map((address) => {
+        const contract = fakeContract(HEAD_AT_AUDIT + 100, [], address);
+        contract.provider = provider;
+        return { contract, fromBlock: HEAD_AT_AUDIT };
+    });
+    let reads = 0;
+    provider.getLogs = async () => {
+        reads += 1;
+        await started;
+        return [];
+    };
+    let head = HEAD_AT_AUDIT;
+    const scans = [scanContracts([market, text, image], head)];
+    for (let i = 0; i < 16; i++) {
+        head += 1;
+        scans.push(scanContracts([market, i % 2 ? text : image], head));
+    }
+    let reported = 0;
+    scans.push(
+        scanContracts([market, text, image], head + 1, () => {
+            reported += 1;
+        })
+    );
+    release();
+    await Promise.all(scans);
+    assert.equal(reads, 18);
+    assert.equal(reported, 18);
+});
+
+test("scanContracts: many scans that wait for each other all stop at once", { timeout: 10000 }, async () => {
+    _resetLogCache();
+    const provider = {
+        getNetwork: async () => ({}),
+        send: async (method) => (method === "eth_blockNumber" ? HEAD_HEX : []),
+    };
+    const [market, text, image] = ["0xaa", "0xbb", "0xcc"].map((address) => {
+        const contract = fakeContract(HEAD_AT_AUDIT + 100, [], address);
+        contract.provider = provider;
+        return { contract, fromBlock: HEAD_AT_AUDIT };
+    });
+    const stop = () => {
+        throw new Error("taken over");
+    };
+    // Following every way from one to the next would take billions of steps.
+    const ends = await Promise.allSettled(
+        Array.from({ length: 48 }, (_, i) =>
+            scanContracts([market, i % 2 ? text : image], HEAD_AT_AUDIT + i, stop)
+        )
+    );
+    assert.ok(ends.every(({ reason }) => reason?.message === "taken over"));
+});
+
+test("scanContracts: a stopped scan does not go on for one that has failed", { timeout: 10000 }, async (t) => {
+    _resetLogCache();
+    const [a, b] = ["0xaa", "0xbb"].map((address) =>
+        fakeContract(HEAD_AT_AUDIT + 1, [], address)
+    );
+    // Nothing is answered before the scan that waits for both has failed.
+    let answer;
+    const failed = new Promise((resolve) => (answer = resolve));
+    t.after(() => answer());
+    const { getLogs } = a.provider;
+    b.provider = a.provider;
+    a.provider.getLogs = async (params) => {
+        if (params.address === b.address) throw new Error("refused");
+        await failed;
+        return getLogs(params);
+    };
+    const stopped = scanContracts([{ contract: a, fromBlock: 0 }], HEAD_AT_AUDIT, () => {
+        throw new Error("taken over");
+    });
+    const other = scanContracts([{ contract: b, fromBlock: 0 }], HEAD_AT_AUDIT);
+    const both = scanContracts(
+        [
+            { contract: a, fromBlock: 0 },
+            { contract: b, fromBlock: 0 },
+        ],
+        HEAD_AT_AUDIT + 1
+    );
+    await assert.rejects(other, { message: "refused" });
+    await assert.rejects(both, { message: "refused" });
+    answer();
+    await assert.rejects(stopped, { message: "taken over" });
+    assert.ok(a.asked.length <= 2 * SCAN_CONCURRENCY, `${a.asked.length} ranges`);
+});
+
+test("scanContracts: finished scans are let go of, except the one that starts first", async () => {
+    _resetLogCache();
+    const c = throughOurRpc(
+        fakeContract(HEAD_AT_AUDIT + 100, [log(10, SIG_A)])
+    );
+    let reported = 0;
+    const scan = (fromBlock, toBlock) =>
+        scanContracts([{ contract: c, fromBlock }], toBlock, () => {
+            reported += 1;
+        });
+    await scan(0, HEAD_AT_AUDIT);
+    for (let i = 1; i <= 50; i++) {
+        await scan(HEAD_AT_AUDIT - 128 + i, HEAD_AT_AUDIT + i);
+    }
+    reported = 0;
+    checkRunningScans();
+    assert.equal(reported, 0);
+
+    // An old tail costs a request again. The whole scan does not.
+    c.asked.length = 0;
+    await queryFilterChunked(c, {}, HEAD_AT_AUDIT - 100, HEAD_AT_AUDIT);
+    assert.equal(c.asked.length, 1);
+    await queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
+    assert.equal(c.asked.length, 1);
+});
+
+test("scanContracts: only finished scans of the same contract are let go of", async () => {
+    _resetLogCache();
+    const [a, b] = ["0xaa", "0xbb"].map((address) =>
+        fakeContract(HEAD_AT_AUDIT + 100, [], address)
+    );
+    // Through one provider, so both have their logs in one cache.
+    b.provider = throughOurRpc(a).provider;
+    const from = HEAD_AT_AUDIT - 1000;
+    const scan = (contract, fromBlock) =>
+        scanContracts([{ contract, fromBlock }], HEAD_AT_AUDIT);
+    const asks = async (contract, fromBlock) => {
+        a.asked.length = 0;
+        await queryFilterChunked(contract, {}, fromBlock, HEAD_AT_AUDIT);
+        return a.asked.length;
+    };
+    await scan(a, 0);
+    // A scan of another contract, and a read of history in the same one.
+    await scan(b, from);
+    await queryFilterChunked(a, {}, from + 1, HEAD_AT_AUDIT);
+    // A scan that is still running.
+    const { getLogs } = a.provider;
+    let answer;
+    const held = new Promise((resolve) => (answer = resolve));
+    a.provider.getLogs = async (params) => {
+        await held;
+        return getLogs(params);
+    };
+    const running = scan(a, from + 2);
+    const last = scan(a, from + 3);
+    a.provider.getLogs = getLogs;
+    a.asked.length = 0;
+    const joined = queryFilterChunked(a, {}, from + 2, HEAD_AT_AUDIT);
+    answer();
+    await Promise.all([running, last, joined]);
+    assert.equal(a.asked.length, 2, "the two scans' own");
+    assert.equal(await asks(b, from), 0, "the other contract's");
+    assert.equal(await asks(a, from + 1), 0, "the read of history");
+});
+
+// If the read did wait, nothing would release the call that hangs.
+test("a read that starts after a scan was stopped does not wait for it", { timeout: 20000 }, async () => {
+    const later = {
+        "a plain read": (c) => queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT),
+        "a scan": (c, targets) => scanContracts(targets, HEAD_AT_AUDIT),
+        "a scan of more": (c, targets) =>
+            scanContracts(targets, HEAD_AT_AUDIT + 1),
+    };
+    for (const [what, read] of Object.entries(later)) {
+        _resetLogCache();
+        const c = fakeContract(HEAD_AT_AUDIT + 1, [log(10, SIG_A)]);
+        const targets = [{ contract: c, fromBlock: 0 }];
+        const { getLogs } = c.provider;
+        // The second call hangs until the end.
+        let release;
+        const released = new Promise((resolve) => (release = resolve));
+        c.provider.getLogs = async (params) => {
+            const hangs = c.asked.length === 1;
+            const answer = await getLogs(params);
+            if (hangs) await released;
+            return answer;
+        };
+        const stopped = assert.rejects(
+            scanContracts(targets, HEAD_AT_AUDIT, () => {
+                throw new Error("taken over");
+            }),
+            { message: "taken over" }
+        );
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.ok(c.asked.length <= SCAN_CONCURRENCY, what);
+        assert.equal((await read(c, targets)).flat().length, 1, what);
+        release();
+        await stopped;
+        // What was stopped does not take the place of what came after it.
+        const asked = c.asked.length;
+        await queryFilterChunked(c, {}, 0, HEAD_AT_AUDIT);
+        assert.equal(c.asked.length, asked, what);
+    }
+});
+
+test("scanContracts: reports each answered range, and stops when the report throws", async () => {
+    _resetLogCache();
+    const c = fakeContract(HEAD_AT_AUDIT, [log(10, SIG_A)]);
+    const targets = [{ contract: c, fromBlock: 0 }];
+    let answered = 0;
+    await scanContracts(targets, HEAD_AT_AUDIT, () => {
+        answered += 1;
+    });
+    assert.equal(c.asked.length, 148);
+    assert.equal(answered, 148);
+
+    _resetLogCache();
+    c.asked.length = 0;
+    answered = 0;
+    const scan = scanContracts(targets, HEAD_AT_AUDIT, () => {
+        answered += 1;
+        if (answered === 10) throw new Error("taken over");
+    });
+    await assert.rejects(scan, { message: "taken over" });
+    assert.ok(
+        c.asked.length <= 10 + SCAN_CONCURRENCY,
+        `asked for ${c.asked.length}`
+    );
 });

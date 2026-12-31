@@ -1057,6 +1057,9 @@ test(
     }
 );
 
+/** A scan asks for the block 16 below the head. It is not one whose time is shown. */
+const isHeadCheck = (sent) => sent.includes(ethers.utils.hexValue(BLOCK - 16));
+
 /**
  * The item page with its first history read scanning and a second one started
  * by the media Retry. The test decides when each one gets its answer.
@@ -1202,7 +1205,7 @@ test(
             await page.route("**://**", (route) => {
                 const sent = route.request().postData() ?? "";
                 const refused =
-                    /eth_getBlockByNumber/.test(sent) ||
+                    (/eth_getBlockByNumber/.test(sent) && !isHeadCheck(sent)) ||
                     (/eth_blockNumber/.test(sent) && ++heads > 1);
                 return refused ? route.abort() : route.fallback();
             });
@@ -1221,6 +1224,48 @@ test(
         }
     }
 );
+
+for (const [what, step, behind] of [
+    ["the next node is one block behind", -1, 0],
+    ["the chain has grown by five", 5, 5],
+]) {
+    test(
+        `an activity feed says how far the chain is past it: ${what}`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const block = Number(BLOCK);
+                const page = await browser.newPage();
+                let heads = 0;
+                await routeOffline(page, origin, {
+                    rpc: {
+                        // The scan's head first, then the one that is asked for after it.
+                        eth_blockNumber: () =>
+                            ++heads === 1
+                                ? BLOCK
+                                : ethers.utils.hexValue(block + step),
+                        eth_getLogs: (body) => answerLogs([], body),
+                    },
+                });
+                await page.goto(`${origin}/activity/`, {
+                    waitUntil: "domcontentloaded",
+                });
+                await waitForReady(page, /blocks? behind/);
+                const text = await page.evaluate(() => document.body.innerText);
+                assert.match(
+                    text,
+                    new RegExp(`block ${block} \\(${behind} blocks behind the head\\)`)
+                );
+                assert.ok(heads > 1);
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
 
 test(
     "a failed block read does not replace a time that was read",
@@ -1263,12 +1308,14 @@ test(
                 },
             });
             let blockReads = 0;
-            await page.route("**://**", (route) =>
-                /eth_getBlockByNumber/.test(route.request().postData() ?? "") &&
-                ++blockReads > 1
+            await page.route("**://**", (route) => {
+                const sent = route.request().postData() ?? "";
+                return /eth_getBlockByNumber/.test(sent) &&
+                    !isHeadCheck(sent) &&
+                    ++blockReads > 1
                     ? route.abort()
-                    : route.fallback()
-            );
+                    : route.fallback();
+            });
             await page.goto(`${origin}/activity/`, {
                 waitUntil: "domcontentloaded",
             });
