@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { forgetPendingBridge, readPendingBridge, storePendingBridge } = await import(
-    "../src/common/pendingBridge.js"
-);
+const { forgetPendingBridge, onForgottenBridge, readPendingBridges, storePendingBridge } =
+    await import("../src/common/pendingBridge.js");
 
 const pending = (digit) => ({
     hash: `0x${digit.repeat(64)}`,
@@ -19,32 +18,37 @@ const memory = () => {
     return {
         getItem: (key) => items.get(key) ?? null,
         setItem: (key, value) => items.set(key, value),
-        removeItem: (key) => items.delete(key),
     };
 };
 
-test("the result of an earlier transaction does not forget a later one", (t) => {
+test("each transaction is kept until its own result, whatever is sent after it", (t) => {
     useStorage(t, memory());
-    assert.equal(readPendingBridge(), null);
-    storePendingBridge(pending("a"));
-    storePendingBridge(pending("b"));
-    forgetPendingBridge(pending("a").hash);
-    assert.deepEqual(readPendingBridge(), pending("b"));
-    forgetPendingBridge(pending("b").hash);
-    assert.equal(readPendingBridge(), null);
+    const forgotten = [];
+    const stop = onForgottenBridge((hash) => forgotten.push(hash));
+    const [a, b] = [pending("a"), pending("b")];
+    assert.deepEqual(readPendingBridges(), []);
+    storePendingBridge(a);
+    storePendingBridge(b);
+    assert.deepEqual(readPendingBridges(), [a, b]);
+    forgetPendingBridge(b.hash);
+    assert.deepEqual(readPendingBridges(), [a]);
+    stop();
+    forgetPendingBridge(a.hash);
+    assert.deepEqual(readPendingBridges(), []);
+    assert.deepEqual(forgotten, [b.hash]);
 });
 
 test("storage that is off or holds something else never stops the bridge", (t) => {
     const refuse = () => {
         throw new Error("denied");
     };
-    useStorage(t, { getItem: refuse, setItem: refuse, removeItem: refuse });
+    useStorage(t, { getItem: refuse, setItem: refuse });
     storePendingBridge(pending("a"));
-    assert.equal(readPendingBridge(), null);
     forgetPendingBridge(pending("a").hash);
+    assert.deepEqual(readPendingBridges(), []);
 
-    for (const text of ["{", "null", '{"hash":"javascript:alert(1)"}']) {
+    for (const text of ["{", "null", '{"hash":1}', '[null,{"hash":"javascript:alert(1)"}]']) {
         globalThis.sessionStorage = { getItem: () => text };
-        assert.equal(readPendingBridge(), null);
+        assert.deepEqual(readPendingBridges(), []);
     }
 });

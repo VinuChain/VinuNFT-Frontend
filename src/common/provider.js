@@ -28,8 +28,7 @@ var defaultReadProvider = paceProvider(
 export const createWalletProvider = (wallet, account = null) =>
     guardSends(withReadDeadline(new ethers.providers.Web3Provider(wallet)), {
         account,
-        // The wallet, not this provider: a network switch replaces the provider
-        // while the bridge is still working with the old one.
+        // The wallet, not this provider: the bridge has one of its own.
         isCurrent: () => _walletProvider?.provider === wallet,
     });
 

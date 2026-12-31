@@ -1,10 +1,17 @@
-import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import React, {
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
 import {
     forgetPendingBridge,
-    readPendingBridge,
+    onForgottenBridge,
+    readPendingBridges,
     storePendingBridge,
 } from "../common/pendingBridge";
 import { createWalletProvider, useWalletProvider } from "../common/provider";
@@ -237,10 +244,28 @@ export default function Bridge({ location }) {
     const [actionMessage, setActionMessage] = useState(null);
     const [lastTx, setLastTx] = useState(null);
     const [lastSubmission, setLastSubmission] = useState(null);
-    // Left by this tab before a reload.
-    const [unresolved, setUnresolved] = useState(null);
-    useEffect(() => setUnresolved(readPendingBridge()), []);
-    const unresolvedChain = getBridgeEvmChain(unresolved?.chainType);
+    // Sent by this tab before a reload or before the user left the page.
+    const [unresolved, setUnresolved] = useState([]);
+    const directionRef = useRef(null);
+    useEffect(() => {
+        setUnresolved(
+            readPendingBridges().filter(({ chainType }) =>
+                getBridgeEvmChain(chainType)
+            )
+        );
+        return onForgottenBridge((hash) =>
+            setUnresolved((all) => all.filter((one) => one.hash !== hash))
+        );
+    }, []);
+
+    // A run that the user has left goes on waiting, but sends nothing more.
+    const isOpen = useRef(false);
+    useEffect(() => {
+        isOpen.current = true;
+        return () => {
+            isOpen.current = false;
+        };
+    }, []);
 
     // A layout effect, to be in place before the wallet answers the switch.
     useLayoutEffect(() => {
@@ -522,6 +547,8 @@ export default function Bridge({ location }) {
                 walletProvider.provider,
                 walletAddress
             );
+            const { isCurrent } = provider.page;
+            provider.page.isCurrent = () => isOpen.current && isCurrent();
 
             // Re-read the active chain after the switch to guard against the
             // wallet ignoring or rejecting the switch request silently.
@@ -603,7 +630,8 @@ export default function Bridge({ location }) {
             setActionMessage("Checking bridge allowance...");
 
             const signer = provider.getSigner();
-            let confirmedHash = null;
+            // { did, notSent, hash } of the last confirmed approval.
+            let confirmed = null;
 
             // The user can switch the wallet's network or account while the page
             // waits. An approval that was confirmed by then has to be named.
@@ -624,13 +652,12 @@ export default function Bridge({ location }) {
                         ? `Your wallet is on another ${e.moved} now, so nothing was sent. Switch back to ${sourceChain.name} and account ${walletAddress}, then try again.`
                         : e.message;
                     throw new Error(
-                        confirmedHash
-                            ? `${reason.replace(
-                                  ", so nothing was sent",
-                                  ""
-                              )} Your approval was confirmed on ${
-                                  sourceChain.name
-                              }, but the bridge transaction was not sent. Approval: ${confirmedHash}`
+                        confirmed
+                            ? `${reason.replace(", so nothing was sent", "")} ${
+                                  confirmed.did
+                              } on ${sourceChain.name}, but ${
+                                  confirmed.notSent
+                              } not sent. Transaction: ${confirmed.hash}`
                             : reason
                     );
                 }
@@ -713,13 +740,26 @@ export default function Bridge({ location }) {
                             spenderNotice ??
                                 "Approving WanBridge token spend..."
                         );
-                        confirmedHash = await sendAndWait("approval", {
+                        const hash = await sendAndWait("approval", {
                             to: approveCheck.token,
                             data: erc20.interface.encodeFunctionData(
                                 "approve",
                                 [approveCheck.to, amount]
                             ),
                         });
+                        confirmed =
+                            amount === 0
+                                ? {
+                                      did: "The reset of your old approval was confirmed",
+                                      notSent:
+                                          "the new approval and the bridge transaction were",
+                                      hash,
+                                  }
+                                : {
+                                      did: "Your approval was confirmed",
+                                      notSent: "the bridge transaction was",
+                                      hash,
+                                  };
                     };
                     if (!currentAllowance.isZero()) {
                         await approve(0);
@@ -866,9 +906,45 @@ export default function Bridge({ location }) {
                 <section className="bridge-grid">
                     <div className="bridge-panel">
                         <h2 className="title is-4">Route</h2>
+                        {unresolved.map(({ hash, chainType, what }) => {
+                            const chain = getBridgeEvmChain(chainType);
+                            return (
+                                <div
+                                    className="notification is-warning"
+                                    key={hash}
+                                >
+                                    <p>
+                                        This tab sent{" "}
+                                        {what === "approval" ? "an" : "a"}{" "}
+                                        {what} on {chain.name} and has not seen
+                                        its result. Check it before you bridge
+                                        again:{" "}
+                                        <a
+                                            href={`${chain.explorerUrl}/tx/${hash}`}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                        >
+                                            {hash}
+                                        </a>
+                                    </p>
+                                    <button
+                                        type="button"
+                                        className="button is-small"
+                                        onClick={() => {
+                                            // This button goes away.
+                                            directionRef.current.focus();
+                                            forgetPendingBridge(hash);
+                                        }}
+                                    >
+                                        Dismiss
+                                    </button>
+                                </div>
+                            );
+                        })}
                         <div className="bridge-direction">
                             <button
                                 type="button"
+                                ref={directionRef}
                                 className={
                                     direction === "into" ? "is-active" : ""
                                 }
@@ -991,31 +1067,6 @@ export default function Bridge({ location }) {
                         >
                             Continue in the official WanBridge app
                         </a>
-                        {unresolvedChain ? (
-                            <div className="notification is-warning">
-                                <button
-                                    type="button"
-                                    className="delete"
-                                    aria-label="Dismiss the earlier transaction"
-                                    onClick={() => {
-                                        forgetPendingBridge(unresolved.hash);
-                                        setUnresolved(null);
-                                    }}
-                                />
-                                This page was still waiting for your last{" "}
-                                {unresolved.what} on {unresolvedChain.name} when
-                                it closed. Check it before you bridge again:{" "}
-                                <a
-                                    href={`${unresolvedChain.explorerUrl}/tx/${unresolved.hash}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                >
-                                    {unresolved.hash}
-                                </a>
-                            </div>
-                        ) : (
-                            <></>
-                        )}
                         {actionMessage ? (
                             <p className="notification is-info">
                                 {actionMessage}

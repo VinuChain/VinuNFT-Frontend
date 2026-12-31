@@ -173,6 +173,29 @@ const assertRefused = async (page, why) => {
     assert.equal(await page.locator('.Toastify__toast a[href*="/tx/"]').count(), 0);
 };
 
+test(
+    "an account switch works although the wallet still answers with the old account at first",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await open(ACTIONS.mint);
+        try {
+            await page.evaluate((account) => {
+                for (const handler of window.ethereum._events.accountsChanged) {
+                    handler([account]);
+                }
+            }, OTHER_ACCOUNT);
+            await page.waitForTimeout(300);
+            await moveWallet(page, { account: OTHER_ACCOUNT });
+            await ACTIONS.mint.fill(page);
+            await ACTIONS.mint.click(page);
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            assert.equal((await sends(page))[0].params[0].from, OTHER_ACCOUNT);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
 const PNG =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const IMAGE = {
@@ -193,7 +216,7 @@ const IMAGE = {
 };
 
 for (const [where, chainId, to, why] of [
-    ["another network", ELSEWHERE, {}, /on another network\. Switch it to VinuChain and try again/],
+    ["another network", ELSEWHERE, {}, /on another network, so nothing was sent\. Switch it to VinuChain and try again/],
     ["another account", "0xcf", { account: OTHER_ACCOUNT }, /on another account/],
 ]) {
     test(
@@ -225,7 +248,7 @@ for (const [name, action] of Object.entries(ACTIONS)) {
                 await action.fill(page);
                 const before = await estimates(page);
                 await action.click(page);
-                await assertRefused(page, /on another network\. Switch it to VinuChain and try again/);
+                await assertRefused(page, /on another network, so nothing was sent\. Switch it to VinuChain and try again/);
                 // An estimate there fails for reasons that mislead.
                 assert.equal(await estimates(page), before);
             } finally {
@@ -243,7 +266,7 @@ for (const [name, action] of Object.entries(ACTIONS)) {
                 await action.fill(page);
                 await moveWallet(page, { afterEstimate: { chain: ELSEWHERE } });
                 await action.click(page);
-                await assertRefused(page, /on another network\. Switch it to VinuChain and try again/);
+                await assertRefused(page, /on another network, so nothing was sent\. Switch it to VinuChain and try again/);
 
                 await moveWallet(page, {});
                 // Some dialogs close on the click, and some stay open.

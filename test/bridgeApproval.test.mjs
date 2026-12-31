@@ -427,16 +427,25 @@ for (const [what, sentBefore, hash] of [
                 });
                 await waitForWalletCalls(page, "eth_sendTransaction", sentBefore);
                 await waitUntil(
-                    () => page.evaluate(() => sessionStorage.length > 0),
+                    () =>
+                        page.evaluate(
+                            (hash) => Object.values(sessionStorage).join().includes(hash),
+                            hash
+                        ),
                     { label: "the stored hash" }
                 );
                 await page.reload({ waitUntil: "domcontentloaded" });
                 assert.deepEqual(asked, ["beforeunload"]);
 
                 const note = page.locator(".notification", {
-                    hasText: `your last ${what} on VinuChain`,
+                    hasText: `This tab sent ${sentBefore === 1 ? "an" : "a"} ${what} on VinuChain`,
                 });
                 await note.waitFor();
+                const bridgeButton = page.locator(".bridge-primary");
+                assert.ok(
+                    (await note.boundingBox()).y < (await bridgeButton.boundingBox()).y,
+                    "the note comes after the button that it is about"
+                );
                 const link = `${appConfig.blockExplorer.url}/tx/${hash}`;
                 assert.equal(await note.locator("a").getAttribute("href"), link);
                 assert.deepEqual(await sendsOf(page), []);
@@ -458,8 +467,12 @@ for (const [what, sentBefore, hash] of [
                 await note.waitFor();
 
                 await waitForHydration(page);
-                await note.getByRole("button").click();
+                await note.getByRole("button", { name: "Dismiss" }).click();
                 await note.waitFor({ state: "detached" });
+                assert.equal(
+                    await page.evaluate(() => document.activeElement.textContent),
+                    "Into VinuChain"
+                );
                 await page.reload({ waitUntil: "domcontentloaded" });
                 await waitForHydration(page);
                 await page.waitForTimeout(300);
@@ -472,6 +485,39 @@ for (const [what, sentBefore, hash] of [
         }
     );
 }
+
+test(
+    "a run that the user has left sends nothing more, and its note goes with its result",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: holdWallet,
+            });
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            await waitUntil(
+                () => page.evaluate(() => sessionStorage.length > 0),
+                { label: "the stored hash" }
+            );
+            await page.locator('header a[href^="/marketplace"]').first().click();
+            await page.waitForURL(/marketplace/);
+            await page.goBack();
+            const note = page.getByText("This tab sent an approval on VinuChain");
+            await note.waitFor();
+
+            await page.evaluate(() => (window.__held = false));
+            await note.waitFor({ state: "detached" });
+            // The run would ask for the bridge transaction right after it.
+            await page.waitForTimeout(1500);
+            assert.equal((await sendsOf(page)).length, 1);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
 
 test(
     "after a confirmed bridge a reload does not ask, and shows no old hash",
@@ -491,7 +537,7 @@ test(
             await waitForHydration(page);
             await page.waitForTimeout(300);
             assert.deepEqual(asked, []);
-            assert.equal(await page.getByText("Check it before you bridge").count(), 0);
+            assert.equal(await page.getByText("Check it before you bridge again").count(), 0);
         } finally {
             await browser.close();
             server.close();
@@ -808,7 +854,7 @@ for (const [what, act] of [
                 const text = await page.evaluate(() => document.body.innerText);
                 assert.ok(
                     text.includes(
-                        `Your approval was confirmed on VinuChain, but the bridge transaction was not sent. Approval: ${APPROVAL_TX_HASH}`
+                        `Your approval was confirmed on VinuChain, but the bridge transaction was not sent. Transaction: ${APPROVAL_TX_HASH}`
                     ),
                     text
                 );
@@ -1003,6 +1049,43 @@ test(
                     [BRIDGE_TARGET, "0x"],
                 ]
             );
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "after only the reset, the page does not say that the approval was confirmed",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: async (page) => {
+                    await holdWallet(page);
+                    await setChainAnswers(page, {
+                        // allowance(address,address)
+                        [`${TOKEN.toLowerCase()}:0xdd62ed3e`]: ethers.utils.hexZeroPad("0x1", 32),
+                    });
+                },
+            });
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            await page.evaluate((account) => {
+                window.__switchWallet({ account }, "accountsChanged", [account]);
+                window.__held = false;
+            }, OTHER_ACCOUNT);
+            await waitForBody(page, /on another account now\. Switch back/, "the refusal");
+            const text = await page.evaluate(() => document.body.innerText);
+            assert.ok(
+                text.includes(
+                    `The reset of your old approval was confirmed on VinuChain, but the new approval and the bridge transaction were not sent. Transaction: ${APPROVAL_TX_HASH}`
+                ),
+                text
+            );
+            assert.equal((await sendsOf(page)).length, 1);
         } finally {
             await browser.close();
             server.close();

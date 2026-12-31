@@ -119,7 +119,12 @@ export default function WalletButton() {
         const handleAccountsChanged = async (accounts) => {
             // Accounts are read through ethers, not wallet.request: Web3Modal
             // still hands back legacy send/sendAsync providers that have none.
-            const regeneratedProvider = createWalletProvider(wallet);
+            // With the reported account: some wallets may still answer a read with
+            // the old one.
+            const regeneratedProvider = createWalletProvider(
+                wallet,
+                accounts?.[0]
+            );
             let current = accounts;
             if (!Array.isArray(current)) {
                 const session = currentWalletProvider();

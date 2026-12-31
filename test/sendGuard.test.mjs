@@ -127,12 +127,35 @@ for (const [what, sendIt] of Object.entries(SENDS)) {
     });
 }
 
-test("a new provider for the same wallet does not stop the bridge's old one", async () => {
+test("the bridge's own provider can send while the page has another one for the same wallet", async () => {
     const { wallet, provider } = connect();
     await settled();
     setWalletProvider(createWalletProvider(provider.provider));
     await send(provider);
     assert.equal(wallet.sent.length, 1);
+});
+
+test("a provider made for an account refuses a wallet that had already left it", async () => {
+    const { wallet, provider } = connect({ account: OTHER });
+    const own = createWalletProvider(provider.provider, OWNER);
+    const request = { from: OWNER, to: MARKETPLACE, data: "0x" };
+    await assert.rejects(own.getSigner().sendUncheckedTransaction(request), {
+        code: "NOT_SENT",
+        message: /another account/,
+    });
+    assert.deepEqual(wallet.sent, []);
+});
+
+test("a provider keeps to the account that the wallet reported, whatever a read says", async () => {
+    const { wallet, provider } = connect();
+    const next = createWalletProvider(provider.provider, OTHER);
+    setWalletProvider(next);
+    await settled();
+    assert.deepEqual(await next.listAccounts(), [ethers.utils.getAddress(OTHER)]);
+    await assert.rejects(send(next), { code: "NOT_SENT", message: /another account/ });
+    wallet.account = OTHER;
+    await send(next);
+    assert.equal(wallet.sent[0].from, OTHER);
 });
 
 test("a request from any other account is refused", async () => {
@@ -147,7 +170,7 @@ test("a request from any other account is refused", async () => {
 test("a wallet that locks is not said to be on another account", async () => {
     const { wallet, provider } = connect();
     wallet.after.eth_estimateGas = () => (wallet.account = null);
-    await assert.rejects(send(provider), { code: "NOT_SENT", message: /didn't share an account/ });
+    await assert.rejects(send(provider), { code: "NOT_SENT", message: /didn't share an account, so nothing was sent/ });
     await assert.rejects(requireVinuChain(provider), { message: /didn't share an account/ });
     assert.deepEqual(wallet.sent, []);
 });
@@ -167,7 +190,7 @@ test("a wallet that quietly came to VinuChain is told to reload, not to switch",
     wallet.chainId = VINUCHAIN;
     await assert.rejects(requireVinuChain(provider), {
         code: "NOT_SENT",
-        message: /changed its network after you connected it\. Reload the page/,
+        message: /changed its network after you connected it, so nothing was sent\. Reload the page/,
     });
 });
 
@@ -216,7 +239,7 @@ test("a refusal is an error without a hash, and the next try works", async () =>
     assert.deepEqual([status, hash], ["error", undefined]);
     assert.equal(
         errorMessage,
-        "Your wallet is on another network. Switch it to VinuChain and try again."
+        "Your wallet is on another network, so nothing was sent. Switch it to VinuChain and try again."
     );
 
     wallet.after = {};

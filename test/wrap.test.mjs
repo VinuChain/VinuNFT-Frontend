@@ -341,7 +341,7 @@ function wallet({ chainId = "0xcf", account = OWNER, mined = 3, pending = 3, ans
                     throw new Error(`unexpected ${method}`);
             }
         },
-    }));
+    }), { account: null, isCurrent: () => true });
     provider.pollingInterval = 10;
     return { provider, sent };
 }
