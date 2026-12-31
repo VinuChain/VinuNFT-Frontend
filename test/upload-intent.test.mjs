@@ -46,7 +46,10 @@ async function post(wallet, payload, auth, onPin = () => {}) {
     } finally {
         console.warn = warn; console.info = info;
         globalThis.fetch = fetch;
-        for (const [key, value] of Object.entries({ PINATA_API_JWT, PINATA_ALLOWED_UPLOAD_ADDRESSES })) {
+        for (const [key, value] of Object.entries({
+            PINATA_API_JWT,
+            PINATA_ALLOWED_UPLOAD_ADDRESSES,
+        })) {
             if (value === undefined) delete process.env[key];
             else process.env[key] = value;
         }
