@@ -80,14 +80,20 @@ export default function Header() {
         []
     );
 
-    // The open menu lies over the wallet picker. The button that opens the
-    // picker goes with the menu, so the focus moves to the menu's own.
+    // The wallet picker needs the menu's place, whichever of the page's wallet
+    // buttons opens it. The one in the menu goes with it, so the focus moves to
+    // the menu's own button, where that is shown.
     const burger = useRef(null);
-    function closeMenu() {
-        if (!isActive) return;
-        flushSync(() => setActive(false));
-        burger.current.focus();
-    }
+    useEffect(() => {
+        const closeMenu = ({ target }) => {
+            const button = target.closest(".vinunft-wallet__button");
+            if (!button) return;
+            if (shell.current.contains(button)) burger.current.focus();
+            setActive(false);
+        };
+        document.addEventListener("click", closeMenu, true);
+        return () => document.removeEventListener("click", closeMenu, true);
+    }, []);
 
     function toggleClass() {
         setActive((current) => !current);
@@ -173,7 +179,7 @@ export default function Header() {
 
                         <div className="navbar-end vinunft-header__actions">
                             <div className="navbar-item vinunft-header__wallet">
-                                <WalletButton onPress={closeMenu} />
+                                <WalletButton />
                             </div>
                         </div>
                     </div>

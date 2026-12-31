@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import coverPage from "./coverPage";
 
 // Everything a browser puts in the tab order that a modal can contain. Order
 // matters: querySelectorAll returns document order, which is what Tab follows.
@@ -27,33 +28,9 @@ export default function useModalFocus(onDismiss) {
         const focusable = () => [...card.querySelectorAll(FOCUSABLE)];
         (focusable()[0] ?? card).focus();
 
-        // Make the page behind inert, so that nothing there can take focus.
         // Safari skips buttons, links and checkboxes by default, so Tab could
-        // otherwise leave from the middle of the dialog. Toasts stay usable.
-        const behind = [];
-        const coverPage = () => {
-            for (
-                let node = card.parentElement;
-                // Null once React has removed the dialog, just before cleanup.
-                node.parentElement && node.parentElement !== document.body;
-                node = node.parentElement
-            ) {
-                for (const sibling of node.parentElement.children) {
-                    if (
-                        sibling !== node &&
-                        !sibling.inert &&
-                        !sibling.matches(".Toastify")
-                    ) {
-                        sibling.inert = true;
-                        behind.push(sibling);
-                    }
-                }
-            }
-        };
-        coverPage();
-        // A new listing's buttons must not work behind the dialog either.
-        const pageChanges = new MutationObserver(coverPage);
-        pageChanges.observe(document.body, { childList: true, subtree: true });
+        // otherwise leave from the middle of the dialog.
+        const uncoverPage = coverPage(card.parentElement);
 
         const onKeyDown = (event) => {
             if (event.key === "Escape") {
@@ -83,8 +60,7 @@ export default function useModalFocus(onDismiss) {
         document.addEventListener("keydown", onKeyDown, true);
         return () => {
             document.removeEventListener("keydown", onKeyDown, true);
-            pageChanges.disconnect();
-            for (const node of behind) node.inert = false;
+            uncoverPage();
             // The modals unmount on close, so restoring here covers every exit
             // — Escape, the close button, the backdrop and the action buttons.
             if (opener && document.contains(opener)) {

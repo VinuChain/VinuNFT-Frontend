@@ -1,26 +1,33 @@
+import coverPage from "./coverPage";
+
 /**
  * Web3Modal's wallet picker works only with a mouse or touch: it handles no
- * keys, and its options are plain boxes. This makes the open picker a dialog:
- * the focus moves into it and stays there, Enter and Space choose, Escape
- * closes, and the focus goes back afterwards.
- *
- * All of it works from the outside, by pressing what a mouse would press.
+ * keys, and its options are plain boxes. This makes the open picker a dialog,
+ * like useModalFocus does for the site's own. That hook can't be used here,
+ * because Web3Modal draws the picker itself, outside the page.
  */
 
-let leaveLast;
-
 const isShown = (node) => node?.getClientRects().length > 0;
+
+/** Focus the header's menu button, or its home link on a wide screen. */
+export function focusHeader() {
+    [".vinunft-header__burger", ".vinunft-header__home"]
+        .map((selector) => document.querySelector(selector))
+        .find(isShown)
+        ?.focus();
+}
 
 /**
  * Call it once the picker is open. `opener` is the button that opened it.
  * Returns the function to call once the picker has closed.
  */
 export function enterWalletPicker(opener) {
-    leaveLast?.();
-
     const picker = document.getElementById("WEB3_CONNECT_MODAL_ID");
-    const options = [...picker.querySelectorAll(".web3modal-provider-wrapper")];
     const card = picker.querySelector(".web3modal-modal-card");
+    const options = [...picker.querySelectorAll(".web3modal-provider-wrapper")];
+    const dismiss = () =>
+        picker.querySelector(".web3modal-modal-hitbox").click();
+
     card.setAttribute("role", "dialog");
     card.setAttribute("aria-modal", "true");
     card.setAttribute("aria-label", "Choose a wallet");
@@ -28,69 +35,84 @@ export function enterWalletPicker(opener) {
         option.setAttribute("role", "button");
         option.tabIndex = 0;
         // Its text already names the wallet.
-        option.querySelector("img")?.setAttribute("alt", "");
+        option.querySelector("img").alt = "";
     }
 
-    // Safari does not focus a clicked button.
-    const active = document.activeElement;
-    const cameFrom = active === document.body ? opener : active;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "wallet-picker__close";
+    close.textContent = "Close";
+    // Safari skips buttons on Tab unless they have a tabindex.
+    close.tabIndex = 0;
+    close.addEventListener("click", dismiss);
+    card.append(close);
 
-    // Only the page: a wallet can show its own prompt beside it.
-    const page = document.getElementById("___gatsby");
-    page.inert = true;
+    const controls = [...options, close];
+    controls[0].focus();
+    // Toasts are beside the page, not in it.
+    const uncoverPage = coverPage(document.querySelector(".Toastify"));
 
-    // The picker fades in, and takes the focus only once it is visible.
-    let frame;
-    const moveIn = () => {
-        options[0].focus();
-        if (document.activeElement !== options[0]) {
-            frame = requestAnimationFrame(moveIn);
+    // The wallet may now show a prompt of its own on the page.
+    let asked = false;
+    for (const option of options) {
+        option.addEventListener("click", () => {
+            asked = true;
+            card.removeAttribute("aria-modal");
+        });
+    }
+
+    let isKeyDown = false;
+    let hasLeft = false;
+
+    const onKey = (event) => {
+        const { type, key, shiftKey, repeat } = event;
+        isKeyDown = type === "keydown";
+
+        // The key that closed the picker would press the button that has the
+        // focus now.
+        if (hasLeft) {
+            if (!isKeyDown || repeat) event.preventDefault();
+            if (!repeat) stopListening();
+            return;
         }
-    };
-    moveIn();
 
-    const onKeyDown = (event) => {
-        const { key, shiftKey, repeat } = event;
         const focused = document.activeElement;
-        // In a wallet's own prompt.
+        if (!isKeyDown) return;
         if (focused !== document.body && !picker.contains(focused)) return;
 
-        const at = options.indexOf(focused);
+        const at = controls.indexOf(focused);
         if (key === "Escape") {
             event.preventDefault();
-            picker.querySelector(".web3modal-modal-hitbox").click();
-        } else if (key === "Tab") {
+            dismiss();
+        } else if (key === "Tab" && !asked) {
             event.preventDefault();
-            // From outside the options (-1), Shift+Tab goes to the last one.
+            // From outside the controls (-1), Shift+Tab goes to the last one.
             const next = shiftKey ? (at < 0 ? -1 : at - 1) : at + 1;
-            (options.at(next) ?? options[0]).focus();
-        } else if ((key === "Enter" || key === " ") && at >= 0) {
-            event.preventDefault();
+            (controls.at(next) ?? controls[0]).focus();
+        } else if (key === "Enter" || key === " ") {
             // The key that opened the picker can still be down.
-            if (!repeat) focused.click();
+            if (repeat) event.preventDefault();
+            else if (options.includes(focused)) {
+                event.preventDefault();
+                focused.click();
+            }
         }
     };
-    document.addEventListener("keydown", onKeyDown, true);
+    const stopListening = () => {
+        document.removeEventListener("keydown", onKey, true);
+        document.removeEventListener("keyup", onKey, true);
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("keyup", onKey, true);
 
-    const leave = () => {
-        if (leaveLast !== leave) return;
-        leaveLast = null;
-        cancelAnimationFrame(frame);
-        document.removeEventListener("keydown", onKeyDown, true);
-        page.inert = false;
+    return () => {
+        hasLeft = true;
+        if (!isKeyDown) stopListening();
+        uncoverPage();
 
         const focused = document.activeElement;
         if (focused !== document.body && !picker.contains(focused)) return;
-        // The window can have changed size, or the page.
-        [
-            cameFrom,
-            opener,
-            document.querySelector(".vinunft-header__burger"),
-            document.querySelector(".vinunft-header__home"),
-        ]
-            .find(isShown)
-            ?.focus();
+        if (isShown(opener)) opener.focus();
+        else focusHeader();
     };
-    leaveLast = leave;
-    return leave;
 }

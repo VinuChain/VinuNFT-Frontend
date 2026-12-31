@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback, useRef } from "react";
 import Web3Modal from "web3modal";
 import {
     createWalletProvider,
@@ -12,7 +12,7 @@ import ethProvider from "eth-provider";
 import { useRecoilState } from "recoil";
 import { formatError, standardErrorState } from "../common/error";
 import { safePalProviderOptions } from "../common/safepal";
-import { enterWalletPicker } from "../common/walletPickerKeyboard";
+import { enterWalletPicker, focusHeader } from "../common/walletPickerKeyboard";
 import { replaceWalletSubscription } from "../common/walletSubscription";
 import {
     isSameWallet,
@@ -20,11 +20,18 @@ import {
     requestAccountPicker,
 } from "../common/accountPicker";
 
-/** `onPress` runs before the wallet picker opens. */
-export default function WalletButton({ onPress }) {
+export default function WalletButton() {
     const [, setReadProvider] = useReadProvider();
     const [walletProvider, setWalletProvider] = useWalletProvider();
     const [, setStandardError] = useRecoilState(standardErrorState);
+
+    // The bridge page's own button goes away once a wallet is connected. React
+    // detaches it before removing it, so it can still have the focus.
+    const button = useRef(null);
+    const attach = useCallback((node) => {
+        if (!node && button.current === document.activeElement) focusHeader();
+        button.current = node;
+    }, []);
 
     const providerOptions = {
         frame: {
@@ -61,8 +68,6 @@ export default function WalletButton({ onPress }) {
     };
 
     const connectWallet = async ({ currentTarget }) => {
-        onPress?.();
-
         // The wallet the page is using now, if any. Picking it again below is a
         // request for a different account of it.
         const previousWallet = walletProvider?.provider;
@@ -204,6 +209,7 @@ export default function WalletButton({ onPress }) {
         <div className="vinunft-wallet">
             <button
                 type="button"
+                ref={attach}
                 className="vinunft-wallet__button"
                 onClick={connectWallet}
             >

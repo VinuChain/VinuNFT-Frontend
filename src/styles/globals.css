@@ -1356,10 +1356,27 @@ body .message.is-danger :focus-visible {
     outline-offset: 2px;
 }
 
-/* By itself the wallet picker sits at 2, under the error. A transaction that
- * fails opens a toast as well, which can lie where the wallets are listed. */
-body:has(.standard-error-body) .web3modal-modal-lightbox {
+/* By itself the wallet picker sits at 2, under the header, the page error and
+ * the toasts. */
+.web3modal-modal-lightbox.web3modal-modal-lightbox {
     z-index: 10000;
+}
+
+.wallet-picker__close {
+    background: none;
+    border: 0;
+    border-top: 1px solid #dcdce3;
+    color: #07100d;
+    cursor: pointer;
+    font: inherit;
+    font-weight: 600;
+    grid-column: 1 / -1;
+    min-height: 44px;
+    padding: 12px;
+}
+
+.wallet-picker__close:hover {
+    background: #f4f4f6;
 }
 
 /* The library's own grey is too light on white. */
@@ -1367,7 +1384,8 @@ body:has(.standard-error-body) .web3modal-modal-lightbox {
     color: #59596b;
 }
 
-.web3modal-provider-wrapper:focus-visible {
+.web3modal-provider-wrapper:focus-visible,
+.wallet-picker__close:focus-visible {
     outline: 3px solid #07100d;
     outline-offset: -5px;
 }

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    coveredBy,
+    walletsInReach,
     BLOCK,
     hasBuild,
     useBrowser,
@@ -1617,49 +1619,11 @@ async function openWithFailingRead(
     return { page, context, fail, recover, banner: page.locator(ERROR_BANNER) };
 }
 
-/**
- * What lies on top of a node, or null for itself. It looks at the middle, or
- * at the given share of the way down.
- */
-const coveredBy = (locator, down = 0.5) =>
-    locator.evaluate((node, down) => {
-        const { left, top, width, height } = node.getBoundingClientRect();
-        const hit = document.elementFromPoint(
-            left + width / 2,
-            top + height * down
-        );
-        return node.contains(hit)
-            ? null
-            : hit?.outerHTML.slice(0, 160) ?? "off screen";
-    }, down);
-
 /** Positions to a hundredth of a pixel: Firefox's differ by less when scrolled. */
 const steady = (value) =>
     JSON.parse(JSON.stringify(value), (_, v) =>
         typeof v === "number" ? Math.round(v * 100) / 100 : v
     );
-
-/** The wallets in the open picker, once nothing lies on any of them. */
-async function walletsInReach(page) {
-    const wallets = page.locator(".web3modal-provider-wrapper");
-    await wallets.nth(1).waitFor();
-    for (const wallet of await wallets.all()) {
-        // In a short window the picker scrolls.
-        await wallet.scrollIntoViewIfNeeded();
-        // Near both edges too: something could reach part of a row.
-        for (const down of [0.1, 0.5, 0.9]) {
-            let cover;
-            await waitUntil(
-                async () => (cover = await coveredBy(wallet, down)) === null,
-                { timeout: 5000, label: "the picker to fade in" }
-            ).catch((cause) => {
-                throw new Error(`a wallet is under ${cover}`, { cause });
-            });
-        }
-        await wallet.click({ trial: true });
-    }
-    return wallets;
-}
 
 /** Nothing lies on the links of the open menu. */
 async function menuLinksInReach(page) {
@@ -1935,6 +1899,7 @@ for (const [label, viewport] of [
 
                 await connect.click();
                 const wallets = await walletsInReach(page);
+                assert.equal(await burger.getAttribute("aria-expanded"), "false");
                 // Closed by a click beside it, over the error. The error is
                 // still there, and can be closed too.
                 await page.mouse.click(20, viewport.height - 20);
@@ -1943,13 +1908,6 @@ for (const [label, viewport] of [
                 assert.equal(await coveredBy(close), null);
                 await close.click();
                 await banner.waitFor({ state: "detached" });
-                // The picker goes back to the library's own layer.
-                assert.equal(
-                    await page
-                        .locator(".web3modal-modal-lightbox")
-                        .evaluate((node) => getComputedStyle(node).zIndex),
-                    "2"
-                );
             } finally {
                 fail();
                 await context.close();
@@ -4032,6 +3990,7 @@ for (const { toasts = 1, network, ...viewport } of [
                     .first()
                     .click();
                 const wallets = await walletsInReach(page);
+                assert.equal(await burger.getAttribute("aria-expanded"), "false");
                 await page.mouse.click(5, viewport.height - 5);
                 await wallets.first().waitFor({ state: "hidden" });
 
@@ -4041,6 +4000,15 @@ for (const { toasts = 1, network, ...viewport } of [
                 assert.deepEqual(await places(), settled, "it closed");
                 if (shown > 0) {
                     assert.equal(await placeOfToasts(), toastPlace);
+                    // It is above toasts without an error too.
+                    if (inMenu) await burger.click();
+                    await page
+                        .locator("button", { hasText: "Change Wallet" })
+                        .first()
+                        .click();
+                    await walletsInReach(page);
+                    await page.keyboard.press("Escape");
+                    await wallets.first().waitFor({ state: "hidden" });
                 }
                 for (let left = shown - 1; left >= 0; left--) {
                     await dismissToast.click();
