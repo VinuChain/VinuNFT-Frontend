@@ -231,11 +231,22 @@ const waitForResult = async (
 
 /**
  * The hash that `transaction` was mined under, which is another one if the wallet
- * sped it up. Throws if it did not succeed, or if the RPC did not answer.
+ * sped it up. Throws if it did not succeed. ethers' `wait` also ends if its first
+ * read gets no answer. That says nothing about the transaction, so this goes on.
  */
 const waitForSuccess = async (transaction, provider) => {
     try {
-        await waitForResult(transaction, provider);
+        await waitForResult(transaction, provider).catch((e) => {
+            if (
+                classifyTransactionError(e, transaction).status !== "approved"
+            ) {
+                throw e;
+            }
+            console.log(e);
+            return watchResult(transaction, provider, RESULT_CHECK_MS, {
+                done: false,
+            });
+        });
         return transaction.hash;
     } catch (e) {
         const { status, hash } = classifyTransactionError(e, transaction);

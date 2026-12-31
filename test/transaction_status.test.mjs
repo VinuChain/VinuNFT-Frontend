@@ -476,8 +476,8 @@ async function openChain({ falseHead }) {
     };
     const wallet = new ethers.providers.Web3Provider({
         request: async ({ method, params }) =>
-            chain.walletWaits && method === "eth_getTransactionReceipt"
-                ? null
+            method === "eth_getTransactionReceipt" && chain.wallet
+                ? chain.wallet()
                 : answer(method, params),
     });
     wallet.pollingInterval = 20;
@@ -770,10 +770,10 @@ test("a search stops once ethers has answered", async () => {
             await new Promise((resolve) => setTimeout(resolve, 40));
             return { ...result, transactions: [] };
         };
-        chain.walletWaits = true;
+        chain.wallet = () => null;
         mine();
         await eventually(() => scanned.length > 0);
-        chain.walletWaits = false;
+        chain.wallet = null;
         await waiting;
         const read = scanned.length;
         await new Promise((resolve) => setTimeout(resolve, 400));
@@ -795,6 +795,33 @@ for (const [ending, tx, status, hash] of [
         try {
             const waiting = waitForSuccess(await send(), reader);
             mine(tx, status);
+            if (hash) assert.equal(await waiting, hash);
+            else await assert.rejects(waiting, { code: "TRANSACTION_REPLACED" });
+        } finally {
+            close();
+        }
+    });
+}
+
+for (const [ending, tx, hash] of [
+    ["mined", {}, SENT.hash],
+    ["cancelled", cancelled, null],
+]) {
+    test(`waiting for success outlives a failed first read: ${ending}`, async (t) => {
+        hurryChecks(t);
+        const { chain, calls, reader, send, mine, close } = await openChain({
+            falseHead: false,
+        });
+        try {
+            let failed = 0;
+            chain.wallet = () => {
+                failed += 1;
+                throw unanswered();
+            };
+            const waiting = waitForSuccess(await send(), reader);
+            waiting.catch(() => {});
+            await eventually(() => failed > 0 && calls.length > 4);
+            mine(tx);
             if (hash) assert.equal(await waiting, hash);
             else await assert.rejects(waiting, { code: "TRANSACTION_REPLACED" });
         } finally {

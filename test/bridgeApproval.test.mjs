@@ -406,6 +406,48 @@ for (const [what, original, changes, status, linked] of [
 }
 
 test(
+    "a bridge transaction is confirmed although the first read after sending failed",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: async (page) => {
+                    await hurry(page, 10000, 300);
+                    await page.evaluate((hash) => {
+                        window.__failedReads = 0;
+                        const request = window.ethereum.request.bind(window.ethereum);
+                        window.ethereum.request = async (call) => {
+                            if (
+                                call.method === "eth_getTransactionReceipt" &&
+                                call.params[0] === hash &&
+                                window.__failedReads === 0
+                            ) {
+                                window.__failedReads = 1;
+                                throw Object.assign(new Error("Internal JSON-RPC error."), {
+                                    code: -32603,
+                                });
+                            }
+                            return request(call);
+                        };
+                    }, BRIDGE_TX_HASH);
+                },
+            });
+            await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+            assert.equal(await page.evaluate(() => window.__failedReads), 1);
+            assert.equal(
+                await page.locator(`a[href*="/tx/${BRIDGE_TX_HASH}"]`).count(),
+                1
+            );
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
     "an approval for a token that is not the selected route's is never signed",
     { skip: !hasBuild },
     async () => {
