@@ -5,7 +5,8 @@ import { ethers } from "ethers";
 
 const { default: config } = await import("../src/config.js");
 const { formatError } = await import("../src/common/error.js");
-const { createWalletProvider } = await import("../src/common/provider.js");
+const { createWalletProvider, setWalletProvider } = await import("../src/common/provider.js");
+const { requireVinuChain } = await import("../src/common/sendGuard.js");
 const { classifyTransactionError } = await import("../src/common/transaction_status.js");
 const { sendApproval, sendDeposit } = await import("../src/common/wrap.js");
 
@@ -21,7 +22,7 @@ function connect(state = {}) {
     const wallet = { chainId: VINUCHAIN, account: OWNER, sent: [], after: {}, ...state };
     const answers = {
         eth_chainId: () => wallet.chainId,
-        eth_accounts: () => [wallet.account],
+        eth_accounts: () => (wallet.account ? [wallet.account] : []),
         eth_estimateGas: () => "0x5208",
         eth_blockNumber: () => "0x10",
         eth_getTransactionCount: () => "0x3",
@@ -38,10 +39,12 @@ function connect(state = {}) {
             return answer;
         },
     });
-    // As `useWalletProvider` does when the page takes the provider.
-    provider.rememberAccount();
+    // The page takes it, and reads its account.
+    setWalletProvider(provider);
     return { wallet, provider };
 }
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 const VC = ethers.utils.parseEther("3");
 // `sendUncheckedTransaction` ends with the hash, without looking the transaction up.
@@ -95,27 +98,100 @@ test("a request names VinuChain and is otherwise unchanged", async () => {
     ]);
 });
 
-test("nothing is sent from an account that the page does not show", async () => {
-    const { wallet, provider } = connect();
-    // Without an event, so the page keeps this provider and shows the first account.
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    wallet.account = OTHER;
-    await assert.rejects(send(provider), { code: "NOT_SENT", message: /another account/ });
-    assert.deepEqual(wallet.sent, []);
+for (const [what, sendIt] of Object.entries(SENDS)) {
+    test(`${what} never leaves from an account that the page does not show`, async () => {
+        const { wallet, provider } = connect();
+        await settled();
+        // Without an event, so the page keeps this provider.
+        wallet.account = OTHER;
+        assert.deepEqual(await provider.listAccounts(), [ethers.utils.getAddress(OWNER)]);
+        await assert.rejects(requireVinuChain(provider), { message: /another account/ });
+        await assert.rejects(sendIt(provider), { code: "NOT_SENT", message: /another account/ });
+        assert.deepEqual(wallet.sent, []);
 
+        wallet.account = OWNER;
+        await send(provider);
+        assert.equal(wallet.sent.length, 1);
+    });
+
+    test(`${what} never reaches a wallet that the page has left`, async () => {
+        for (const leave of [() => connect(), () => setWalletProvider(null)]) {
+            const { wallet, provider } = connect();
+            wallet.after.eth_estimateGas = leave;
+            await assert.rejects(sendIt(provider), {
+                code: "NOT_SENT",
+                message: /no longer uses that wallet/,
+            });
+            assert.deepEqual(wallet.sent, []);
+        }
+    });
+}
+
+test("a new provider for the same wallet does not stop the bridge's old one", async () => {
+    const { wallet, provider } = connect();
+    await settled();
+    setWalletProvider(createWalletProvider(provider.provider));
+    await send(provider);
+    assert.equal(wallet.sent.length, 1);
+});
+
+test("a request from any other account is refused", async () => {
+    const { wallet, provider } = connect();
+    await assert.rejects(
+        provider.send("eth_sendTransaction", [{ from: OTHER, to: MARKETPLACE }]),
+        { code: "NOT_SENT", message: /another account/ }
+    );
+    assert.deepEqual(wallet.sent, []);
+});
+
+test("a wallet that locks is not said to be on another account", async () => {
+    const { wallet, provider } = connect();
+    wallet.after.eth_estimateGas = () => (wallet.account = null);
+    await assert.rejects(send(provider), { code: "NOT_SENT", message: /didn't share an account/ });
+    await assert.rejects(requireVinuChain(provider), { message: /didn't share an account/ });
+    assert.deepEqual(wallet.sent, []);
+});
+
+test("a wallet that shares its account only later can send", async () => {
+    const { wallet, provider } = connect({ account: null });
+    await settled();
     wallet.account = OWNER;
     await send(provider);
     assert.equal(wallet.sent.length, 1);
 });
 
+test("a wallet that quietly came to VinuChain is told to reload, not to switch", async () => {
+    const { wallet, provider } = connect({ chainId: ELSEWHERE });
+    await provider.getNetwork();
+    await assert.rejects(requireVinuChain(provider), { message: /Switch it to VinuChain/ });
+    wallet.chainId = VINUCHAIN;
+    await assert.rejects(requireVinuChain(provider), {
+        code: "NOT_SENT",
+        message: /changed its network after you connected it\. Reload the page/,
+    });
+});
+
 test("the account that counts is the one the wallet had when the page took the provider", async () => {
     const { wallet, provider } = connect();
     await provider.listAccounts();
-    // The wallet's account picker, before WalletButton hands the provider over.
+    // WalletButton makes a new one for every account that the wallet reports.
     wallet.account = OTHER;
-    provider.rememberAccount();
-    await send(provider);
+    const next = createWalletProvider(provider.provider);
+    setWalletProvider(next);
+    // Before anything on the page asks.
+    await settled();
+    wallet.account = OWNER;
+    await assert.rejects(send(next), { message: /another account/ });
+    wallet.account = OTHER;
+    await send(next);
     assert.equal(wallet.sent[0].from, OTHER);
+});
+
+test("a wallet that gives no network is not said to be on another one", async () => {
+    const { wallet, provider } = connect();
+    await provider.getNetwork();
+    wallet.chainId = null;
+    await assert.rejects(requireVinuChain(provider), { message: /didn't say which network/ });
 });
 
 for (const method of ["eth_chainId", "eth_accounts"]) {
@@ -166,10 +242,12 @@ test("nothing in src/ sends around the guard, and only the bridge names another 
     const using = (pattern) =>
         files.filter((file) => pattern.test(readFileSync(file, "utf8"))).sort();
 
-    // Both hand what they build to `guardSends`.
-    assert.deepEqual(using(/Web3Provider\s*\(/), ["src/common/provider.js", "src/common/wrap.js"]);
-    for (const file of using(/Web3Provider\s*\(/)) {
-        assert.match(readFileSync(file, "utf8"), /guardSends\(/);
+    // Each builds one, and hands it to `guardSends`.
+    assert.deepEqual(using(/Web3Provider/), ["src/common/provider.js", "src/common/wrap.js"]);
+    for (const file of using(/Web3Provider/)) {
+        const source = readFileSync(file, "utf8");
+        assert.equal(source.split(/new [\w.]*Web3Provider\(/).length, 2, file);
+        assert.match(source, /guardSends\(/);
     }
     assert.deepEqual(using(/JsonRpcSigner|eth_sendRawTransaction|wallet_sendCalls/), []);
     // wrap.js only watches for it, inside the guard.
@@ -177,9 +255,10 @@ test("nothing in src/ sends around the guard, and only the bridge names another 
         "src/common/sendGuard.js",
         "src/common/wrap.js",
     ]);
-    // A send that names its chain: wrap.js names VinuChain.
-    assert.deepEqual(using(/^\s*from: [\s\S]{0,60}^\s*chainId:/m), [
+    // Contract calls cannot name a chain: ethers refuses. These two can.
+    assert.deepEqual(using(/\.send(Unchecked)?Transaction\s*\(/), [
         "src/common/wrap.js",
         "src/pages/bridge.js",
     ]);
+    assert.doesNotMatch(readFileSync("src/common/wrap.js", "utf8"), /chainId/);
 });

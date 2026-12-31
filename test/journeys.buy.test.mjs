@@ -1887,11 +1887,11 @@ test(
     async () => {
         const next = "0x000000000000000000000000000000000000bEEF";
         for (const [balance, label, message] of [
-            ["0", wrapLabel, /moved to another account, so nothing was sent/],
+            ["0", wrapLabel, /wrap was not sent\. Your wallet is on another account\. Switch back/],
             [
                 PRICE_RAW.toString(),
                 approveLabel,
-                /approval was not sent\. Your wallet is on another account/,
+                /approval was not sent\. Your wallet is on another account\. Switch back/,
             ],
             [PLENTY, /^Buy$/, /another account, so nothing was sent/],
         ]) {

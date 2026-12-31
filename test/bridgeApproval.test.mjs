@@ -612,11 +612,16 @@ for (const [what, act] of [
                 await act(page);
                 await waitForBody(
                     page,
-                    new RegExp(`on another ${what} now, so nothing more was sent`),
+                    new RegExp(`on another ${what} now\\. Switch back`),
                     "the refusal"
                 );
                 const text = await page.evaluate(() => document.body.innerText);
-                assert.ok(text.includes(`Already confirmed on VinuChain: ${APPROVAL_TX_HASH}`), text);
+                assert.ok(
+                    text.includes(
+                        `Your approval was confirmed on VinuChain, but the bridge transaction was not sent. Approval: ${APPROVAL_TX_HASH}`
+                    ),
+                    text
+                );
                 assert.equal((await sendsOf(page)).length, 1);
                 if (what === "account") return;
 

@@ -4,7 +4,7 @@ import { ethers } from "ethers";
 
 const { default: config } = await import("../src/config.js");
 const { formatError } = await import("../src/common/error.js");
-const { notSent, requireVinuChain } = await import("../src/common/sendGuard.js");
+const { guardSends, notSent, requireVinuChain } = await import("../src/common/sendGuard.js");
 const {
     checkBeforeWrap,
     clearFailure,
@@ -306,7 +306,7 @@ const MARKETPLACE = config.contractAddresses.v1.marketplace;
 /** ethers' real Web3Provider over a fake wallet, so its errors are the real ones. */
 function wallet({ chainId = "0xcf", account = OWNER, mined = 3, pending = 3, answers = {} } = {}) {
     const sent = [];
-    const provider = new ethers.providers.Web3Provider({
+    const provider = guardSends(new ethers.providers.Web3Provider({
         request: async ({ method, params = [] }) => {
             if (answers[method]) return answers[method](params);
             switch (method) {
@@ -341,7 +341,7 @@ function wallet({ chainId = "0xcf", account = OWNER, mined = 3, pending = 3, ans
                     throw new Error(`unexpected ${method}`);
             }
         },
-    });
+    }));
     provider.pollingInterval = 10;
     return { provider, sent };
 }
@@ -379,8 +379,8 @@ test("a deposit is sent only while the wallet is on VinuChain", async () => {
         ["0xd0e30db0", "0x5", OWNER.toLowerCase(), 207]
     );
     // Some wallets answer with a number or a decimal string.
-    await requireVinuChain({ send: async () => 207 });
-    await requireVinuChain({ send: async () => "207" });
+    await requireVinuChain(wallet({ chainId: 207 }).provider);
+    await requireVinuChain(wallet({ chainId: "207" }).provider);
 });
 
 test("an approval is for the marketplace and the exact total, with no value", async () => {

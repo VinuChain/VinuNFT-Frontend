@@ -623,8 +623,8 @@ const useTransactionHelper = () => {
                     : null,
             });
             // The provider checks again right before it asks the wallet. This one
-            // comes before the gas estimate, which fails on another network for
-            // reasons that mislead.
+            // comes before the gas estimate, which fails on another network or
+            // account for reasons that mislead.
             const wallet = currentWalletProvider();
             if (wallet) {
                 await requireVinuChain(wallet);

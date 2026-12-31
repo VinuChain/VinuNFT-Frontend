@@ -25,7 +25,12 @@ var defaultReadProvider = paceProvider(
 );
 
 export const createWalletProvider = (wallet) =>
-    guardSends(withReadDeadline(new ethers.providers.Web3Provider(wallet)));
+    guardSends(withReadDeadline(new ethers.providers.Web3Provider(wallet)), {
+        account: null,
+        // The wallet, not this provider: a network switch replaces the provider
+        // while the bridge is still working with the old one.
+        isCurrent: () => _walletProvider?.provider === wallet,
+    });
 
 var _readProvider = defaultReadProvider;
 var _walletProvider = null;
@@ -61,14 +66,18 @@ const useReadProvider = (wallet) => {
     return [pending ? null : _readProvider, setReadProvider];
 };
 
-const useWalletProvider = () => {
-    const update = _useForceUpdate(_writeListeners);
+const setWalletProvider = (newProvider) => {
+    _walletProvider = newProvider;
+    // Settles the account that this provider keeps to. If the read fails, the
+    // next one does.
+    newProvider?.listAccounts().catch((e) => console.log(e));
+    for (const listener of Array.from(_writeListeners)) {
+        listener();
+    }
+};
 
-    const setWalletProvider = (newProvider) => {
-        _walletProvider = newProvider;
-        newProvider?.rememberAccount();
-        update();
-    };
+const useWalletProvider = () => {
+    _useForceUpdate(_writeListeners);
 
     return [_walletProvider, setWalletProvider];
 };
@@ -106,6 +115,7 @@ export {
     defaultReadProvider,
     ensProvider,
     restoreDefaultReadProvider,
+    setWalletProvider,
     useReadProvider,
     useWalletProvider,
 };

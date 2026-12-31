@@ -217,7 +217,7 @@ export function sendThroughWallet(
         return hash;
     };
     // Outermost: a check that refuses comes before `onAsk`.
-    guardSends(provider);
+    guardSends(provider, walletProvider.page);
     return new Promise((resolve, reject) => {
         timer = setTimeout(() => {
             gaveUp = true;
@@ -245,7 +245,6 @@ export const sendDeposit = (
     sendThroughWallet(
         walletProvider,
         async (provider) => {
-            await requireVinuChain(provider);
             if ((await requireNothingPending(provider, owner)) !== sentBefore) {
                 throw notSent(
                     "Your account sent another transaction in the meantime. Try again."
@@ -254,7 +253,6 @@ export const sendDeposit = (
             return provider.getSigner().sendTransaction({
                 ...depositRequest(amount),
                 from: owner,
-                chainId: config.networks.main.chainId,
             });
         },
         reports,
@@ -272,16 +270,14 @@ export const sendApproval = (
 ) =>
     sendThroughWallet(
         walletProvider,
-        async (provider) => {
-            await requireVinuChain(provider);
-            return new ethers.Contract(
+        (provider) =>
+            new ethers.Contract(
                 config.tokens[tokenId].address,
                 approveInterface,
                 provider.getSigner()
             ).approve(config.contractAddresses.v1.marketplace, total, {
                 from: owner,
-            });
-        },
+            }),
         reports,
         ms
     );
@@ -417,7 +413,10 @@ const causesOf = (e, depth = 0) =>
 
 /** Why the wallet or the node refused to send, or null if that isn't sure. */
 function refusal(error) {
-    if (error?.code === "NOT_SENT") return error.message;
+    if (error?.code === "NOT_SENT") {
+        // The caller already says that it was not sent.
+        return error.message.replace(", so nothing was sent", "");
+    }
     const causes = causesOf(error);
     const text = causes.map(({ message }) => message).join(" ");
     if (

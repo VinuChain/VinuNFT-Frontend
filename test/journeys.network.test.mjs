@@ -61,8 +61,8 @@ const ACTIONS = {
             await page.locator('input[name="description"]').fill("A test");
             await page.locator('input[name="editionSize"]').fill("1");
             await page.locator("textarea.textarea").fill("Hello world");
-            // Longer than the pause before the page asks for a quote.
-            await page.waitForTimeout(1500);
+            // It asks for an estimate too.
+            await page.getByText("Estimated network fee").waitFor();
         },
         click: (page) => page.locator("button", { hasText: /^Mint$/ }).click(),
     },
@@ -147,12 +147,12 @@ async function open({ path = "/nft/?type=text&id=1", answers }, chainId = "0xcf"
         window.__wallet = {};
         const request = window.ethereum.request.bind(window.ethereum);
         window.ethereum.request = async (call) => {
-            const { chain, account, chainAfterEstimate } = window.__wallet;
+            const { chain, account, afterEstimate } = window.__wallet;
             if (call.method === "eth_chainId" && chain) return chain;
             if (call.method === "eth_accounts" && account) return [account];
             const answer = await request(call);
-            if (call.method === "eth_estimateGas" && chainAfterEstimate) {
-                window.__wallet = { chain: chainAfterEstimate };
+            if (call.method === "eth_estimateGas" && afterEstimate) {
+                window.__wallet = afterEstimate;
             }
             return answer;
         };
@@ -197,7 +197,7 @@ for (const [name, action] of Object.entries(ACTIONS)) {
             const { page, context } = await open(action);
             try {
                 await action.fill(page);
-                await moveWallet(page, { chainAfterEstimate: ELSEWHERE });
+                await moveWallet(page, { afterEstimate: { chain: ELSEWHERE } });
                 await action.click(page);
                 await assertRefused(page, /on another network\. Switch it to VinuChain/);
 
@@ -222,7 +222,25 @@ for (const [name, action] of Object.entries(ACTIONS)) {
             const { page, context } = await open(action);
             try {
                 await action.fill(page);
+                const before = await estimates(page);
                 await moveWallet(page, { account: OTHER_ACCOUNT });
+                await action.click(page);
+                await assertRefused(page, /on another account, so nothing was sent/);
+                assert.equal(await estimates(page), before);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+
+    test(
+        `${name}: a wallet that moves to another account during the gas estimate is never asked to send`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await open(action);
+            try {
+                await action.fill(page);
+                await moveWallet(page, { afterEstimate: { account: OTHER_ACCOUNT } });
                 await action.click(page);
                 await assertRefused(page, /on another account, so nothing was sent/);
             } finally {

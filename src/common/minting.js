@@ -214,7 +214,7 @@ async function mintNft(
     ensProvider,
     handleTransaction
 ) {
-    // Before an image is uploaded, which asks for a signature.
+    // Before an image is uploaded, which asks for signatures.
     await requireVinuChain(walletProvider);
 
     const effectiveRoyaltyPercentage = new Decimal(royaltyPercentage)
