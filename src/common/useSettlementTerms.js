@@ -1,8 +1,38 @@
 import { useEffect, useState } from "react";
 import { ethers } from "ethers";
 import config from "../config";
-import { defaultReadProvider } from "./provider";
+import { currentReadProvider, defaultReadProvider } from "./provider";
 import { withTimeout } from "./wrap";
+
+/** Both rates, through `provider`. Null once the read `isStale`. */
+async function readTerms(provider, nftType, nftId, isStale) {
+    const { marketplace, [nftType]: nftAddress } = config.contractAddresses.v1;
+    const fee = await withTimeout(
+        new ethers.Contract(
+            marketplace,
+            ["function platformFeePercentage() view returns (uint16)"],
+            provider
+        ).platformFeePercentage()
+    );
+    if (isStale()) return null;
+    // Quoted against a round denominator, so the rate can be applied to any
+    // total. The contract quotes it against what is left after the platform fee
+    // when a sale settles.
+    const [royaltyReceiver, quoted] = await withTimeout(
+        new ethers.Contract(
+            nftAddress,
+            [
+                "function royaltyInfo(uint256,uint256) view returns (address,uint256)",
+            ],
+            provider
+        ).royaltyInfo(nftId, 10000)
+    );
+    return {
+        platformFeeBps: Number(fee),
+        royaltyBps: Number(quoted),
+        royaltyReceiver,
+    };
+}
 
 /**
  * The fee and royalty rates a sale of this NFT is split by, read from the
@@ -30,38 +60,19 @@ export function useSettlementTerms({ isOpen, nftType, nftId }) {
         if (!opening.wanted) return undefined;
         let stale = false;
         (async () => {
-            const { marketplace, [nftType]: nftAddress } =
-                config.contractAddresses.v1;
-            const fee = await withTimeout(
-                new ethers.Contract(
-                    marketplace,
-                    ["function platformFeePercentage() view returns (uint16)"],
-                    defaultReadProvider
-                ).platformFeePercentage()
-            );
-            if (stale) return;
-            // Quoted against a round denominator, so the rate can be applied to
-            // any total. The contract quotes it against what is left after the
-            // platform fee when a sale settles.
-            const [royaltyReceiver, quoted] = await withTimeout(
-                new ethers.Contract(
-                    nftAddress,
-                    [
-                        "function royaltyInfo(uint256,uint256) view returns (address,uint256)",
-                    ],
-                    defaultReadProvider
-                ).royaltyInfo(nftId, 10000)
-            );
-            if (stale) return;
-            setRead({
-                opening,
-                terms: {
-                    platformFeeBps: Number(fee),
-                    royaltyBps: Number(quoted),
-                    royaltyReceiver,
-                },
-                failed: false,
+            const isStale = () => stale;
+            // The page can be on the wallet's node because the public one is out.
+            const terms = await readTerms(
+                defaultReadProvider,
+                nftType,
+                nftId,
+                isStale
+            ).catch((error) => {
+                const reader = currentReadProvider();
+                if (stale || reader === defaultReadProvider) throw error;
+                return readTerms(reader, nftType, nftId, isStale);
             });
+            if (!stale) setRead({ opening, terms, failed: false });
         })().catch(() => {
             if (!stale) setRead({ opening, terms: null, failed: true });
         });

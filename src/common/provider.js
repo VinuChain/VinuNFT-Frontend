@@ -75,6 +75,11 @@ const useWalletProvider = () => {
 // after the wallet has changed or gone while it was waiting.
 const currentWalletProvider = () => _walletProvider;
 
+// The reader as of now, for async work. While a new wallet's network is being
+// checked, that is the public RPC.
+const currentReadProvider = () =>
+    _readerForWallet === _walletProvider ? _readProvider : defaultReadProvider;
+
 const restoreDefaultReadProvider = () => {
     _readProvider = defaultReadProvider;
     _readerForWallet = _walletProvider;
@@ -94,6 +99,7 @@ const ensProvider = new ethers.providers.StaticJsonRpcProvider(
 );
 
 export {
+    currentReadProvider,
     currentWalletProvider,
     defaultReadProvider,
     ensProvider,

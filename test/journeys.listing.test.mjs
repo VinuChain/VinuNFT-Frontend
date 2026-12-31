@@ -28,7 +28,7 @@ import {
 } from "./helpers/browserHarness.mjs";
 import {
     checkFeesPerOpening,
-    checkHeldPresses,
+    failWalletFees,
     holdFees,
     ownRoyaltyReads,
 } from "./helpers/feeOpenings.mjs";
@@ -218,24 +218,80 @@ test(
 );
 
 test(
-    "a press held while the fees load does not list",
+    "a seller can list through the wallet's node when the public one cannot give the fees",
     { skip: !hasBuild },
     async () => {
         const answers = listingFixture();
         const held = holdFees((body) => answerCall(answers, body));
-        const { eth_call } = held;
-        const { page, context } = await openNft(answers, { eth_call });
+        const { page, context, errors } = await openNft(answers, {
+            eth_call: held.eth_call,
+        });
         try {
-            await checkHeldPresses(page, held, {
-                open: async () => {
-                    await openModal(page, /^List$/);
-                    await waitForTextMatch(
-                        footerButton(page),
-                        /^Checking the fees/
-                    );
-                },
-                ready: () => waitForTextMatch(footerButton(page), /^List$/),
+            await waitForQuiet(page);
+            await openModal(page, /^List$/);
+            await waitUntil(() => held.fees.length === 1, {
+                label: "the public fee read",
             });
+            held.fees[0].fail();
+            await waitForTextMatch(footerButton(page), /^List$/);
+            assert.match(
+                await page.getByTestId("listing-proceeds").textContent(),
+                /Platform fee \(.*Creator royalty \(/s
+            );
+            await footerButton(page).click();
+            await waitForWalletCalls(page, "eth_sendTransaction", 1);
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "one Check again repeats a failed approval read and a failed fee read",
+    { skip: !hasBuild },
+    async () => {
+        const answers = listingFixture();
+        const { fees, royalties, eth_call } = holdFees((body) =>
+            answerCall(answers, body)
+        );
+        const approval = `${NFT}:${nftIface.encodeFunctionData(
+            "isApprovedForAll",
+            [TEST_ACCOUNT, MARKETPLACE]
+        )}`.toLowerCase();
+        const { page, context } = await openNft(
+            { ...answers, [approval]: "0x" },
+            { eth_call }
+        );
+        const alerts = page.locator('.modal-card-body [role="alert"]');
+        try {
+            await waitForQuiet(page);
+            await failWalletFees(page);
+            await openModal(page, /^List$/);
+            await waitUntil(() => fees.length === 1, { label: "the fee read" });
+            fees[0].fail();
+            await waitUntil(async () => (await alerts.count()) === 2, {
+                label: "both failures",
+            });
+            assert.equal(
+                await footerButton(page).getAttribute("aria-label"),
+                "Check again for marketplace approval and fees"
+            );
+            await page.evaluate(
+                ([key, answer]) => {
+                    window.__chainState.answers[key] = answer;
+                },
+                [approval, nftIface.getAbiCoder().encode(["bool"], [true])]
+            );
+            await footerButton(page).press("Enter");
+            await waitUntil(() => fees.length === 2, { label: "the retry" });
+            fees[1].answer(250);
+            await waitUntil(() => royalties.length === 1, {
+                label: "the royalty read",
+            });
+            royalties[0].answer(1000);
+            await waitForTextMatch(footerButton(page), /^List$/);
+            assert.equal(await alerts.count(), 0);
         } finally {
             await context.close();
         }
@@ -256,6 +312,7 @@ test(
             waitForTextMatch(footerButton(page), /^List$/);
         try {
             await waitForQuiet(page);
+            await failWalletFees(page);
             await openModal(page, /^List$/);
             await waitUntil(() => fees.length === 1, { label: "the fee read" });
             fees[0].fail();

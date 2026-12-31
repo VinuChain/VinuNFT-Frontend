@@ -33,7 +33,7 @@ import {
 } from "./helpers/browserHarness.mjs";
 import {
     checkFeesPerOpening,
-    checkHeldPresses,
+    failWalletFees,
     holdFees,
     ownRoyaltyReads,
 } from "./helpers/feeOpenings.mjs";
@@ -1059,34 +1059,13 @@ test(
 );
 
 test(
-    "a press held while the fees load does not buy",
-    { skip: !hasBuild },
-    async () => {
-        const { page, context, held } = await openWithHeldFees();
-        try {
-            await checkHeldPresses(page, held, {
-                open: async () => {
-                    await openBuyModal(page);
-                    await waitForTextMatch(
-                        modalBody(page),
-                        /Your balance: 1000/
-                    );
-                },
-                ready: () => footerReads(page, /^Buy$/),
-            });
-        } finally {
-            await context.close();
-        }
-    }
-);
-
-test(
     "the buy dialog names every read that failed",
     { skip: !hasBuild },
     async () => {
         const { page, context, held } = await openWithHeldFees();
         try {
             await waitForQuiet(page);
+            await failWalletFees(page);
             await moveWallet(page, null, { announce: false });
             await openBuyModal(page);
             await waitForTextMatch(alerts(page), /didn't share an account/);

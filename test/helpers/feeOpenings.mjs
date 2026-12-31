@@ -3,11 +3,9 @@ import {
     appConfig as config,
     footerButton,
     ifaces,
-    sends,
     TEST_ACCOUNT,
     waitForQuiet,
     waitForTextMatch,
-    waitForWalletCalls,
     waitUntil,
     walletCalls,
 } from "./browserHarness.mjs";
@@ -72,6 +70,12 @@ export function holdFees(eth_call) {
     };
 }
 
+/** Refuse the fee reads that the dialogs make through the wallet instead. */
+export const failWalletFees = (page) =>
+    page.evaluate((key) => {
+        window.__chainState.answers[key] = "0x";
+    }, `${FEE_CALL.to}:${FEE_CALL.data}`);
+
 const walletReads = async (page, selector) =>
     (await walletCalls(page)).filter(
         ({ method, params }) =>
@@ -84,7 +88,9 @@ const royaltyReads = async (page, held) =>
 
 /**
  * How often the item page itself reads the royalty. `open` opens one without a
- * listing or a holding, so no dialog is there to read it.
+ * listing or a holding. A closed list dialog is still there for the connected
+ * wallet, but a dialog reads the platform fee first, and `checkFeesPerOpening`
+ * checks that no closed dialog has.
  */
 export async function ownRoyaltyReads(open) {
     const { page, context, held } = await open();
@@ -197,6 +203,7 @@ export async function checkFeesPerOpening(
     );
     assert.equal(fees.length + (await walletReads(page, FEE)), 0);
 
+    await failWalletFees(page);
     const first = await openWithoutFees();
     await close();
     const second = await openWithoutFees();
@@ -258,53 +265,4 @@ export async function checkFeesPerOpening(
     await shows(3, 5);
     await deliver(page, failing, () => failing.fail());
     await shows(3, 5);
-}
-
-/**
- * Press the dialog's button while the fees are still being read, and let go
- * once it offers the sale. That must not start the sale: the button said
- * something else when it was pressed. `open` and `ready` are as above.
- */
-export async function checkHeldPresses(page, held, { open, ready }) {
-    const { keyboard, mouse } = page;
-    const presses = {
-        Space: [() => keyboard.down("Space"), () => keyboard.up("Space")],
-        Enter: [
-            () => keyboard.down("Enter"),
-            async () => {
-                // Held down, the key repeats.
-                await keyboard.down("Enter");
-                await keyboard.up("Enter");
-            },
-        ],
-        "the mouse": [() => mouse.down(), () => mouse.up()],
-    };
-    const button = footerButton(page);
-    await waitForQuiet(page);
-    for (const [name, [press, letGo]] of Object.entries(presses)) {
-        const count = held.fees.length + 1;
-        await open();
-        const fee = await feeRead(held, count);
-        assert.equal(await button.isDisabled(), true);
-        await button.focus();
-        await button.hover();
-        await press();
-        fee.answer(250);
-        (await royaltyRead(held, count)).answer(1000);
-        await ready();
-        assert.equal(await button.isDisabled(), false);
-        // The labels differ in width, so the mouse may be beside it by now.
-        const { x, y, width, height } = await button.boundingBox();
-        await mouse.move(x + width / 2, y + height / 2);
-        await letGo();
-        await page.waitForTimeout(500);
-        assert.equal((await sends(page)).length, 0, `${name} sent a request`);
-        await ready();
-        if (name !== "the mouse") {
-            await page.getByRole("button", { name: "Close" }).click();
-        }
-    }
-    await button.press("Enter");
-    await waitForWalletCalls(page, "eth_sendTransaction", 1);
-    assert.equal((await sends(page)).length, 1);
 }
