@@ -8,6 +8,13 @@ const isFixed = (node) => {
     return false;
 };
 
+/** Whether a key pressed on `node` scrolls the page. */
+const scrolls = (key, node) =>
+    /^Page(Up|Down)$/.test(key) ||
+    // In a field these type, move the caret or change the choice.
+    (/^( |Home|End|Arrow.*)$/.test(key) &&
+        !node.matches?.("input, select, textarea"));
+
 // A page has one header. Its error strip can also restore keyboard focus.
 let restoreFocus;
 export function keepInViewNextFrame(node) {
@@ -22,6 +29,7 @@ export function followFocus(leaveHeader) {
     const pressed = new Set();
     let last = document.activeElement;
     let tab = false;
+    let scrolled = false;
     let blurred = false;
     let seen;
     let target;
@@ -41,9 +49,20 @@ export function followFocus(leaveHeader) {
 
     function holdStill() {
         tab = false;
+        scrolled = false;
         target = null;
         last = document.activeElement;
         seen = last?.contentDocument?.activeElement;
+    }
+
+    // The visitor scrolls. A Tab still waiting its turn may close the menu, but
+    // not move the page.
+    function keepScroll() {
+        const [isWaiting, before] = [tab, last];
+        holdStill();
+        if (!isWaiting) return;
+        tab = scrolled = true;
+        last = before;
     }
 
     function check() {
@@ -93,9 +112,12 @@ export function followFocus(leaveHeader) {
                 last = node;
                 leaveHeader(node);
                 // Let the menu close before measuring.
-                adjust(node);
-                return;
+                if (!scrolled) {
+                    adjust(node);
+                    return;
+                }
             }
+            scrolled = false;
         }
         if (target !== node || node === document.body) {
             target = null;
@@ -116,16 +138,14 @@ export function followFocus(leaveHeader) {
 
     function onKey({ type, key, target: from }) {
         if (key !== "Tab") {
-            if (
-                type === "keydown" &&
-                !["Alt", "Control", "Meta", "Shift"].includes(key)
-            )
-                holdStill();
+            if (type === "keydown" && scrolls(key, from)) keepScroll();
             return;
         }
         // Only keyup reaches the page from the browser bar or a frame.
-        if (type === "keydown") last = from;
-        else if (pressed.size) return;
+        if (type === "keydown") {
+            last = from;
+            scrolled = false;
+        } else if (pressed.size) return;
         tab = true;
         schedule();
     }
@@ -156,7 +176,7 @@ export function followFocus(leaveHeader) {
     listen("pointermove", lostRelease);
     listen("pointerout", lostRelease);
     listen("lostpointercapture", lostRelease);
-    listen("wheel", holdStill);
+    listen("wheel", keepScroll);
     listen("visibilitychange", () => {
         if (document.hidden) {
             pressed.clear();

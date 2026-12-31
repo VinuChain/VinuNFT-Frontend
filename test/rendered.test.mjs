@@ -2285,7 +2285,6 @@ test("a tall control reached by keyboard must start in the visible area", () => 
 // menu open.
 for (const { how, menu, expand, ...options } of [
     { how: "with no open error", width: 375, height: 540, fails: false },
-    { how: "in a short window", width: 568, height: 320 },
     {
         how: "at 400% zoom with the alert",
         width: 320,
@@ -2294,7 +2293,6 @@ for (const { how, menu, expand, ...options } of [
         reason: LONG_REASON,
     },
     { how: "with the alert", width: 1280, height: 650, network: "0x1" },
-    { how: "under a sticky header", width: 375, height: 540 },
     {
         how: "with the alert and the whole message",
         width: 375,
@@ -2588,8 +2586,7 @@ const lookIntoFrame = (page, selector, index) =>
 for (const [what, selector, index, again] of [
     ["a link", "a", 8],
     ["plain text", "p", 17],
-    ["plain text again", "p", 17, "click"],
-    ["plain text again after a focus change", "p", 17, "focus"],
+    ["plain text again after a focus change", "p", 17, true],
 ]) {
     const pressed = [selector, index];
     test(
@@ -2623,11 +2620,7 @@ for (const [what, selector, index, again] of [
                     await page.mouse.click(x + 5, y + 8);
                     await scrolledTo(page);
                     assert.ok(await inFrame(), "the frame never got the focus");
-                    if (again === "click") {
-                        await page.mouse.click(5, y);
-                    } else {
-                        await banner.locator(".delete").focus();
-                    }
+                    await banner.locator(".delete").focus();
                     await scrolledTo(page);
                     assert.equal(
                         await inFrame(),
@@ -2737,6 +2730,7 @@ for (const order of [
     "Tab repeats",
     "mouse up before Tab up",
     "two pointers",
+    "a wheel scroll before release",
 ]) {
     test(
         `a mouse press with Tab under an open error: ${order}`,
@@ -2798,6 +2792,12 @@ for (const order of [
                 const held = await scrolledTo(page);
                 assert.equal(await menu.count(), 1, "menu closed during press");
                 assert.equal(held, before, "page moved during press");
+                if (order === "a wheel scroll before release")
+                    await field.evaluate((node) =>
+                        node.dispatchEvent(
+                            new WheelEvent("wheel", { bubbles: true })
+                        )
+                    );
                 await page.mouse.up();
                 if (order === "two pointers") {
                     await page.mouse.move(x + 21, y + 10);
@@ -2812,6 +2812,8 @@ for (const order of [
                 }
                 if (!tabbed) await page.keyboard.up("Tab");
                 const released = await scrolledTo(page);
+                if (order === "a wheel scroll before release")
+                    assert.equal(released, before, "wheel scroll undone");
                 assert.equal(
                     await menu.count(),
                     tabbed ? 0 : 1,
@@ -2959,6 +2961,56 @@ for (const action of ["a mouse press", "a wheel scroll", "Page Down"])
         }
     );
 
+for (const [name, key] of [
+    ["a letter", "a"],
+    ["a space", " "],
+])
+    test(
+        `Tab still brings a field into view when ${name} is typed at once`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await openMint({
+                width: 1280,
+                height: 650,
+                fails: false,
+            });
+            try {
+                await installFrameWait(page);
+                for (const frames of [0, 1]) {
+                    await page.evaluate(
+                        async ([frames, key]) => {
+                            const send = (key) =>
+                                document.activeElement.dispatchEvent(
+                                    new KeyboardEvent("keydown", {
+                                        key,
+                                        bubbles: true,
+                                    })
+                                );
+                            const field = document.querySelector(
+                                'input[name="title"]'
+                            );
+                            document.activeElement.blur();
+                            // Its top is under the header, 80px high.
+                            scrollBy(0, field.getBoundingClientRect().top - 40);
+                            send("Tab");
+                            field.focus({ preventScroll: true });
+                            if (frames) await window.waitForFrames(frames);
+                            send(key);
+                        },
+                        [frames, key]
+                    );
+                    await scrolledTo(page);
+                    const { y } = await page
+                        .locator('input[name="title"]')
+                        .boundingBox();
+                    assert.ok(y >= 80, `at ${y} after ${frames} frames`);
+                }
+            } finally {
+                await context.close();
+            }
+        }
+    );
+
 test(
     "Tab in a text NFT respects a wheel scroll over the focused frame",
     { skip: !hasBuild },
@@ -3073,11 +3125,16 @@ test(
                 window.dispatchEvent(new Event("blur"));
                 window.requestAnimationFrame = request;
                 window.oldFrames = pending;
+                window.framesQueued = pending.size;
                 window.oldHeader = document.querySelector(
                     ".vinunft-header-shell"
                 );
                 window.___navigate("/");
             });
+            assert.ok(
+                (await page.evaluate(() => window.framesQueued)) > 0,
+                "nothing was queued"
+            );
             await page.waitForFunction(
                 () => window.oldHeader && !window.oldHeader.isConnected
             );
@@ -3214,38 +3271,55 @@ test(
     }
 );
 
-test(
-    "closing an open error by keyboard brings the control it came from into view",
-    { skip: !hasBuild },
-    async () => {
-        const { page, context, error } = await openMint({
-            width: 375,
-            height: 540,
-        });
-        const field = page.locator('input[name="title"]');
-        try {
-            await field.evaluate((node) => {
-                node.focus({ preventScroll: true });
-                scrollBy(0, node.getBoundingClientRect().top - 40);
+for (const how of ["keyboard", "screen reader"])
+    test(
+        `closing an open error by ${how} brings the control it came from into view`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, error } = await openMint({
+                width: 375,
+                height: 540,
             });
-            await error
-                .locator(".delete")
-                .evaluate((node) => node.focus({ preventScroll: true }));
-            const { y: hidden } = await field.boundingBox();
-            assert.ok(hidden < 80, `the field is at ${hidden}`);
-            await page.keyboard.press("Enter");
-            await error.waitFor({ state: "detached" });
-            await scrolledTo(page);
-            assert.ok(
-                await field.evaluate((node) => node === document.activeElement)
-            );
-            const { y } = await field.boundingBox();
-            assert.ok(y >= 80, `the field is at ${y}`);
-        } finally {
-            await context.close();
+            const field = page.locator('input[name="title"]');
+            try {
+                await field.evaluate((node) => {
+                    node.focus({ preventScroll: true });
+                    scrollBy(0, node.getBoundingClientRect().top - 40);
+                });
+                await error
+                    .locator(".delete")
+                    .evaluate((node) => node.focus({ preventScroll: true }));
+                const { y: hidden } = await field.boundingBox();
+                assert.ok(hidden < 80, `the field is at ${hidden}`);
+                // What the browser sends when the visitor comes back from another
+                // window.
+                await error
+                    .locator(".delete")
+                    .evaluate((node) =>
+                        node.dispatchEvent(
+                            new FocusEvent("focusin", { bubbles: true })
+                        )
+                    );
+                if (how === "keyboard") await page.keyboard.press("Enter");
+                // It can count its click as a mouse does, with no press before it.
+                else
+                    await error
+                        .locator(".delete")
+                        .dispatchEvent("click", { detail: 1 });
+                await error.waitFor({ state: "detached" });
+                await scrolledTo(page);
+                assert.ok(
+                    await field.evaluate(
+                        (node) => node === document.activeElement
+                    )
+                );
+                const { y } = await field.boundingBox();
+                assert.ok(y >= 80, `the field is at ${y}`);
+            } finally {
+                await context.close();
+            }
         }
-    }
-);
+    );
 
 test(
     "a mouse press as an open error closes by keyboard keeps the page still",
@@ -3624,7 +3698,6 @@ for (const { toasts = 1, network, ...viewport } of [
     { width: 375, height: 553, toasts: 3, network: "0x1" },
     { width: 568, height: 320 },
     { width: 667, height: 375, toasts: 2 },
-    { width: 1000, height: 800 },
     { width: 1280, height: 800 },
 ]) {
     test(

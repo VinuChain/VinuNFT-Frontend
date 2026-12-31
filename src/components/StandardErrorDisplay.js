@@ -9,6 +9,7 @@ function PageError({ message, onClose }) {
     const toggle = useRef(null);
     const closeButton = useRef(null);
     const cameFrom = useRef(null);
+    const isPressed = useRef(false);
     const [isOpen, setOpen] = useState(false);
     const [isLong, setLong] = useState(false);
 
@@ -35,11 +36,11 @@ function PageError({ message, onClose }) {
     }, [isOpen, message]);
 
     const close = (event) => {
-        // 0 is a key or assistive technology. The focus goes back to where it
-        // came from, or to the top of the page if that is gone or hidden. A
-        // mouse click or a tap leaves the page where it is.
-        const byKeyboard = event.detail === 0;
-        if (byKeyboard) {
+        // A mouse click or a tap leaves the page where it is. After a key or
+        // assistive technology the focus goes back to where it came from, or
+        // to the top of the page if that is gone or hidden. A key's click has
+        // no count in `detail`. A screen reader's can have one, but no press.
+        if (event.detail === 0 || !isPressed.current) {
             cameFrom.current?.focus();
             if (document.activeElement !== cameFrom.current) {
                 document.querySelector(".vinunft-header__home")?.focus();
@@ -53,7 +54,8 @@ function PageError({ message, onClose }) {
         <article
             className={"message is-danger" + (isOpen ? " is-open" : "")}
             onFocus={({ currentTarget, relatedTarget }) => {
-                if (!currentTarget.contains(relatedTarget)) {
+                // Null when the window gets its focus back, for example.
+                if (relatedTarget && !currentTarget.contains(relatedTarget)) {
                     cameFrom.current = relatedTarget;
                 }
             }}
@@ -87,6 +89,7 @@ function PageError({ message, onClose }) {
                     ref={closeButton}
                     className="delete"
                     aria-label="Close the error"
+                    onPointerDown={() => (isPressed.current = true)}
                     onClick={close}
                 ></button>
             </div>
