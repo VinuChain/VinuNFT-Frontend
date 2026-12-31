@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 
 /**
  * The main button of a dialog. Without `onClick` it only shows its label. It is
@@ -7,8 +7,8 @@ import React, { useRef } from "react";
  * What the button does can change under a finger, key or mouse button that is
  * held down. So a press acts only if it began on the action it ends on. An
  * action is its `label` and `terms`: whatever else the visitor agrees to, such
- * as the account and the price. Keep one button mounted while these change. A
- * new one would not know where the press began.
+ * as the account, the price and any warning. Keep one button mounted while
+ * these change. A new one would not know where the press began.
  *
  * `name` is for a screen reader, where the label alone does not say enough.
  */
@@ -22,6 +22,22 @@ export default function ActionButton({
     const offer = onClick ? JSON.stringify([label, terms]) : "";
     // The last press that has not clicked yet, as { offer, byKey }.
     const pressed = useRef(null);
+    // Whether a pointer went down anywhere and has not clicked yet. A browser
+    // can pick a tap's target as the finger lifts, so a tap that began beside
+    // the button clicks it if the button has moved there.
+    const pointerDown = useRef(false);
+    useEffect(() => {
+        const down = () => (pointerDown.current = true);
+        const over = () => (pointerDown.current = false);
+        window.addEventListener("pointerdown", down, true);
+        window.addEventListener("pointercancel", over);
+        window.addEventListener("click", over);
+        return () => {
+            window.removeEventListener("pointerdown", down, true);
+            window.removeEventListener("pointercancel", over);
+            window.removeEventListener("click", over);
+        };
+    }, []);
 
     return (
         <button
@@ -49,6 +65,7 @@ export default function ActionButton({
             onClick={(event) => {
                 const press = pressed.current;
                 pressed.current = null;
+                if (event.detail > 0 && !press && pointerDown.current) return;
                 // A pointer's click has a count in `detail`. Without one or a
                 // key, this is a screen reader's, and an older press that was
                 // dragged off the button says nothing about it.

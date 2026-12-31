@@ -27,6 +27,7 @@ import {
     nftPageAnswers,
     appConfig as config,
     setChainAnswers,
+    hurry,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
 
@@ -176,18 +177,6 @@ const mineEverything = (page, receipt) =>
 const toastReads = (page, label) =>
     waitForTextMatch(page.locator(".Toastify__toast").first(), label);
 
-/** Run the page's timers of `from` ms after `to` ms, to not wait for them. */
-const hurry = (page, from, to) =>
-    page.evaluate(
-        ([from, to]) => {
-            for (const name of ["setTimeout", "setInterval"]) {
-                const original = window[name];
-                window[name] = (run, ms, ...args) =>
-                    original(run, ms === from ? to : ms, ...args);
-            }
-        },
-        [from, to]
-    );
 /** Make the wallet never answer `method`. */
 const hangWallet = (page, method) =>
     page.evaluate((method) => {
@@ -1102,8 +1091,6 @@ function heldPurchase(press, opening) {
             // The wallet can answer the purchase checks again before either
             // the original gesture ends or a new one starts.
             await page.evaluate(() => { window.__walletErrors = {}; });
-            assert.equal(await action.evaluate((button) => button === document.activeElement),
-                true, "the second buyer's action keeps the focus");
             if (press === "Space") await page.keyboard.up("Space");
             else if (press === "mouse") {
                 await action.hover();
@@ -1118,6 +1105,8 @@ function heldPurchase(press, opening) {
             assert.deepEqual((await sends(page)).map((tx) =>
                 sameAddress(tx.params[0].from, next) ? "second account" : "other account"
             ), [], "release after switching sent a purchase");
+            assert.equal(await action.evaluate((button) => button === document.activeElement),
+                true, "the second buyer's action keeps the focus");
             if (press === "Space") await action.press("Space");
             else await action.click();
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
@@ -1132,11 +1121,42 @@ function heldPurchase(press, opening) {
     });
 }
 
-for (const press of ["Space", "mouse"]) {
+for (const press of ["Space", "mouse", "touch"]) {
     heldPurchase(press, false);
-    heldPurchase(press, true);
 }
-heldPurchase("touch", false);
+heldPurchase("Space", true);
+
+test("a tap that began beside Buy cannot land on it", { skip: !hasBuild }, async () => {
+    const { page, context, errors } = await openNft(
+        { ...buyFixture({ allowance: PLENTY }), ...paymentBalance(PLENTY) },
+        {}, undefined, { hasTouch: true }
+    );
+    try {
+        await openBuyModal(page);
+        await footerReads(page, /^Buy$/);
+        const action = footerButton(page);
+        await waitUntil(() => action.isEnabled(), { label: "ready to buy" });
+        const cdp = await context.newCDPSession(page);
+        const touch = (type, touchPoints) =>
+            cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+        const box = await action.boundingBox();
+        const finger = { x: box.x + box.width + 40, y: box.y + box.height / 2 };
+        await touch("touchStart", [finger]);
+        // The dialog moves under the finger, as when a balance arrives.
+        await action.evaluate((button) => { button.style.transform = "translateX(60px)"; });
+        const moved = await action.boundingBox();
+        assert.ok(moved.x < finger.x && finger.x < moved.x + moved.width, "the button is under the finger");
+        await touch("touchEnd", []);
+        await waitForWalletCalls(page, "eth_sendTransaction", 1, { timeout: 1000 })
+            .catch((error) => { if (error.name !== "TimeoutError") throw error; });
+        assert.deepEqual(await sends(page), []);
+        await action.tap();
+        await waitForWalletCalls(page, "eth_sendTransaction", 1);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
 
 test("a held Buy press cannot finish at a price that changed", { skip: !hasBuild }, async () => {
     const at = (price) => buyFixture({

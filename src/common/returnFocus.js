@@ -11,7 +11,9 @@ export const useReturnFocus = () => {
     return useCallback((node) => {
         const previous = button.current;
         if (!node && previous && previous === document.activeElement) {
-            previous.closest('[role="dialog"], [role="region"]')?.focus();
+            previous
+                .closest('[role="dialog"], [role="region"]')
+                ?.focus({ preventScroll: true });
         }
         button.current = node;
     }, []);

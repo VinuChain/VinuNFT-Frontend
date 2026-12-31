@@ -37,6 +37,11 @@ const defaultValues = {
     price: "0.1", // Important: this is a string, not a number. That's because Ether prices are strings
 };
 
+// How long an approval may take before the seller is told what to do about it.
+const APPROVAL_WAIT_MS = 60000;
+// How often an open dialog then looks whether it has gone through.
+const RECHECK_MS = 10000;
+
 export default function ListModal({
     nftType,
     isOpen,
@@ -191,7 +196,9 @@ export default function ListModal({
     const [approvalRetries, setApprovalRetries] = useState(0);
     // Approvals mined from here, so a read from before one can't undo it.
     const approvalsMined = useRef({});
-    // Accounts whose approval is in the wallet or on its way.
+    // Per account, whether an approval is "pending": in the wallet or on its
+    // way. It is "late" once it has taken too long, or was sent and its result
+    // could not be read. It may still go through then, so don't ask for another.
     const [approving, setApproving] = useState({});
     const [walletProvider] = useWalletProvider();
 
@@ -222,12 +229,18 @@ export default function ListModal({
                 { from: walletAddress }
             );
 
-        setApproving((current) => ({ ...current, [walletAddress]: true }));
-        const { success } = await handleTransaction(
+        const update = (state) =>
+            setApproving((current) => ({ ...current, [walletAddress]: state }));
+        update("pending");
+        const slow = setTimeout(() => update("late"), APPROVAL_WAIT_MS);
+        const { success, error } = await handleTransaction(
             transactionFunction,
             "Approve Marketplace"
         );
-        setApproving((current) => ({ ...current, [walletAddress]: false }));
+        clearTimeout(slow);
+        // A reverted approval carries its receipt.
+        const unread = error?.transactionHash && !error.receipt;
+        update(unread ? "late" : undefined);
 
         if (success) {
             approvalsMined.current[walletAddress] =
@@ -238,7 +251,7 @@ export default function ListModal({
             }
         }
     };
-    const checkApproval = async (isReplaced) => {
+    const checkApproval = async (isReplaced, quiet) => {
         if (!needed || !id || !walletAddress) return;
 
         const minedBefore = approvalsMined.current[walletAddress];
@@ -262,7 +275,7 @@ export default function ListModal({
                 [walletAddress]: approved,
             }));
         } catch (e) {
-            if (isStale()) return;
+            if (quiet || isStale()) return;
             // An answer from before is still the best one there is.
             setApprovals((current) => ({
                 ...current,
@@ -283,6 +296,20 @@ export default function ListModal({
         };
     }, [needed, id, walletAddress, readProvider, approvalRetries]);
 
+    const pending = approval !== true && approving[walletAddress];
+    useEffect(() => {
+        if (!isOpen || pending !== "late") return undefined;
+        let replaced = false;
+        const timer = setInterval(
+            () => checkApproval(() => replaced, true),
+            RECHECK_MS
+        );
+        return () => {
+            replaced = true;
+            clearInterval(timer);
+        };
+    }, [isOpen, pending, id, walletAddress, readProvider]);
+
     const retryApproval = () => {
         setApprovals((current) => ({ ...current, [walletAddress]: undefined }));
         setApprovalRetries((retries) => retries + 1);
@@ -292,6 +319,10 @@ export default function ListModal({
     // A draft survives account changes. The displayed balance alone can
     // belong to a previous refresh while the current one is incomplete.
     const mayApprove = limit != null && balance > 0;
+    const warning =
+        limit != null && watchAmount > limit && watchAmount <= balance
+            ? warningMessage()
+            : null;
     const listDisabled =
         limit == null ||
         (!isValid && isDirty) ||
@@ -304,13 +335,13 @@ export default function ListModal({
     const action =
         approval === undefined
             ? { label: "Checking your approval..." }
-            : approval === "failed"
+            : approval === "failed" || pending === "late"
             ? {
                   label: "Check again",
                   name: "Check again for marketplace approval",
                   onClick: retryApproval,
               }
-            : !approval && approving[walletAddress]
+            : pending
             ? { label: "Approving Marketplace..." }
             : !approval
             ? {
@@ -441,17 +472,15 @@ export default function ListModal({
                     <></>
                 )}
 
-                {limit != null && watchAmount > limit ? (
-                    watchAmount <= balance ? (
-                        <p className="notification is-warning">
-                            <b>Warning</b>: {warningMessage()}
-                        </p>
-                    ) : (
-                        <p className="notification is-danger">
-                            <b>Error</b>: Cannot list more tokens than you own (
-                            {balance?.toString()}).
-                        </p>
-                    )
+                {warning ? (
+                    <p className="notification is-warning">
+                        <b>Warning</b>: {warning}
+                    </p>
+                ) : limit != null && watchAmount > limit ? (
+                    <p className="notification is-danger">
+                        <b>Error</b>: Cannot list more tokens than you own (
+                        {balance?.toString()}).
+                    </p>
                 ) : (
                     <></>
                 )}
@@ -464,9 +493,18 @@ export default function ListModal({
                 ) : (
                     <></>
                 )}
+                {pending === "late" ? (
+                    <p className="notification is-warning mt-4" role="alert">
+                        Your approval hasn't been confirmed yet. If your wallet
+                        shows a request, answer it there. If it shows neither a
+                        request nor a pending approval, reload this page.
+                    </p>
+                ) : (
+                    <></>
+                )}
             </section>
             <footer className="modal-card-foot">
-                <ActionButton {...action} terms={[walletAddress]} />
+                <ActionButton {...action} terms={[walletAddress, warning]} />
             </footer>
         </ModalCard>
     );

@@ -26,6 +26,7 @@ import {
     answerLogs,
     rawLog,
     nftPageAnswers,
+    hurry,
     appConfig as config,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
@@ -1640,13 +1641,13 @@ test("one approval is asked for, and is remembered after the dialog closes", { s
     }
 });
 
-test("a wallet that quietly moved to another account cannot approve, list or edit", { skip: !hasBuild }, async () => {
-    for (const [name, label] of [
-        ["List", /^Approve Marketplace$/],
-        ["List", /^List$/],
-        ["Edit", /^Edit$/],
-    ]) {
-        const approved = !label.test("Approve Marketplace");
+for (const [name, label] of [
+    ["List", "Approve Marketplace"],
+    ["List", "List"],
+    ["Edit", "Edit"],
+]) {
+    test(`a wallet that quietly moved to another account cannot use ${label}`, { skip: !hasBuild }, async () => {
+        const approved = label !== "Approve Marketplace";
         const { page, context } = await openNft(nftPageAnswers({
             listings: [{ paymentToken: "usdt", price: "1.5", seller: TEST_ACCOUNT, amount: 3 }],
             balances: { [TEST_ACCOUNT]: 5, [STRANGER]: 5 },
@@ -1660,7 +1661,7 @@ test("a wallet that quietly moved to another account cannot approve, list or edi
                 await modalBody(page).locator('[name="price"]').fill("7");
             }
             const action = footerButton(page);
-            await waitForTextMatch(action, label);
+            await waitForTextMatch(action, new RegExp(`^${label}$`));
             await waitUntil(() => action.isEnabled(), { label: `${label} ready` });
             await changeAccount(page, STRANGER, { announce: false });
             await action.click();
@@ -1670,8 +1671,105 @@ test("a wallet that quietly moved to another account cannot approve, list or edi
         } finally {
             await context.close();
         }
-    }
-});
+    });
+}
+
+for (const [name, amount] of [["List", "2"], ["Edit", "4"]]) {
+    test(`a held ${name} press cannot accept a warning that appeared under it`, { skip: !hasBuild }, async () => {
+        const listing = { paymentToken: "usdt", price: "1.5", seller: TEST_ACCOUNT };
+        const at = (...amounts) => nftPageAnswers({
+            listings: amounts.map((amount) => ({ ...listing, amount })),
+            balances: { [TEST_ACCOUNT]: 5 },
+            approvals: { [TEST_ACCOUNT]: true },
+        });
+        const { page, context } = await openNft(at(3));
+        try {
+            await ownerReady(page);
+            // A mined Burn refreshes the listings behind the open dialog.
+            await holdRead(page, "eth_getTransactionReceipt");
+            await openModal(page, /^Burn$/);
+            await modalBody(page).locator('[name="amount"]').fill("1");
+            await footerButton(page).click();
+            await page.waitForFunction(() => window.readStarted);
+
+            await openModal(page, new RegExp(`^${name}$`));
+            const modal = modalBody(page);
+            if (name === "Edit") await modal.getByLabel("Edit Amount").check();
+            await modal.locator('[name="amount"]').fill(amount);
+            const action = footerButton(page);
+            await waitForTextMatch(action, new RegExp(`^${name}$`));
+            await waitUntil(() => action.isEnabled(), { label: `${name} ready` });
+            const warning = modal.getByText(/making some listings unfulfillable/);
+            assert.equal(await warning.count(), 0);
+            await action.focus();
+            await page.keyboard.down("Space");
+            await setAnswers(page, at(3, 2));
+            await releaseRead(page);
+            await warning.waitFor();
+            await waitUntil(() => action.isEnabled(), { label: `${name} ready again` });
+            await page.keyboard.up("Space");
+            await waitForWalletCalls(page, "eth_sendTransaction", 2, { timeout: 1000 })
+                .catch((error) => { if (error.name !== "TimeoutError") throw error; });
+            assert.equal((await sends(page)).length, 1, "only the Burn was sent");
+            await action.press("Space");
+            await waitForWalletCalls(page, "eth_sendTransaction", 2);
+        } finally {
+            await context.close();
+        }
+    });
+}
+
+for (const outcome of ["never answered", "unread"]) {
+    test(`an approval that is ${outcome} is explained and asked for once`, { skip: !hasBuild }, async () => {
+        const owned = (approved) => nftPageAnswers({
+            balances: { [TEST_ACCOUNT]: 5 },
+            approvals: { [TEST_ACCOUNT]: approved },
+        });
+        const { page, context } = await openNft(owned(false));
+        try {
+            await walletRead(page, balanceKey);
+            await openModal(page, /^List$/);
+            const action = footerButton(page);
+            await waitForTextMatch(action, /^Approve Marketplace$/);
+            await waitUntil(() => action.isEnabled(), { label: "ready to approve" });
+            if (outcome === "unread") {
+                await hurry(page, 10000, 500);
+                await page.evaluate(() => {
+                    window.__walletErrors = { eth_getTransactionByHash: true };
+                });
+            } else {
+                await hurry(page, 60000, 1000);
+                await holdRead(page, "eth_sendTransaction");
+            }
+            await action.click();
+            await waitForTextMatch(action, /^Check again$/);
+            await modalBody(page).getByRole("alert")
+                .getByText(/approval hasn't been confirmed yet/).waitFor();
+            assert.equal((await sends(page)).length, 1);
+            if (outcome === "unread") {
+                // The open dialog finds out by itself.
+                await setAnswers(page, owned(true));
+            } else {
+                // Not approved yet, and the request can still be answered.
+                const data = callKey("text", "isApprovedForAll",
+                    [TEST_ACCOUNT, config.contractAddresses.v1.marketplace], [false]).split(":")[1];
+                const checks = async () => (await walletCalls(page)).filter(
+                    (call) => call.params?.[0]?.data === data
+                ).length;
+                const before = await checks();
+                await action.click();
+                await waitUntil(async () => (await checks()) > before, { label: "approval read again" });
+                await waitForTextMatch(action, /^Check again$/);
+                await releaseRead(page);
+            }
+            await waitForTextMatch(action, /^List$/);
+            assert.equal(await modalBody(page).getByRole("alert").count(), 0);
+            assert.equal((await sends(page)).length, 1);
+        } finally {
+            await context.close();
+        }
+    });
+}
 
 test("focus stays in Edit when the amount to confirm changes back", { skip: !hasBuild }, async () => {
     const fixture = (amount) => nftPageAnswers({
@@ -2599,7 +2697,19 @@ test("vault retries a later batch without losing or reading earlier cards again"
         const before = await earlier();
         assert.ok(before > 0);
         await setAnswers(page, answers);
-        await retry.click();
+        await page.setViewportSize({ width: 375, height: 200 });
+        const moved = await retry.evaluate(async (button, card) => {
+            button.scrollIntoView({ block: "end" });
+            button.focus();
+            // The error above the cards goes too, so the scroll offset alone
+            // says nothing about what the visitor sees.
+            const from = card.getBoundingClientRect().top;
+            button.click();
+            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+            return { by: card.getBoundingClientRect().top - from, gone: !button.isConnected };
+        }, await first.elementHandle());
+        assert.equal(moved.gone, true);
+        assert.ok(Math.abs(moved.by) < 60, `the cards moved ${moved.by}px`);
         await page.getByRole("link", { name: "View text NFT #1" }).waitFor();
         assert.equal(await first.count(), 1);
         assert.equal(await earlier(), before);

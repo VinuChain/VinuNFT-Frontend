@@ -89,6 +89,11 @@ export default function EditModal({
             (canEditAmount && watchAmount != null && watchAmount <= balance)) &&
         (!editPrice || !!watchPrice);
 
+    const overAvailable =
+        editAmount && canEditAmount && watchAmount > availableAmount;
+    const warning =
+        overAvailable && watchAmount <= balance ? warningMessage() : null;
+
     const disabled =
         removed ||
         changed ||
@@ -238,19 +243,15 @@ export default function EditModal({
                     )}
                 </div>
 
-                {editAmount &&
-                canEditAmount &&
-                watchAmount > availableAmount ? (
-                    watchAmount <= balance ? (
-                        <p className="notification is-warning">
-                            <b>Warning</b>: {warningMessage()}
-                        </p>
-                    ) : (
-                        <p className="notification is-danger">
-                            <b>Error</b>: Cannot list more tokens than you own (
-                            {balance?.toString()}).
-                        </p>
-                    )
+                {warning ? (
+                    <p className="notification is-warning">
+                        <b>Warning</b>: {warning}
+                    </p>
+                ) : overAvailable ? (
+                    <p className="notification is-danger">
+                        <b>Error</b>: Cannot list more tokens than you own (
+                        {balance?.toString()}).
+                    </p>
                 ) : (
                     <></>
                 )}
@@ -258,7 +259,7 @@ export default function EditModal({
             <footer className="modal-card-foot">
                 <ActionButton
                     label="Edit"
-                    terms={[oldAmount?.toString(), oldPrice]}
+                    terms={[oldAmount?.toString(), oldPrice, warning]}
                     buttonRef={submitButton}
                     onClick={disabled ? undefined : handleSubmit(submit)}
                 />
