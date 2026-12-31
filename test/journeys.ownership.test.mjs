@@ -2213,6 +2213,10 @@ test("a failed final listing check is explained in Edit, which keeps the draft f
             modal.getByRole("alert"),
             /Could not check the listing before editing/
         );
+        // The button is back once the whole submission is over, any send included.
+        await waitUntil(() => footerButton(page).isEnabled(), {
+            label: "the end of the failed check",
+        });
         assert.equal(await price.inputValue(), "7");
         assert.deepEqual(await sends(page), []);
 

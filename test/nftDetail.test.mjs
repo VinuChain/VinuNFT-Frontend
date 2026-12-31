@@ -66,7 +66,7 @@ async function waitForReady(page, until) {
     await page.locator(until).first().waitFor({ timeout: CONDITION_TIMEOUT });
 }
 
-async function openPage(browser, origin, { route, answers, onCall, until, onPage }) {
+async function openPage({ route, answers, onCall, until, onPage }) {
     const page = await browser.newPage();
     onPage?.(page);
     await routeOffline(page, origin, {
@@ -102,7 +102,7 @@ test(
                 text_uri: "data:text/plain,hi",
             }),
         });
-        const page = await openPage(browser, origin, {
+        const page = await openPage({
             route: "/nft/?type=text&id=1",
             answers,
             until: new RegExp(METADATA_UNAVAILABLE),
@@ -128,7 +128,7 @@ test(
             uri: "https://evil.example/meta.json",
             totalSupply: 100,
         });
-        const page = await openPage(browser, origin, {
+        const page = await openPage({
             route: "/nft/?type=text&id=1",
             answers,
             // The metadata fetch is refused, so the on-chain figure is the
@@ -164,7 +164,7 @@ test(
                 image: "ipfs://QmGone",
             }),
         });
-        const page = await openPage(browser, origin, {
+        const page = await openPage({
             route: "/nft/?type=image&id=1",
             answers,
             until: ".nft-media-unavailable",
@@ -200,7 +200,7 @@ test(
                 text_uri: "data:text/plain,hi",
             }),
         });
-        const page = await openPage(browser, origin, {
+        const page = await openPage({
             route: "/nft/?type=text&id=1",
             answers,
             // The page must say where the metadata lives.
@@ -237,7 +237,7 @@ test(
         ]) {
             const calls = [];
             const errors = [];
-            const page = await openPage(browser, origin, {
+            const page = await openPage({
                 onPage: (p) => p.on("pageerror", (e) => errors.push(e.message)),
                 route,
                 onCall: (body) =>
@@ -269,7 +269,7 @@ test(
             "/nft/?type=marketplace&id=1",
             "/nft/?type=text&id=-1",
         ]) {
-            const page = await openPage(browser, origin, {
+            const page = await openPage({
                 route,
                 until: ".nft-unsupported-route",
             });
@@ -286,7 +286,7 @@ test(
         }
 
         // The mirror case: a fix that rejects everything must not pass.
-        const page = await openPage(browser, origin, {
+        const page = await openPage({
             route: "/nft/?type=text&id=1",
             answers: nftPageAnswers({
                 nftType: "text",
@@ -323,7 +323,7 @@ test(
                     "data:text/html,<a href='https://evil.example'>click</a>",
             }),
         });
-        const page = await openPage(browser, origin, {
+        const page = await openPage({
             route: "/nft/?type=text&id=1",
             answers,
             until: "iframe",
@@ -484,7 +484,7 @@ test(
     { skip: !hasBuild },
     async () => {
         const answers = nftPageAnswers({ id: 1 });
-        const page = await openPage(browser, origin, {
+        const page = await openPage({
             route: "/nft/?type=text&id=1",
             answers,
             until: ".tabs li",
@@ -970,7 +970,7 @@ const isHeadCheck = (sent) => sent.includes(ethers.utils.hexValue(BLOCK - 16));
  * The item page with its first history read scanning and a second one started
  * by the media Retry. The test decides when each one gets its answer.
  */
-async function openTwoReads(browser, origin, { onHead, onLogs }) {
+async function openTwoReads({ onHead, onLogs }) {
     const answers = nftPageAnswers({
         nftType: "image",
         id: 1,
@@ -1018,7 +1018,7 @@ test(
         const firstLogs = gate();
         const secondHead = gate();
         let refused = 0;
-        const page = await openTwoReads(browser, origin, {
+        const page = await openTwoReads({
             onHead: async (n) => {
                 if (n > 1) await secondHead.opened;
                 return true;
@@ -1047,7 +1047,7 @@ test(
     async () => {
         const firstLogs = gate();
         let answered = 0;
-        const page = await openTwoReads(browser, origin, {
+        const page = await openTwoReads({
             onHead: (n) => n === 1,
             onLogs: async () => {
                 await firstLogs.opened;
