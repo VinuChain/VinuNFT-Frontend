@@ -246,7 +246,6 @@ function withDerived(state) {
                     paymentToken: record.paymentToken,
                     price: record.price,
                     amount: exactNumber(record.amount),
-                    updatedAtBlock: record.blockNumber,
                 };
                 break;
             case "TokenDelisted":
@@ -261,7 +260,6 @@ function withDerived(state) {
                         price: "0",
                     }),
                     amount: 0,
-                    updatedAtBlock: record.blockNumber,
                 };
                 break;
             case "TokenPurchased": {
@@ -275,7 +273,6 @@ function withDerived(state) {
                     listings[lKey] = {
                         ...previous,
                         amount: left > 0 ? exactNumber(left) : 0,
-                        updatedAtBlock: record.blockNumber,
                     };
                 }
                 sales.push({
@@ -328,7 +325,6 @@ function withDerived(state) {
         // Null creator means two things — "read, and there is none" and "not
         // read" — and the content policy has to tell them apart.
         token.creatorKnown = Boolean(entry);
-        token.creatorReadAtBlock = entry?.blockNumber ?? null;
     }
 
     return { ...state, creators, listings, balances, tokens, sales };
