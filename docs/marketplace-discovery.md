@@ -187,7 +187,7 @@ would have replaced is deleted, as far as the browser still allows that.
 last block as if it were empty, so a scan up to a head that is too high would leave out
 for good what those blocks hold later. `readHead` therefore also asks for the block 16
 below the head it was given, because nodes behind one RPC can be a few blocks apart. If
-that block is not there, it reads the head again, up to three times, and then the load
+that block is not there, it reads the head again, three times in all. After that the load
 fails and nothing changes.
 
 If it is there, at most the last 16 blocks were read too early. The next scan starts 127
@@ -270,7 +270,8 @@ that can be written, each tab scans on its own.
 stored index over later visits, until the next scan from the first block. The same goes
 for logs left out by a node that is more than 128 blocks behind the head of the scan and
 answers a range as if it were complete, and for an RPC that shows blocks the chain does
-not have. After a head that was too high by up to 16 blocks, the 128 can be as few as 112.
+not have. After a head that was too high by up to 16 blocks, both 128s count from there,
+so they can be as few as 112 below the real head.
 
 Before the index was stored, all three lasted until the page was reloaded. Now a reload
 or Refresh does not help, but the first load after the next multiple of 250,000 blocks

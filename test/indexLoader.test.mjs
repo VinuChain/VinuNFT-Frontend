@@ -2265,7 +2265,8 @@ for (const [what, before, after] of [
  * What can happen around a head that is too high. Each step is [who, which head], with
  * the chain at HEAD. T is the true head. F is one the RPC cannot show, or one just near
  * enough to be accepted. Then a listing comes 10 blocks after HEAD, and every reader
- * must show it from 16 blocks after HEAD on, before and after the chain passes F.
+ * must show it once the chain has passed F. After a head that was accepted, they must
+ * also show it as soon as the chain reaches F.
  *
  * In six orders with a far head, the true one after it would also throw away what was
  * read. They show that the outcome is right, not that `readHead` is what makes it so.
@@ -2318,7 +2319,10 @@ for (const tooHigh of [1000, 16]) {
             }
 
             logs.push(listedAt(HEAD + 10, 81));
-            for (const head of [HEAD + 16, HEAD + tooHigh + 5]) {
+            // A true head that far below the 1,000 would by itself throw away what was
+            // read up to there, and hide what these orders are for.
+            const passed = HEAD + tooHigh + 5;
+            for (const head of tooHigh === 16 ? [HEAD + 16, passed] : [passed]) {
                 provider.chain = wallet.chain = head;
                 provider.head = wallet.head = head;
                 for (const who of ["wallet", "other", "tab"]) {
