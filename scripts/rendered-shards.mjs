@@ -24,8 +24,8 @@ import { fileURLToPath } from "node:url";
  * journeys and marketplaceIndex are from run 52970214218.
  */
 export const WEIGHTS = {
+    "test/rendered.test.mjs": 304, // From run 52972414794.
     "test/journeys.buy.test.mjs": 254,
-    "test/rendered.test.mjs": 201, // 200.7 s in run 51895775765.
     "test/journeys.ownership.test.mjs": 131,
     "test/marketplaceIndex.test.mjs": 95,
     "test/wallet.test.mjs": 72,
