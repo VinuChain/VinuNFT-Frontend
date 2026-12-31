@@ -114,18 +114,22 @@ async function runBridge(browser, origin, createBody, options = {}) {
         // `receipt: null` holds every send pending instead, parking the run at
         // the wallet prompt — which is what the disclosure test needs.
         chain: options.chain ?? {},
+        chainId: options.walletChainId,
     });
     await routeOffline(page, origin);
     // Registered after routeOffline: Playwright gives the most recently added
     // handler precedence, and routeOffline's `**://**` would otherwise serve
     // these as static 404 HTML.
     page.seen = api(page, origin, createBody, options.quotas);
-    await page.goto(`${origin}/bridge/?direction=out`, {
+    const into = options.direction === "into";
+    await page.goto(`${origin}/bridge/?direction=${into ? "into" : "out"}`, {
         waitUntil: "domcontentloaded",
     });
     await connectWallet(page);
     await page
-        .locator("button", { hasText: /Out of VinuChain/ })
+        .locator("button", {
+            hasText: into ? /Into VinuChain/ : /Out of VinuChain/,
+        })
         .first()
         .click();
     // The route's live quota is fetched from the API; until it renders there is
@@ -252,6 +256,52 @@ test(
             );
             assert.match(text, /Confirmed on VinuChain/, text.slice(-600));
             assert.match(text, /deliver on BNB Chain/i, text.slice(-600));
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "a bridge from another chain still sends, and names that chain",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const token = ROUTES.find((route) => route.direction === "into")
+                .fromToken.address;
+            const page = await runBridge(
+                browser,
+                origin,
+                {
+                    success: true,
+                    data: {
+                        tx: { to: BRIDGE_TARGET, data: "0x", value: "0x7" },
+                        approveCheck: { token, to: SPENDER, amount: AMOUNT_RAW },
+                    },
+                },
+                {
+                    direction: "into",
+                    walletChainId: "0x38",
+                    quotas: [String(10n ** 21n)],
+                }
+            );
+            await waitForBody(page, /Confirmed on BNB/, "the confirmation");
+            const sent = (await sendsOf(page)).map(({ params: [tx] }) => ({
+                to: tx.to.toLowerCase(),
+                value: tx.value,
+                chainId: tx.chainId,
+            }));
+            assert.deepEqual(sent, [
+                { to: token.toLowerCase(), value: undefined, chainId: "0x38" },
+                {
+                    to: BRIDGE_TARGET.toLowerCase(),
+                    value: "0x7",
+                    chainId: "0x38",
+                },
+            ]);
         } finally {
             await browser.close();
             server.close();

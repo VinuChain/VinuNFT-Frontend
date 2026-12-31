@@ -11,6 +11,7 @@ import {
     connectWallet,
     waitUntil,
     waitForWalletCalls,
+    walletCalls,
     sends,
     bodyText,
     footerButton,
@@ -161,6 +162,9 @@ async function open({ path = "/nft/?type=text&id=1", answers }, chainId = "0xcf"
 /** The wallet moves without telling the page, as some do. */
 const moveWallet = (page, to) => page.evaluate((to) => (window.__wallet = to), to);
 
+const estimates = async (page) =>
+    (await walletCalls(page)).filter(({ method }) => method === "eth_estimateGas").length;
+
 const assertRefused = async (page, why) => {
     await waitUntil(async () => why.test(await bodyText(page)), { label: `${why}` });
     assert.deepEqual(await sends(page), []);
@@ -175,8 +179,11 @@ for (const [name, action] of Object.entries(ACTIONS)) {
             const { page, context } = await open(action, ELSEWHERE);
             try {
                 await action.fill(page);
+                const before = await estimates(page);
                 await action.click(page);
                 await assertRefused(page, /on another network\. Switch it to VinuChain/);
+                // An estimate there fails for reasons that mislead.
+                assert.equal(await estimates(page), before);
             } finally {
                 await context.close();
             }
