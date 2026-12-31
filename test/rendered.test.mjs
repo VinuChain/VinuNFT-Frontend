@@ -3308,6 +3308,8 @@ for (const [how, lands, moves] of [
     ["Enter", "title", true],
     // A screen reader can send the same events.
     ["a mouse", "title", false],
+    // Its click names no pointer: Safari before 18.2, Firefox before 129.
+    ["an older browser's mouse", "title", false],
     ["a tap", null, false],
     ["a tap on an iPhone", null, false],
     ["Enter after a click on the page", null, false],
@@ -3356,7 +3358,16 @@ for (const [how, lands, moves] of [
                 if (how.startsWith("a mouse")) {
                     if (how !== "a mouse") await leave();
                     await close.click();
-                } else if (how.startsWith("assistive"))
+                } else if (how.startsWith("an older"))
+                    await close.evaluate((node) =>
+                        node.dispatchEvent(
+                            new MouseEvent("click", {
+                                bubbles: true,
+                                detail: 1,
+                            })
+                        )
+                    );
+                else if (how.startsWith("assistive"))
                     await close.evaluate((node) => node.click());
                 else if (how.startsWith("a tap"))
                     await close.evaluate((node, isPhone) => {
