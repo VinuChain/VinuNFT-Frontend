@@ -352,7 +352,7 @@ export default function Marketplace() {
                 <title>Marketplace - VinuNFT</title>
             </Helmet>
             <Header />
-            <StandardErrorDisplay pageMessage={error} />
+            <StandardErrorDisplay />
             <main className="vinunft-page">
                 <section className="vinunft-page__header">
                     <p className="vinunft-page__eyebrow">

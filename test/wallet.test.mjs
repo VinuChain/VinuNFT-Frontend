@@ -11,7 +11,7 @@ import {
     installMockWallet,
     connectWallet,
     holdNetwork,
-    pickInjectedWallet,
+    addSafePal,
     bodyText,
     walletCalls,
     waitUntil,
@@ -375,11 +375,9 @@ test("a chain change from the wallet keeps the session connected", { skip: !hasB
 
 // --- Change Wallet ----------------------------------------------------------
 
-/** Press Change Wallet and pick the injected wallet again, if a picker shows. */
-async function changeToSameWallet(page) {
-    await page.locator("button", { hasText: /change wallet/i }).first().click();
-    await pickInjectedWallet(page);
-}
+/** Press Change Wallet, which picks the injected wallet again: it is the only one. */
+const changeToSameWallet = (page) =>
+    page.locator("button", { hasText: /change wallet/i }).first().click();
 
 const permissionRequests = async (page) =>
     (await walletCalls(page)).filter((c) => c.method === "wallet_requestPermissions");
@@ -716,19 +714,8 @@ async function openWithPicker(viewport, { path = "/", error, chainId } = {}) {
         { viewport }
     );
     const { page } = opened;
+    await addSafePal(page);
     await page.evaluate(() => {
-        window.__safePalCalls = 0;
-        window.safepalProvider = {
-            isSafePal: true,
-            on() {},
-            removeListener() {},
-            async request(call) {
-                // The page also asks for the network, at any time.
-                if (call.method === "eth_requestAccounts") window.__safePalCalls++;
-                await window.__safePalWaits;
-                return window.ethereum.request(call);
-            },
-        };
         // The key listeners the document has now.
         const listeners = [];
         window.__keyListeners = () => listeners.length;
@@ -1367,23 +1354,42 @@ test("the bridge page's own button passes the focus on where a click does not fo
     }
 });
 
-test("an error that the next page has too is shown once", { skip: !hasBuild }, async () => {
+/** The pages that say themselves that they could not read, and where. */
+const OWN_ERRORS = {
+    "/activity/": ".nft-scan-error",
+    "/marketplace/": ".notification.is-danger",
+    [`/address/?address=${TEST_ACCOUNT}`]: ".notification.is-danger",
+};
+
+for (const [path, own] of Object.entries(OWN_ERRORS)) {
+    test(`an outage is shown once on ${path.split("?")[0]} after the home page`, { skip: !hasBuild }, async () => {
+        const { page, context } = await openPage("/media/", null, {}, { viewport: DESKTOP });
+        try {
+            await page.route("https://rpc.vinuchain.org/**", (route) => route.abort());
+            await page.locator(".vinunft-header__home").click();
+            await pageError(page).waitFor();
+            await page.evaluate((to) => window.___navigate(to), path);
+            await page.locator(own).waitFor();
+            assert.equal(await pageError(page).count(), 0);
+
+            // Another error is still shown there.
+            await pressConnect(page);
+            await pageError(page).filter({ hasText: /^No wallet found/ }).waitFor();
+            assert.equal(await page.locator(own).count(), 1);
+        } finally {
+            await context.close();
+        }
+    });
+}
+
+test("an error that is not about reading stays on the next page", { skip: !hasBuild }, async () => {
     const { page, context } = await openPage("/media/", null, {}, { viewport: DESKTOP });
     try {
-        await page.route("https://rpc.vinuchain.org/**", (route) => route.abort());
-        await page.locator(".vinunft-header__home").click();
-        await pageError(page).waitFor();
-        const message = await pageError(page).textContent();
-        await page.locator(".vinunft-header__menu a", { hasText: "Activity" }).click();
-        const own = page.locator(".nft-scan-error");
-        await own.waitFor();
-        assert.equal(await own.textContent(), `Activity could not be loaded: ${message}`);
-        assert.equal(await pageError(page).count(), 0);
-
-        // Another error is still shown.
         await pressConnect(page);
-        await pageError(page).filter({ hasText: /^No wallet found/ }).waitFor();
-        assert.equal(await own.count(), 1);
+        const message = await pageError(page).textContent();
+        await page.evaluate(() => window.___navigate("/activity/"));
+        await page.locator("h1", { hasText: "Recent Activity" }).waitFor();
+        assert.equal(await pageError(page).textContent(), message);
     } finally {
         await context.close();
     }
@@ -1394,6 +1400,9 @@ test("an error that the next page has too is shown once", { skip: !hasBuild }, a
 const VISITORS = {
     "on a phone": { viewport: PHONE, userAgent: IPHONE },
     "in a narrow window": { viewport: PHONE },
+    // Where the message has the least room to be shown whole.
+    "at 320 px": { viewport: { width: 320, height: 568 }, userAgent: IPHONE },
+    "at 360 px": { viewport: { width: 360, height: 640 }, userAgent: IPHONE },
     "on a computer": { viewport: DESKTOP },
 };
 
@@ -1417,10 +1426,22 @@ async function saysError(page, message) {
     assert.equal(await page.locator(".Toastify__toast").count(), 0);
 }
 
-const saysNotConnected = (page) => saysError(page, /^Your wallet did not connect\. /);
+/** The same message again is a new alert, which a screen reader announces. */
+async function pressAgainSaysSo(page) {
+    const message = await pageError(page).textContent();
+    await pageError(page).evaluate((node) => {
+        node.closest("[role=alert]").dataset.old = "";
+    });
+    await pressConnect(page);
+    await page
+        .locator("[role=alert]:not([data-old])", { hasText: message })
+        .waitFor({ timeout: 5000 });
+}
+
+const saysNotConnected = (page) => saysError(page, /^That wallet did not connect\. /);
 
 for (const [who, options] of Object.entries(VISITORS)) {
-    for (const path of who === "in a narrow window" ? ["/"] : [
+    for (const path of !["on a phone", "on a computer"].includes(who) ? ["/"] : [
         "/",
         "/activity/",
         `/address/?address=${TEST_ACCOUNT}`,
@@ -1443,6 +1464,7 @@ for (const [who, options] of Object.entries(VISITORS)) {
                 await pressConnect(page);
                 await saysError(page, /^No wallet found\. .*metamask\.io.*safepal\.com.*On a phone/);
                 assert.equal(await pickerOptions(page).count(), 0);
+                await pressAgainSaysSo(page);
                 // Frame's own connection, which the page does not allow.
                 assert.deepEqual(local, []);
                 assert.deepEqual(errors, []);
@@ -1473,6 +1495,7 @@ for (const [who, options] of Object.entries(VISITORS)) {
                 }, answers);
                 await pressConnect(page);
                 await saysNotConnected(page);
+                await pressAgainSaysSo(page);
                 // It listens to nothing the wallet says later.
                 await emit(page, "chainChanged", "0xcf");
                 await emit(page, "accountsChanged", [TEST_ACCOUNT]);
@@ -1505,7 +1528,7 @@ for (const [who, options] of Object.entries(VISITORS)) {
                 assert.equal(await coveredBy(menuButton(page)), null);
                 assert.equal(await menuButton(page).getAttribute("aria-expanded"), "false");
             } else {
-                // The button that says it is in sight.
+                // The button is in sight, and says it.
                 assert.equal(await coveredBy(walletButton(page)), null);
                 await page.waitForTimeout(300);
                 assert.equal(await toast.count(), 0);
@@ -1557,3 +1580,161 @@ for (const viewport of [PHONE, DESKTOP]) {
         assert.equal(await page.locator(".is-connected").count(), 0);
     });
 }
+
+/** Answer SafePal's account requests with `answer`, once the test lets it. */
+const holdSafePal = (page, answer) =>
+    page.evaluate((answer) => {
+        const { request } = window.safepalProvider;
+        const held = new Promise((done) => (window.__answer = done));
+        window.__isAsked = false;
+        window.safepalProvider.request = async (call) => {
+            if (call.method !== "eth_accounts") return request(call);
+            window.__isAsked = true;
+            await held;
+            return answer;
+        };
+    }, answer);
+
+for (const answer of [[TEST_ACCOUNT], []]) {
+    pickerTest(`a wallet that answers late with ${answer.length} accounts does not replace a newer one`, DESKTOP, {}, async (page) => {
+        await holdSafePal(page, answer);
+        await openPicker(page);
+        await pickerOptions(page).filter({ hasText: "SafePal" }).click();
+        await waitUntil(() => page.evaluate(() => window.__isAsked), { label: "SafePal to be asked" });
+        await pickerClosed(page);
+        await openPicker(page);
+        await pickerOptions(page).first().click();
+        await isConnected(page);
+        await page.evaluate(() => window.__answer());
+        // Bounded: staying on the first wallet is the absence of a change.
+        await page.waitForTimeout(600);
+        assert.equal(await pageError(page).count(), 0);
+        // The page still follows the first one.
+        await emit(page, "accountsChanged", []);
+        await waitForUnconnectedHeader(page);
+    });
+}
+
+pickerTest("a wallet that dropped out behind the picker can be chosen again", DESKTOP, {}, async (page) => {
+    await openPicker(page);
+    await pickerOptions(page).first().click();
+    await isConnected(page);
+    await openPicker(page);
+    await emit(page, "accountsChanged", []);
+    await waitForUnconnectedHeader(page);
+    await pickerOptions(page).first().click();
+    await pickerClosed(page);
+    await isConnected(page);
+});
+
+test("a wallet that connects again by itself takes the error away", { skip: !hasBuild }, async () => {
+    const { page, context, errors } = await openPage("/", {}, {}, { viewport: DESKTOP });
+    try {
+        await pressConnect(page);
+        await isConnected(page);
+        await emit(page, "accountsChanged", []);
+        await waitForUnconnectedHeader(page);
+        await page.evaluate(() => {
+            window.__walletErrors = { eth_requestAccounts: true };
+        });
+        await pressConnect(page);
+        await saysNotConnected(page);
+        await emit(page, "accountsChanged", [TEST_ACCOUNT]);
+        await isConnected(page);
+        await pageError(page).waitFor({ state: "detached" });
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+test("a wallet that changes its network while it connects is not stuck on the old one", { skip: !hasBuild }, async () => {
+    const { page, context, errors } = await openPage("/", {}, {}, { viewport: DESKTOP });
+    try {
+        await page.evaluate(() => {
+            const { request } = window.ethereum;
+            let chainId = "0xcf";
+            window.ethereum.request = async (call) => {
+                if (call.method === "eth_chainId") return chainId;
+                if (call.method === "net_version") return String(parseInt(chainId, 16));
+                if (call.method === "eth_accounts" && chainId === "0xcf") {
+                    // After the page has asked for the network.
+                    await new Promise((done) => setTimeout(done, 300));
+                    chainId = "0x1";
+                }
+                return request(call);
+            };
+        });
+        await pressConnect(page);
+        await isConnected(page);
+        await page.locator(".vinunft-header__network-alert").waitFor({ timeout: 5000 });
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+test("a wallet that cannot report changes still connects", { skip: !hasBuild }, async () => {
+    const { page, context, errors } = await openPage("/", {}, {}, { viewport: DESKTOP });
+    try {
+        await page.evaluate(() => {
+            delete window.ethereum.on;
+            delete window.ethereum.removeListener;
+        });
+        await pressConnect(page);
+        await isConnected(page);
+        assert.deepEqual(errors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+for (const [who, options] of Object.entries({ "on a phone": VISITORS["on a phone"], "on a computer": VISITORS["on a computer"] })) {
+    test(`a wallet that the bridge page asked can answer on the next page ${who}`, { skip: !hasBuild }, async () => {
+        const { page, context, errors } = await openPage("/bridge/", {}, {}, options);
+        try {
+            await delayWallet(page, "eth_accounts", 1500);
+            await waitForQuiet(page);
+            await page.locator(".bridge-wallet-inline button").click();
+            await page.evaluate(() => window.___navigate("/media/"));
+            await page.locator(".media-kit-page").waitFor();
+            assert.equal(await walletButton(page).textContent(), "Connect Wallet");
+            await isConnected(page);
+            const toast = page.getByRole("alert").filter({ hasText: "Wallet connected" });
+            if (await menuButton(page).isVisible()) await toast.waitFor({ timeout: 5000 });
+            else {
+                await page.waitForTimeout(300);
+                assert.equal(await toast.count(), 0);
+            }
+            assert.deepEqual(errors, []);
+        } finally {
+            await context.close();
+        }
+    });
+}
+
+test("the error does not cover the bridge page's own button", { skip: !hasBuild }, async () => {
+    const { page, context } = await openPage("/bridge/", null, {}, { viewport: PHONE });
+    try {
+        await waitForQuiet(page);
+        const button = page.locator(".bridge-wallet-inline button");
+        // At the bottom of the window, where the error goes.
+        await button.evaluate((node) => {
+            node.focus({ preventScroll: true });
+            scrollBy(0, node.getBoundingClientRect().bottom - innerHeight + 10);
+        });
+        await page.keyboard.press("Enter");
+        await pageError(page).waitFor();
+        await waitUntil(
+            async () => {
+                const { y, height } = await button.boundingBox();
+                const strip = await page.locator(".message.is-danger").boundingBox();
+                return y + height <= strip.y;
+            },
+            { timeout: 5000, label: "the button to be clear of the error" }
+        );
+        await hasFocus(button);
+    } finally {
+        await context.close();
+    }
+});

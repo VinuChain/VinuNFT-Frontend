@@ -45,6 +45,16 @@ test("reconnecting the same provider keeps exactly one handler per event", () =>
     assert.deepEqual(log, ["second:chain"], "the stale first handler must not fire");
 });
 
+test("a wallet without the listener API still replaces the previous one", () => {
+    const mm = publicApiProvider();
+    replaceWalletSubscription(mm, handlersFor([], "metamask"));
+    replaceWalletSubscription({}, handlersFor([], "silent"));
+    assert.equal(mm.count("disconnect"), 0);
+    // And can be replaced itself.
+    replaceWalletSubscription(mm, handlersFor([], "again"));
+    assert.equal(mm.count("disconnect"), 1);
+});
+
 test("switching away detaches the previous wallet so it cannot drive the page", () => {
     const sp = publicApiProvider();
     const mm = publicApiProvider();

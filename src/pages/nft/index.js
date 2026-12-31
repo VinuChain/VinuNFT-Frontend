@@ -26,6 +26,7 @@ import TypeTag from "../../components/TypeTag";
 import BurnButton from "../../components/BurnButton";
 import Decimal from "decimal.js";
 import {
+    asReadError,
     formatError,
     isTokenExistenceError,
     standardErrorState,
@@ -414,7 +415,7 @@ function NFTDetail({ location }) {
                 setExists(false);
             } else {
                 console.log(e);
-                setStandardError(formatError(e));
+                setStandardError(asReadError(formatError(e)));
             }
         }
     };
@@ -456,7 +457,7 @@ function NFTDetail({ location }) {
             if (isStale()) return null;
             if (!isTokenExistenceError(e)) {
                 console.log(e);
-                setStandardError(formatError(e));
+                setStandardError(asReadError(formatError(e)));
             }
             setTokenAuthor(null);
             // Cleared TOGETHER, always. This read also re-runs on every
@@ -556,7 +557,7 @@ function NFTDetail({ location }) {
                 amount: amount.div(100).toNumber(),
             });
         } catch (e) {
-            if (isCurrent()) setStandardError(formatError(e));
+            if (isCurrent()) setStandardError(asReadError(formatError(e)));
         }
     };
 
@@ -577,7 +578,7 @@ function NFTDetail({ location }) {
             const supply = await nftContract.totalSupply(id);
             if (isCurrent()) setTotalSupply(supply);
         } catch (e) {
-            if (isCurrent()) setStandardError(formatError(e));
+            if (isCurrent()) setStandardError(asReadError(formatError(e)));
         }
     };
 

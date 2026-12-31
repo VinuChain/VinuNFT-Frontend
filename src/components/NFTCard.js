@@ -7,6 +7,7 @@ import { navigate } from "gatsby-link";
 import TypeTag from "./TypeTag";
 import { useRecoilState } from "recoil";
 import {
+    asReadError,
     formatError,
     isTokenExistenceError,
     standardErrorState,
@@ -94,7 +95,7 @@ export default function NFTCard({ id, type }) {
                 setExists(false);
             } else {
                 console.log(e);
-                setStandardError(formatError(e));
+                setStandardError(asReadError(formatError(e)));
             }
         }
     };
@@ -139,7 +140,7 @@ export default function NFTCard({ id, type }) {
                     e
                 )}`;
                 setCreatorError(message);
-                setStandardError(message);
+                setStandardError(asReadError(message));
             }
         }
     };

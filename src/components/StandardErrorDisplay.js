@@ -1,6 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
-import { standardErrorState } from "../common/error";
+import {
+    forgetReadErrors,
+    isReadError,
+    standardErrorState,
+} from "../common/error";
 import { keepInViewNextFrame } from "../common/keepInView";
 
 function PageError({ message, onClose }) {
@@ -124,21 +128,24 @@ function PageError({ message, onClose }) {
     );
 }
 
-/**
- * An error stays when the visitor goes to another page, which can then fail in
- * the same way. `pageMessage` is what that page says itself: the same words are
- * not shown twice.
- */
-export default function StandardErrorDisplay({ pageMessage }) {
+export default function StandardErrorDisplay() {
     const [standardError, setStandardError] =
         useRecoilState(standardErrorState);
 
-    const isRepeated = Boolean(standardError) && standardError === pageMessage;
+    // The next page can fail to read too, and says so itself. What went wrong
+    // with a transaction stays until the visitor closes it, or tries again.
     useEffect(() => {
-        if (isRepeated) setStandardError(null);
-    }, [isRepeated]);
+        if (!standardError) forgetReadErrors();
+    }, [standardError]);
+    useEffect(
+        () => () =>
+            setStandardError((message) =>
+                isReadError(message) ? null : message
+            ),
+        []
+    );
 
-    return standardError && !isRepeated ? (
+    return standardError ? (
         <PageError
             message={standardError}
             onClose={() => setStandardError(null)}

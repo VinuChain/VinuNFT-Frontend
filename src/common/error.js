@@ -6,6 +6,18 @@ const standardErrorState = atom({
     default: null,
 });
 
+// Page errors that say something could not be read.
+const readErrors = new Set();
+
+/** Marks a page error that is of no use on the next page. */
+const asReadError = (message) => {
+    readErrors.add(message);
+    return message;
+};
+
+const isReadError = (message) => readErrors.has(message);
+const forgetReadErrors = () => readErrors.clear();
+
 const isTokenExistenceError = (e) => {
     // Each wallet formats errors differently, so we need a general method
     const stringified = JSON.stringify(e);
@@ -239,7 +251,10 @@ const formatError = (e) => {
 };
 
 export {
+    asReadError,
+    forgetReadErrors,
     formatError,
+    isReadError,
     isTokenExistenceError,
     isTransportFailure,
     standardErrorState,

@@ -145,7 +145,7 @@ route parameter and no API response ever reaches a Babel compile. Both criticals
 are closed as of 2026-09-14: `@babel/traverse` now resolves to 7.29.8 in the
 same range.
 
-### `uuid` moderate x2 (`react-tooltip`, `eth-provider`)
+### `uuid` moderate x2 (`react-tooltip`, `eth-provider`, now removed)
 
 Missing buffer bounds check in v3/v5/v6 **when `buf` is provided**. Nothing in
 `src/` calls `uuid`; both callers use v4 with no `buf`. The fix is uuid 11, well
@@ -567,8 +567,8 @@ entries. The manifest and audit limits are unchanged.
 ## 2027-01-01: `eth-provider` removed
 
 `eth-provider` was there only for the wallet picker's Frame option. That option
-connected to `127.0.0.1:1248`, which the content security policy does not
-allow, so it never worked on the site. Frame's browser extension is an injected
+connected to `127.0.0.1:1248`. The content security policy has blocked that
+since #3 (June 2026), so the option no longer worked on the site. Frame's browser extension is an injected
 wallet and connects like MetaMask, without the package.
 
 `ethereum-provider`, `oboe`, `http-https`, `xhr2-cookies` and `cookiejar` went

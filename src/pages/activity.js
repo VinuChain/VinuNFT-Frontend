@@ -117,7 +117,7 @@ export default function Activity() {
     return (
         <>
             <Header />
-            <StandardErrorDisplay pageMessage={error} />
+            <StandardErrorDisplay />
             <div className="is-flex is-justify-content-center">
                 <div
                     className="px-6 is-flex is-flex-direction-column is-justify-content-center"

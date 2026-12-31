@@ -9,7 +9,6 @@ import {
     routeOffline,
     installMockWallet,
     connectWallet,
-    pickInjectedWallet,
     waitUntil,
     waitForWalletCalls,
     walletCalls,
@@ -199,7 +198,6 @@ for (const [how, change] of [
                 };
             }, OTHER_ACCOUNT);
             await page.locator("button", { hasText: /change wallet/i }).first().click();
-            await pickInjectedWallet(page);
             await waitForWalletCalls(page, "wallet_requestPermissions", 1);
         },
     ],

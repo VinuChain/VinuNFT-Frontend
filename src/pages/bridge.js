@@ -902,7 +902,7 @@ export default function Bridge({ location }) {
                 />
             </Helmet>
             <Header />
-            <StandardErrorDisplay pageMessage={actionMessage} />
+            <StandardErrorDisplay />
             <main className="bridge-page">
                 <section className="bridge-hero">
                     <div>

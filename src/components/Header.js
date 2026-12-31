@@ -214,9 +214,9 @@ export default function Header() {
                         type="button"
                         className="button is-small mt-2"
                         // The connected wallet, not whatever the page has
-                        // injected: SafePal can be beside another wallet,
-                        // where the injected object is absent or is that other
-                        // wallet.
+                        // injected: SafePal can be only on
+                        // `window.safepalProvider`. The injected object is then
+                        // absent, or is another wallet.
                         onClick={() =>
                             switchToVinuChain(walletProvider?.provider)
                         }

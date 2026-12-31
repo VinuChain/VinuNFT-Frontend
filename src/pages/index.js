@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useReadProvider } from "../common/provider";
 import { NFTCard } from "../components";
 import InfiniteScroll from "react-infinite-scroll-component";
@@ -8,7 +8,7 @@ import { ethers } from "ethers";
 import { Header } from "../components";
 import { Helmet } from "react-helmet";
 import { useRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
+import { asReadError, formatError, standardErrorState } from "../common/error";
 import StandardErrorDisplay from "../components/StandardErrorDisplay";
 
 import "bulma/css/bulma.min.css";
@@ -25,6 +25,8 @@ export default function Home() {
     const [, setStandardError] = useRecoilState(standardErrorState);
 
     const increment = 5;
+
+    const isOpen = useRef(false);
 
     async function preparePage() {
         const textContract = new ethers.Contract(
@@ -44,12 +46,16 @@ export default function Home() {
             setLastTextNFTId(newLastTextNFTId.toNumber());
             setLastImageNFTId(newLastImageNFTId.toNumber());
         } catch (e) {
-            setStandardError(formatError(e));
+            if (isOpen.current) setStandardError(asReadError(formatError(e)));
         }
     }
 
     useEffect(() => {
+        isOpen.current = true;
         preparePage();
+        return () => {
+            isOpen.current = false;
+        };
     }, []);
 
     const getMoreIds = (count) => {
