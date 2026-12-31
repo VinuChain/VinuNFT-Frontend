@@ -489,11 +489,16 @@ const holdWallet = async (page) => {
             const { chain, account, chainAfterAccounts } = window.__switched;
             if (call.method === "eth_accounts") {
                 if (chainAfterAccounts && window.__chainState.nonce > 0) {
-                    window.__switched = { chain: chainAfterAccounts };
+                    const chain = chainAfterAccounts;
+                    window.__switchWallet({ chain }, "chainChanged", chain);
                 }
                 if (account) return [account];
             }
-            if (call.method === "eth_chainId" && chain) return chain;
+            if (call.method === "eth_chainId" && chain) {
+                // As long as a wallet takes, so that the page has heard of the switch.
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                return chain;
+            }
             if (call.method === "eth_getTransactionCount" && chain) return "0x63";
             if (call.method === "eth_getTransactionReceipt" && (window.__held || chain)) {
                 return null;
@@ -508,6 +513,21 @@ const holdWallet = async (page) => {
 };
 const sendsOf = async (page) =>
     (await walletCalls(page)).filter((call) => call.method === "eth_sendTransaction");
+const switchNetwork = (page, chain) =>
+    page.evaluate(
+        (chain) =>
+            window.__switchWallet(chain === "0xcf" ? {} : { chain }, "chainChanged", chain),
+        chain
+    );
+const WRONG_NETWORK = /please switch to/i;
+/** Runs `act`, and says whether the page reloaded within three seconds. */
+const reloads = async (page, act) => {
+    const reloaded = page
+        .waitForEvent("domcontentloaded", { timeout: 3000 })
+        .then(() => true, () => false);
+    await act();
+    return reloaded;
+};
 const OTHER_ACCOUNT = `0x${"c3".repeat(20)}`;
 
 for (const [what, act] of [
@@ -548,6 +568,14 @@ for (const [what, act] of [
                 const text = await page.evaluate(() => document.body.innerText);
                 assert.ok(text.includes(`Already confirmed on VinuChain: ${APPROVAL_TX_HASH}`), text);
                 assert.equal((await sendsOf(page)).length, 1);
+                if (what === "account") return;
+
+                // The wallet stays there and ignores the page's request to switch. The
+                // next try reads that from the provider made after the switch: the old
+                // one would say "underlying network changed".
+                await page.locator("button", { hasText: /Bridge with WanBridge/i }).first().click();
+                await waitForBody(page, /Wallet is on chain 56, expected 207/, "the network");
+                assert.equal((await sendsOf(page)).length, 1);
             } finally {
                 await browser.close();
                 server.close();
@@ -567,24 +595,47 @@ test(
                 beforeSubmit: holdWallet,
             });
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
-            await page.evaluate(() => {
-                window.__switchWallet({ chain: "0x38" }, "chainChanged", "0x38");
-                window.__held = false;
-            });
+            await switchNetwork(page, "0x38");
+            await page.evaluate(() => (window.__held = false));
             // Several checks go by on the other network.
             await page.waitForTimeout(1500);
+            // The page knows about the switch, and has not reloaded.
+            await waitForBody(page, WRONG_NETWORK, "the network alert");
             assert.equal((await sendsOf(page)).length, 1);
             assert.doesNotMatch(
                 await page.evaluate(() => document.body.innerText),
                 /Confirmed on|replaced|failed/
             );
 
-            await page.evaluate(() => window.__switchWallet({}, "chainChanged", "0xcf"));
+            await switchNetwork(page, "0xcf");
             await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+            assert.doesNotMatch(
+                await page.evaluate(() => document.body.innerText),
+                WRONG_NETWORK
+            );
             const sends = await sendsOf(page);
             assert.equal(sends.length, 2);
             for (const { params } of sends) {
                 assert.equal(params[0].from.toLowerCase(), TEST_ACCOUNT.toLowerCase());
+                assert.equal(params[0].chainId, "0xcf");
+            }
+
+            // The next one belongs to the account the wallet has by then.
+            await page.evaluate(
+                (account) =>
+                    window.__switchWallet({ account }, "accountsChanged", [account]),
+                OTHER_ACCOUNT
+            );
+            await page.waitForTimeout(500);
+            const created = page.waitForRequest(/wanbridge-create-tx/);
+            await page.locator("button", { hasText: /Bridge with WanBridge/i }).first().click();
+            assert.equal(
+                (await created).postDataJSON().fromAccount.toLowerCase(),
+                OTHER_ACCOUNT
+            );
+            await waitForWalletCalls(page, "eth_sendTransaction", 4);
+            for (const { params } of (await sendsOf(page)).slice(2)) {
+                assert.equal(params[0].from.toLowerCase(), OTHER_ACCOUNT);
                 assert.equal(params[0].chainId, "0xcf");
             }
         } finally {
@@ -593,6 +644,89 @@ test(
         }
     }
 );
+
+for (const path of ["/bridge/", "/marketplace/"]) {
+    test(
+        `a network change still reloads ${path} while no bridge runs`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const page = await browser.newPage();
+                await installMockWallet(page, {});
+                await routeOffline(page, origin);
+                api(page, origin, GOOD_CREATE_TX);
+                await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
+                await connectWallet(page);
+                await waitForBody(page, /Change Wallet/, "the connected wallet");
+                await holdWallet(page);
+                await page.waitForTimeout(500);
+                assert.equal(await reloads(page, () => switchNetwork(page, "0x38")), true);
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
+
+for (const [how, end] of [
+    [
+        "the user has left the page",
+        async (page) => {
+            await page.locator('header a[href^="/marketplace"]').first().click();
+            await page.waitForURL(/marketplace/);
+        },
+    ],
+    [
+        "the bridge is confirmed",
+        async (page) => {
+            await page.evaluate(() => (window.__held = false));
+            await waitForBody(page, /Confirmed on VinuChain/, "the confirmation");
+        },
+    ],
+    [
+        "the user has refused in the wallet",
+        async (page) => {
+            await page.evaluate(() => {
+                const request = window.ethereum.request;
+                window.ethereum.request = async (call) => {
+                    if (call.method === "eth_sendTransaction") {
+                        throw Object.assign(new Error("User denied"), { code: 4001 });
+                    }
+                    return request(call);
+                };
+                window.__held = false;
+            });
+            await waitForBody(page, /user rejected|denied/i, "the refusal");
+        },
+    ],
+]) {
+    test(
+        `a network change reloads the page again once ${how}`,
+        { skip: !hasBuild },
+        async () => {
+            const { server, origin } = await startStaticServer();
+            const browser = await chromium.launch();
+            try {
+                const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                    beforeSubmit: holdWallet,
+                });
+                await waitForWalletCalls(page, "eth_sendTransaction", 1);
+                assert.equal(await reloads(page, () => switchNetwork(page, "0x38")), false);
+                await switchNetwork(page, "0xcf");
+                await page.waitForTimeout(500);
+                // Still the same page: leaving it does not load a new one either.
+                assert.equal(await reloads(page, () => end(page)), false);
+                assert.equal(await reloads(page, () => switchNetwork(page, "0x38")), true);
+            } finally {
+                await browser.close();
+                server.close();
+            }
+        }
+    );
+}
 
 test(
     "an allowance that is too low is reset first, then approved, then bridged",

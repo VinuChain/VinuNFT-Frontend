@@ -3,6 +3,7 @@ import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
 import { useWalletProvider } from "../common/provider";
+import { holdReload } from "../common/reloadHold";
 import { waitForSuccess } from "../common/transaction_status";
 import {
     decimalAmountToRaw,
@@ -226,9 +227,17 @@ export default function Bridge({ location }) {
     const [quotaLoading, setQuotaLoading] = useState(false);
     const [quotaError, setQuotaError] = useState(null);
     const [busy, setBusy] = useState(false);
+    // From the first send until the last transaction has its result.
+    const [sending, setSending] = useState(false);
     const [actionMessage, setActionMessage] = useState(null);
     const [lastTx, setLastTx] = useState(null);
     const [lastSubmission, setLastSubmission] = useState(null);
+
+    useEffect(() => {
+        holdReload(sending);
+        // Also when the user leaves the page, where a wait may never end.
+        return () => holdReload(false);
+    }, [sending]);
 
     useEffect(() => {
         let cancelled = false;
@@ -563,6 +572,7 @@ export default function Bridge({ location }) {
                 throw new Error(rejection);
             }
 
+            setSending(true);
             setActionMessage("Checking bridge allowance...");
 
             const signer = walletProvider.getSigner();
@@ -726,6 +736,7 @@ export default function Bridge({ location }) {
         } catch (error) {
             setActionMessage(getErrorMessage(error));
         } finally {
+            setSending(false);
             setBusy(false);
         }
     }
