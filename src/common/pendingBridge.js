@@ -1,7 +1,8 @@
 /**
  * The bridge transactions that this tab still waits for, so that a reload does
  * not lose their hashes. /bridge/ only shows them again, and never sends because
- * of them. Each is { hash, chainType, what }.
+ * of them. Each is { hash, chainType, what, result }, with a `result` ("confirmed"
+ * or "failed") once a run that the user has left has one.
  */
 const KEY = "vinunft-pending-bridge";
 const listeners = new Set();
@@ -25,19 +26,17 @@ const write = (pending) => {
         // Storage is full or turned off. The page still shows the hash itself.
         console.log(e);
     }
+    for (const listener of [...listeners]) listener();
 };
 
 export const storePendingBridge = (pending) =>
     write([...readPendingBridges(), pending]);
 
-/** For one that has its result, or that the user dismissed. */
-export const forgetPendingBridge = (hash) => {
+export const forgetPendingBridge = (hash) =>
     write(readPendingBridges().filter((one) => one.hash !== hash));
-    for (const listener of [...listeners]) listener(hash);
-};
 
-/** Calls `listener` with each forgotten hash. Answers how to stop. */
-export const onForgottenBridge = (listener) => {
+/** Calls `listener` after each change. Answers how to stop. */
+export const onPendingBridges = (listener) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
 };

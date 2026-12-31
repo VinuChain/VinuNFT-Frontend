@@ -10,7 +10,7 @@ import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
 import {
     forgetPendingBridge,
-    onForgottenBridge,
+    onPendingBridges,
     readPendingBridges,
     storePendingBridge,
 } from "../common/pendingBridge";
@@ -212,6 +212,11 @@ function validateDestination(route, value) {
     return isDestinationAccount(value.trim(), route.toChain.chainType);
 }
 
+const EARLIER_RESULT = {
+    confirmed: "and it was confirmed:",
+    failed: "and it failed, or was cancelled or replaced:",
+};
+
 export default function Bridge({ location }) {
     const query = useMemo(
         () => new URLSearchParams(location.search),
@@ -244,18 +249,22 @@ export default function Bridge({ location }) {
     const [actionMessage, setActionMessage] = useState(null);
     const [lastTx, setLastTx] = useState(null);
     const [lastSubmission, setLastSubmission] = useState(null);
-    // Sent by this tab before a reload or before the user left the page.
-    const [unresolved, setUnresolved] = useState([]);
+    // Sent by this tab before a reload, or by a run that the user has left. What
+    // this page sends itself is in `actionMessage`.
+    const [earlier, setEarlier] = useState([]);
+    const ownHashes = useRef(new Set());
     const directionRef = useRef(null);
     useEffect(() => {
-        setUnresolved(
-            readPendingBridges().filter(({ chainType }) =>
-                getBridgeEvmChain(chainType)
-            )
-        );
-        return onForgottenBridge((hash) =>
-            setUnresolved((all) => all.filter((one) => one.hash !== hash))
-        );
+        const show = () =>
+            setEarlier(
+                readPendingBridges().filter(
+                    ({ hash, chainType }) =>
+                        getBridgeEvmChain(chainType) &&
+                        !ownHashes.current.has(hash)
+                )
+            );
+        show();
+        return onPendingBridges(show);
     }, []);
 
     // A run that the user has left goes on waiting, but sends nothing more.
@@ -555,7 +564,7 @@ export default function Bridge({ location }) {
             const activeNetwork = await provider.getNetwork();
             if (Number(activeNetwork.chainId) !== Number(sourceChain.chainId)) {
                 throw new Error(
-                    `Wallet is on chain ${activeNetwork.chainId}, expected ${sourceChain.chainId} (${sourceChain.name}). Switch networks and retry.`
+                    `Wallet is on chain ${activeNetwork.chainId}, expected ${sourceChain.chainId} (${sourceChain.name}), so nothing was sent. Switch networks and retry.`
                 );
             }
 
@@ -665,18 +674,20 @@ export default function Bridge({ location }) {
 
             const sendAndWait = async (what, request, onSent = () => {}) => {
                 let timer;
-                let sentHash = null;
+                let sent = null;
+                let mined = null;
                 try {
-                    return await waitForSuccess(
+                    mined = await waitForSuccess(
                         send(request),
                         provider,
                         (hash) => {
-                            storePendingBridge({
+                            sent = {
                                 hash,
                                 chainType: sourceChain.chainType,
                                 what,
-                            });
-                            sentHash = hash;
+                            };
+                            if (isOpen.current) ownHashes.current.add(hash);
+                            storePendingBridge(sent);
                             onSent(hash);
                             timer = setTimeout(
                                 () =>
@@ -687,9 +698,17 @@ export default function Bridge({ location }) {
                             );
                         }
                     );
+                    return mined;
                 } finally {
                     // Once sent, it ends only with a result.
-                    if (sentHash) forgetPendingBridge(sentHash);
+                    if (sent) forgetPendingBridge(sent.hash);
+                    if (sent && !isOpen.current) {
+                        storePendingBridge({
+                            ...sent,
+                            hash: mined ?? sent.hash,
+                            result: mined ? "confirmed" : "failed",
+                        });
+                    }
                     clearTimeout(timer);
                 }
             };
@@ -906,7 +925,7 @@ export default function Bridge({ location }) {
                 <section className="bridge-grid">
                     <div className="bridge-panel">
                         <h2 className="title is-4">Route</h2>
-                        {unresolved.map(({ hash, chainType, what }) => {
+                        {earlier.map(({ hash, chainType, what, result }) => {
                             const chain = getBridgeEvmChain(chainType);
                             return (
                                 <div
@@ -916,9 +935,9 @@ export default function Bridge({ location }) {
                                     <p>
                                         This tab sent{" "}
                                         {what === "approval" ? "an" : "a"}{" "}
-                                        {what} on {chain.name} and has not seen
-                                        its result. Check it before you bridge
-                                        again:{" "}
+                                        {what} on {chain.name}{" "}
+                                        {EARLIER_RESULT[result] ??
+                                            "and has not seen its result. Check it before you bridge again:"}{" "}
                                         <a
                                             href={`${chain.explorerUrl}/tx/${hash}`}
                                             target="_blank"

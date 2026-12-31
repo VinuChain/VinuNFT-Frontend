@@ -14,6 +14,7 @@ import {
     setChainAnswers,
     walletCalls,
     waitUntil,
+    waitForTextMatch,
     waitForWalletCalls,
     waitForHydration,
     appConfig,
@@ -486,8 +487,18 @@ for (const [what, sentBefore, hash] of [
     );
 }
 
+/** Follows a link in the app and comes back, without loading a new page. */
+const leaveAndReturn = async (page) => {
+    await page.locator('header a[href^="/marketplace"]').first().click();
+    // The address changes before the page does.
+    await page.locator("main.bridge-page").waitFor({ state: "detached" });
+    await page.goBack();
+    await page.locator("main.bridge-page").waitFor();
+};
+const earlierNote = (page) => page.getByText("This tab sent an approval on VinuChain");
+
 test(
-    "a run that the user has left sends nothing more, and its note goes with its result",
+    "a run that the user has left sends nothing more, and its note gets its result",
     { skip: !hasBuild },
     async () => {
         const { server, origin } = await startStaticServer();
@@ -496,22 +507,69 @@ test(
             const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
                 beforeSubmit: holdWallet,
             });
+            await waitForBody(page, new RegExp(`${SPENDER}`), "the prompt's notice");
             await waitForWalletCalls(page, "eth_sendTransaction", 1);
             await waitUntil(
-                () => page.evaluate(() => sessionStorage.length > 0),
+                () =>
+                    page.evaluate(
+                        (hash) => Object.values(sessionStorage).join().includes(hash),
+                        APPROVAL_TX_HASH
+                    ),
                 { label: "the stored hash" }
             );
-            await page.locator('header a[href^="/marketplace"]').first().click();
-            await page.waitForURL(/marketplace/);
-            await page.goBack();
-            const note = page.getByText("This tab sent an approval on VinuChain");
-            await note.waitFor();
+            assert.equal(await earlierNote(page).count(), 0, "a note about its own run");
+            await leaveAndReturn(page);
+            await waitForTextMatch(earlierNote(page), /has not seen its result/);
 
             await page.evaluate(() => (window.__held = false));
-            await note.waitFor({ state: "detached" });
+            await waitForTextMatch(earlierNote(page), /it was confirmed/);
             // The run would ask for the bridge transaction right after it.
             await page.waitForTimeout(1500);
             assert.equal((await sendsOf(page)).length, 1);
+        } finally {
+            await browser.close();
+            server.close();
+        }
+    }
+);
+
+test(
+    "a transaction accepted in the wallet after the user came back is shown, and so is its failure",
+    { skip: !hasBuild },
+    async () => {
+        const { server, origin } = await startStaticServer();
+        const browser = await chromium.launch();
+        try {
+            const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
+                beforeSubmit: async (page) => {
+                    await holdWallet(page);
+                    await page.evaluate(() => {
+                        const request = window.ethereum.request;
+                        window.ethereum.request = async (call) => {
+                            if (call.method === "eth_sendTransaction") {
+                                await new Promise((resolve) => (window.__accept = resolve));
+                            }
+                            return request(call);
+                        };
+                    });
+                },
+            });
+            await page.waitForFunction(() => window.__accept);
+            await leaveAndReturn(page);
+            assert.equal(await earlierNote(page).count(), 0);
+
+            await page.evaluate(() => window.__accept());
+            await waitForTextMatch(earlierNote(page), /has not seen its result/);
+            assert.equal(
+                await earlierNote(page).locator("a").getAttribute("href"),
+                `${appConfig.blockExplorer.url}/tx/${APPROVAL_TX_HASH}`
+            );
+
+            await page.evaluate(() => {
+                window.__chainState.receipt.status = "0x0";
+                window.__held = false;
+            });
+            await waitForTextMatch(earlierNote(page), /it failed, or was cancelled or replaced/);
         } finally {
             await browser.close();
             server.close();

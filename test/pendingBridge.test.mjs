@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { forgetPendingBridge, onForgottenBridge, readPendingBridges, storePendingBridge } =
+const { forgetPendingBridge, onPendingBridges, readPendingBridges, storePendingBridge } =
     await import("../src/common/pendingBridge.js");
 
 const pending = (digit) => ({
@@ -23,8 +23,8 @@ const memory = () => {
 
 test("each transaction is kept until its own result, whatever is sent after it", (t) => {
     useStorage(t, memory());
-    const forgotten = [];
-    const stop = onForgottenBridge((hash) => forgotten.push(hash));
+    const seen = [];
+    const stop = onPendingBridges(() => seen.push(readPendingBridges().length));
     const [a, b] = [pending("a"), pending("b")];
     assert.deepEqual(readPendingBridges(), []);
     storePendingBridge(a);
@@ -35,7 +35,7 @@ test("each transaction is kept until its own result, whatever is sent after it",
     stop();
     forgetPendingBridge(a.hash);
     assert.deepEqual(readPendingBridges(), []);
-    assert.deepEqual(forgotten, [b.hash]);
+    assert.deepEqual(seen, [1, 2, 1]);
 });
 
 test("storage that is off or holds something else never stops the bridge", (t) => {
