@@ -697,7 +697,8 @@ async function openWithPicker(viewport, { path = "/", error, chainId } = {}) {
             on() {},
             removeListener() {},
             async request(call) {
-                window.__safePalCalls++;
+                // The page also asks for the network, at any time.
+                if (call.method === "eth_requestAccounts") window.__safePalCalls++;
                 await window.__safePalWaits;
                 return window.ethereum.request(call);
             },
@@ -913,14 +914,16 @@ const KEYBOARD = {
     },
     "chooses with Enter and with Space": async (page) => {
         const calls = () => page.evaluate(() => window.__safePalCalls);
+        const choices = async () =>
+            (await walletCalls(page)).filter((c) => c.method === "eth_requestAccounts").length;
         const listeners = await listenersAfterKey(page);
         for (const key of ["Enter", "Space"]) {
             await openPicker(page, { key });
             const before = await calls();
-            const others = (await walletCalls(page)).length;
+            const chosen = await choices();
             await pickerOptions(page).filter({ hasText: "SafePal" }).focus();
             assert.equal(await calls(), before);
-            assert.equal((await walletCalls(page)).length, others);
+            assert.equal(await choices(), chosen);
             await page.keyboard.press(key);
             await waitUntil(async () => (await calls()) > before, {
                 timeout: 5000,
