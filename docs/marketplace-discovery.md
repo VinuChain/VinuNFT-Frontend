@@ -102,23 +102,23 @@ Measured in `test/indexLoader.test.mjs` against the complete chain-207 log
 fixture at head 14724734:
 
 - Cold load: **125** `eth_getLogs` (one per range of 100,001 blocks, each asking
-  for all three contracts), 3 `eth_blockNumber` (before the scan, before its last
-  range, and when the turn of a long scan through our own RPC comes; a wallet's
-  makes 2), **8** `eth_call` and **2** `eth_getTransactionReceipt`. The calls are 3
-  `authorOf` (one per token ever sighted), 2 `platformFeePercentage` and 2
-  `royaltyInfo` (one pair per sale, at that sale's block), and 1 `textURI` (one per
-  listed text token).
-- Refresh in the same tab: **1** `eth_getLogs` — the reorg-rescan range —
-  2 `eth_blockNumber`, **0** `eth_call` and **0** receipts, because the scan starts
-  from the last indexed block, while creators, settlements and formats are resolved
-  once and kept.
+  for all three contracts), 2 `eth_blockNumber` and 2 `eth_getBlockByNumber` (one
+  pair before the scan, and one when the turn of a long scan through our own RPC
+  comes; a wallet's makes one pair), **8** `eth_call` and **2**
+  `eth_getTransactionReceipt`. The calls are 3 `authorOf` (one per token ever
+  sighted), 2 `platformFeePercentage` and 2 `royaltyInfo` (one pair per sale, at
+  that sale's block), and 1 `textURI` (one per listed text token).
+- Refresh in the same tab: **1** `eth_getLogs` — the reorg-rescan range — 1
+  `eth_blockNumber`, 1 `eth_getBlockByNumber`, **0** `eth_call` and **0**
+  receipts, because the scan starts from the last indexed block, while creators,
+  settlements and formats are resolved once and kept.
 - Reload, or a new tab: ceil((L + 128) / 100,001) `eth_getLogs` for L new blocks,
   which is **1** for up to 99,873 of them (10.5 to 11.5 days at the measured
-  rates), plus 2 `eth_blockNumber` and 1 `textURI` per listed text token. Each sale
-  whose fee split could not be read is asked about again (up to 2 `eth_call` and a
-  receipt), so this grows with the sales until
-  [#55](https://github.com/VinuChain/VinuNFT-Frontend/issues/55) lands. See
-  *The Stored Index*.
+  rates), plus 1 `eth_blockNumber`, 1 `eth_getBlockByNumber` and 1 `textURI` per
+  listed text token. Each sale whose fee split could not be read is asked about
+  again (up to 2 `eth_call` and a receipt), so this grows with the sales until
+  [#55](https://github.com/VinuChain/VinuNFT-Frontend/issues/55) lands. See *The
+  Stored Index*.
 
 The 100000-block range is bought by the `address` filter. Measured 2026-09-02
 on chain 207 and chain 206 alike, the node caps an `eth_getLogs` carrying
@@ -182,39 +182,20 @@ the stored one is the same, or the one it was made from, or there is none. Readi
 comparing and writing are one transaction. If a copy cannot be stored, the one it
 would have replaced is deleted, as far as the browser still allows that.
 
-**The head is what the RPC answers now.** ethers' `getBlockNumber` never returns less
-than it did before, so `readHead` asks for `eth_blockNumber` itself. A scan reads the
-head again just before it asks for its last range, because the RPC answers a range past
-its last block as if it were empty, and later scans would never read those blocks. The
-ranges before the last one are safe without a check of their own: the last one is always
-as long as it can be, so for the chain to have been short of them, and near enough to
-the first head by the time of the check, it would have to grow by about 99,873 blocks in
-between. That takes more than ten days. If
-the scan goes more than 128 blocks past that second head, what it read is dropped and
-it runs again, up to three scans in all. After the third, the load fails with a message.
-Up to 128 blocks need no new scan: nodes behind one RPC can be a few blocks apart, and
-the next scan reads the last 128 again anyway. Item history and `/activity/` follow the
-same rule (`repeatScan`).
+**A scan goes only to a head that the RPC can show.** The RPC answers a range past its
+last block as if it were empty, so a scan up to a head that is too high would leave out
+for good what those blocks hold later. `readHead` therefore also asks for the block 128
+below the head it was given. If that block is not there, it reads the head again, up to
+three times, and then the load fails and nothing changes. If it is there, only the last
+128 blocks can have been read too early, and the next scan reads those again anyway.
+Nodes behind one RPC can be a few blocks apart, and that is within the 128.
 
-If the RPC does not answer that second read, or the last range, the load fails and
-nothing is stored, but the tab keeps the logs below that range for the next scan. If
-the first head turns out to be false, they are dropped with it.
-
-**What was read up to a false head stays rejected,** even when the chain gets there
-later. Once our RPC gives a head more than 128 blocks below them, the tab's logs and its
-index are not used again, and any stored index that goes that far past it is deleted,
-whichever tab stored it. That holds whichever page of the tab reads the head. If it
-happens while an index is being built, stored or shown, that index is dropped and
-scanned again. A tab that holds neither logs nor an index finds out about a stored one
-only when it loads it.
-
-The rejecting tab also leaves that head in the store, next to the index
-(`rejectStored`). Every other tab reads it with its next load and drops its own index and
-logs if they go too far past it, once. If there were several, the lowest counts, which
-can cost a tab a scan it did not need. A browser with no room for that note still deletes
-the index, but then other tabs that hold it are not told.
-
-A head below the first contract's block is no answer, and the load fails.
+The index, item history, `/activity/` and a wallet's reads all go to such a head, so
+nothing any of them keeps, stores or shares can have a gap that a later scan does not
+fill. A lower head that comes afterwards only means that the node which answered is
+behind. ethers' `getBlockNumber` never returns less than it did before, so `readHead`
+asks for `eth_blockNumber` itself. A head below the first contract's block does not count
+either.
 
 A load reads the store first and the chain's head after. "Its own" is the index the
 tab already holds, if that is not more than 128 blocks past the head either. The
@@ -274,9 +255,8 @@ that can be written, each tab scans on its own.
 **A reorg deeper than 128 blocks is not detected.** What it orphaned stays in the
 stored index over later visits, until the index is deleted for another reason. The
 same goes for logs left out by a node that is more than 128 blocks behind and
-answers a range as if it were complete, and for a head that is far too high both
-before and during a scan, if no later load, and no other read of the head in a tab
-that holds the index or its logs, gets a lower one before the chain is there.
+answers a range as if it were complete, and for an RPC that shows blocks the chain does
+not have.
 
 ## Search, Filters, Sort And Paging
 

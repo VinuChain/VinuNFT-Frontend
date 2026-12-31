@@ -1057,6 +1057,9 @@ test(
     }
 );
 
+/** A scan asks for the block 128 below the head. It is not one whose time is shown. */
+const isHeadCheck = (sent) => sent.includes(ethers.utils.hexValue(BLOCK - 128));
+
 /**
  * The item page with its first history read scanning and a second one started
  * by the media Retry. The test decides when each one gets its answer.
@@ -1079,12 +1082,8 @@ async function openTwoReads(browser, origin, { onHead, onLogs }) {
         },
     });
     let heads = 0;
-    // The first read asks for the head twice, before and during its scan. The second
-    // read starts only after that, so its own is the third.
-    let scanning = false;
     await page.route("**://**", async (route) => {
         const sent = route.request().postData() ?? "";
-        scanning ||= /eth_getLogs/.test(sent);
         const answered = /eth_getLogs/.test(sent)
             ? await onLogs()
             : /eth_blockNumber/.test(sent)
@@ -1095,7 +1094,6 @@ async function openTwoReads(browser, origin, { onHead, onLogs }) {
     await page.goto(`${origin}/nft/?type=image&id=1`, {
         waitUntil: "domcontentloaded",
     });
-    await waitUntil(() => scanning, { label: "the first read to scan" });
     await page.locator("button.nft-media-retry").click();
     await page.getByRole("tab", { name: "History" }).click();
     return page;
@@ -1119,7 +1117,7 @@ test(
             let refused = 0;
             const page = await openTwoReads(browser, origin, {
                 onHead: async (n) => {
-                    if (n > 2) await secondHead.opened;
+                    if (n > 1) await secondHead.opened;
                     return true;
                 },
                 // One range, sent three times, and then the first read fails.
@@ -1154,7 +1152,7 @@ test(
             const firstLogs = gate();
             let answered = 0;
             const page = await openTwoReads(browser, origin, {
-                onHead: (n) => n <= 2,
+                onHead: (n) => n === 1,
                 onLogs: async () => {
                     await firstLogs.opened;
                     answered += 1;
@@ -1203,14 +1201,12 @@ test(
                     eth_getLogs: (body) => answerLogs([mint], body),
                 },
             });
-            // The scan reads the head twice. The third read only says how old the
-            // feed is.
             let heads = 0;
             await page.route("**://**", (route) => {
                 const sent = route.request().postData() ?? "";
                 const refused =
-                    /eth_getBlockByNumber/.test(sent) ||
-                    (/eth_blockNumber/.test(sent) && ++heads > 2);
+                    (/eth_getBlockByNumber/.test(sent) && !isHeadCheck(sent)) ||
+                    (/eth_blockNumber/.test(sent) && ++heads > 1);
                 return refused ? route.abort() : route.fallback();
             });
             await page.goto(`${origin}/activity/`, {
@@ -1270,12 +1266,14 @@ test(
                 },
             });
             let blockReads = 0;
-            await page.route("**://**", (route) =>
-                /eth_getBlockByNumber/.test(route.request().postData() ?? "") &&
-                ++blockReads > 1
+            await page.route("**://**", (route) => {
+                const sent = route.request().postData() ?? "";
+                return /eth_getBlockByNumber/.test(sent) &&
+                    !isHeadCheck(sent) &&
+                    ++blockReads > 1
                     ? route.abort()
-                    : route.fallback()
-            );
+                    : route.fallback();
+            });
             await page.goto(`${origin}/activity/`, {
                 waitUntil: "domcontentloaded",
             });

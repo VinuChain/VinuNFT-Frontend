@@ -22,9 +22,6 @@ import {
  */
 const NAME = "vinunft-index";
 
-/** Where the last head that was found to be too low is kept. See `rejectStored`. */
-const REJECTED = "rejected";
-
 /** Where `canStore` tries out whether there is room. */
 const PROBE = "probe";
 
@@ -275,8 +272,6 @@ async function inStore(use) {
  * An index that is not exactly as expected, or has the id `rejectedId`, is not
  * used. If `ownRpc`, a mark takes its place, and also that of nothing at all. A
  * wallet's RPC may be on another chain or far behind, so it changes nothing.
- *
- * `rejection` is what `rejectStored` left, if it is there.
  */
 export async function readStoredIndex(ownRpc, rejectedId = null) {
     const nothing = { state: null, id: null };
@@ -284,11 +279,7 @@ export async function readStoredIndex(ownRpc, rejectedId = null) {
     /** Read the store, and `discard` what cannot be used, which leaves `id`. */
     const look = (discard, id) => {
         found = nothing;
-        let rejection = {};
         return inStore((store) => {
-            readRejection(store, (last) => {
-                rejection = last ? { rejection: last } : {};
-            });
             const read = store.get(NAME);
             read.onsuccess = () => {
                 const stored = usable(read.result);
@@ -298,7 +289,6 @@ export async function readStoredIndex(ownRpc, rejectedId = null) {
                     discard(store);
                     found = { state: null, id };
                 }
-                found = { ...found, ...rejection };
             };
         });
     };
@@ -309,60 +299,6 @@ export async function readStoredIndex(ownRpc, rejectedId = null) {
         await look((store) => store.delete(NAME), null);
     }
     return found;
-}
-
-/** Give `use` the last rejection as { id, head }, or null. */
-function readRejection(store, use) {
-    const read = store.get(REJECTED);
-    read.onsuccess = () => {
-        let last = null;
-        try {
-            const { id, head } = JSON.parse(read.result);
-            last = isId(id) && isCount(head) ? { id, head } : null;
-        } catch (e) {
-            // There is none.
-        }
-        use(last);
-    };
-}
-
-/**
- * Our RPC gave `head`, far below what this tab has read. Whatever is stored that goes
- * too far past it gives way to a mark, whoever stored it. `head` is left for the tabs
- * that still hold such an index or logs: once the chain has caught up, theirs would
- * look right. If a tab has not seen the one before yet, the lower of the two counts.
- *
- * Returns { id, last, copyId }: the id of this rejection, the one before it, and the
- * id of the copy, which must not be used again even if it could not be deleted.
- */
-export async function rejectStored(head) {
-    const id = newId();
-    let last = null;
-    let copyId = null;
-    const reject = (write) =>
-        inStore((store) => {
-            readRejection(store, (found) => (last = found));
-            const read = store.get(NAME);
-            read.onsuccess = () => {
-                const stored = usable(read.result);
-                copyId =
-                    stored?.state?.lastIndexedBlock > head + REORG_RESCAN_DEPTH
-                        ? stored.id
-                        : null;
-                write(store);
-            };
-        });
-    const isLeft = await reject((store) => {
-        if (copyId) {
-            store.put(markOf(newId()), NAME);
-        }
-        const lowest = Math.min(head, last?.head ?? head);
-        store.put(JSON.stringify({ id, head: lowest }), REJECTED);
-    });
-    if (!isLeft) {
-        await reject((store) => copyId && store.delete(NAME));
-    }
-    return { id, last, copyId };
 }
 
 /**

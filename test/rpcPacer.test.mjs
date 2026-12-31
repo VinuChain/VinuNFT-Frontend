@@ -149,7 +149,6 @@ test("a card read and a scan draw on one limiter, and no call asks for the chain
     const answers = {
         eth_call: authorWord,
         eth_getLogs: [],
-        eth_blockNumber: ethers.utils.hexValue(100001 * RANGES),
     };
     respond = ({ method }) => ok(answers[method]);
     const scan = scanContracts(
@@ -166,9 +165,7 @@ test("a card read and a scan draw on one limiter, and no call asks for the chain
     const methods = requests.map((request) => request.method);
     assert.equal(methods.filter((m) => m === "eth_getLogs").length, RANGES);
     assert.equal(methods.filter((m) => m === "eth_call").length, 1);
-    // The scan reads the head before it asks for the last range.
-    assert.equal(methods.at(-2), "eth_blockNumber");
-    assert.equal(methods.length, RANGES + 2, `also sent ${methods}`);
+    assert.equal(methods.length, RANGES + 1, `also sent ${methods}`);
 
     assert.ok(Math.max(...requests.map((r) => r.open)) <= 4);
     // The card read is one of the calls the window counts.
@@ -181,14 +178,15 @@ test("a card read and a scan draw on one limiter, and no call asks for the chain
     }
 });
 
-for (const [what, read, result, expected] of [
+// `more` calls follow the one that is throttled.
+for (const [what, read, result, expected, more = 0] of [
     ["a card read", () => contract("text").authorOf(1), authorWord, AUTHOR],
-    ["the head block", () => readHead(defaultReadProvider), "0x10", 16],
+    ["the head block", () => readHead(defaultReadProvider), "0x10", 16, 1],
 ]) {
     test(`${what}: a 429 is one HTTP request, then one paced retry`, async () => {
         respond = (request, n) => (n === 1 ? TOO_MANY : ok(result));
         assert.equal(await read(), expected);
-        assert.equal(requests.length, 2);
+        assert.equal(requests.length, 2 + more);
         assert.ok(requests[1].at - requests[0].at >= 300);
     });
 }

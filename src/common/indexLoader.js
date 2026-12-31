@@ -4,21 +4,12 @@ import { v1 } from "./abi";
 import { formatError, isTransportFailure } from "./error";
 import {
     checkRunningScans,
-    headFellBack,
     MAX_LOG_BLOCK_RANGE,
     readHead,
-    rejectLogsPast,
     REORG_RESCAN_DEPTH,
-    repeatScan,
     scanContracts,
-    watchHeads,
 } from "./eventScan";
-import {
-    readStoredIndex,
-    rejectStored,
-    scanInTurn,
-    storeIndex,
-} from "./indexCache";
+import { readStoredIndex, scanInTurn, storeIndex } from "./indexCache";
 import { exactNumber } from "./amounts";
 import {
     annotateSale,
@@ -68,6 +59,9 @@ const FIRST_BLOCK = Math.min(
     ...SCANNED.map((name) => config.firstBlocks.v1[name])
 );
 
+/** How often one load scans because other tabs keep storing an index. */
+const MAX_SCANS = 3;
+
 /** A scan of more ranges than this waits for its turn among the open tabs. */
 const RANGES_WITHOUT_A_TURN = 4;
 
@@ -85,74 +79,15 @@ const RANGES_WITHOUT_A_TURN = 4;
 let index = null;
 // The load under way: { provider, result }.
 let load = null;
-// The scans of `refresh` under way: { provider, stored, lowestHead }. `stored` is the
-// index the scan found in the store, and `lowestHead` the lowest one read since.
-const underWay = new Set();
-// The id of a stored copy that was rejected, of the last rejection this tab knows, and
-// a promise for the ones it is storing.
-let rejectedId = null;
-let knownRejection = null;
-let rejecting = null;
 
 export function _resetIndex() {
     index = null;
     load = null;
-    rejectedId = null;
-    knownRejection = null;
-    rejecting = null;
-    underWay.clear();
 }
 
 /** Whether `state` goes further past `head` than a reorg reaches. */
 const isTooFar = (state, head) =>
     state?.lastIndexedBlock > head + REORG_RESCAN_DEPTH;
-
-// Item history and `/activity/` read the head too. What goes too far past it is
-// rejected for good: once the chain has caught up, it would look right. That is this
-// tab's index and logs, any stored index, and what a scan under way ends in. A
-// wallet's node may be behind, so it decides only about what was read through it,
-// which is not stored.
-watchHeads((provider, head, hasRejectedLogs) => {
-    const ownRpc = retriesItself(provider);
-    underWay.forEach((scan) => {
-        if (ownRpc || scan.provider === provider) {
-            scan.lowestHead = Math.min(scan.lowestHead, head);
-        }
-    });
-    const isStoredTooFar =
-        (!index?.wallet && isTooFar(index?.state, head)) ||
-        [...underWay].some(({ stored }) => isTooFar(stored, head));
-    if (isTooFar(index?.state, head) && (ownRpc || index.wallet === provider)) {
-        index = null;
-    }
-    if (ownRpc && (hasRejectedLogs || isStoredTooFar)) {
-        // Now, because this tab may be closed before it loads the index again.
-        reject(head);
-    }
-});
-
-/** Reject any stored index too far past `head`, and tell the other tabs. */
-function reject(head) {
-    const done = rejectStored(head).then(({ id, last, copyId }) => {
-        learn(last);
-        knownRejection = id;
-        rejectedId = copyId ?? rejectedId;
-    });
-    rejecting = Promise.all([rejecting, done]);
-    return done;
-}
-
-/** Follow a rejection by another tab, once. */
-function learn(rejection) {
-    if (!rejection || rejection.id === knownRejection) {
-        return;
-    }
-    knownRejection = rejection.id;
-    rejectLogsPast(rejection.head);
-    if (isTooFar(index?.state, rejection.head)) {
-        index = null;
-    }
-}
 
 /**
  * The index, current to the head block it reports.
@@ -203,6 +138,18 @@ function loadFailure(error) {
     return INDEX_BUSY;
 }
 
+async function refresh(readProvider, keep) {
+    const { state, formats, headBlock } = await currentIndex(
+        readProvider,
+        keep
+    );
+    return {
+        state,
+        headBlock,
+        formats: await resolveFormats(state, formats, readProvider),
+    };
+}
+
 /**
  * Again from the stored index if another tab has stored one meanwhile. Each stored
  * copy is then made by a scan that began after the copy before it was stored, so an
@@ -213,40 +160,25 @@ function loadFailure(error) {
  * Each scan decides for itself whether it needs a turn: what it starts from may be
  * gone since the one before.
  */
-const refresh = (readProvider, keep) =>
-    repeatScan(async () => {
-        const scan = {
-            provider: readProvider,
-            stored: null,
-            lowestHead: Infinity,
-        };
-        underWay.add(scan);
-        try {
-            const result = await currentIndex(scan, keep);
-            const formats = await resolveFormats(
-                result.state,
-                result.formats,
-                readProvider
-            );
-            if (isTooFar(result.state, scan.lowestHead)) {
-                throw headFellBack();
-            }
-            return { ...result, formats };
-        } finally {
-            underWay.delete(scan);
+async function currentIndex(readProvider, keep) {
+    for (let scans = 1; ; scans += 1) {
+        const { isOutdated, ...result } = await scanOnce(readProvider, keep);
+        if (!isOutdated || scans === MAX_SCANS) {
+            return result;
         }
-    });
+    }
+}
 
-async function currentIndex(scan, keep) {
-    const start = await startingPoint(scan);
+async function scanOnce(readProvider, keep) {
+    const start = await startingPoint(readProvider);
     // Turns keep tabs off one RPC limit and end in a stored index. A wallet's
     // RPC has neither: its limit is its own, and its answers are not stored.
     const ranges = Math.ceil(
         (start.headBlock + 1 - Math.max(FIRST_BLOCK, resumeFrom(start.state))) /
             (MAX_LOG_BLOCK_RANGE + 1)
     );
-    if (!retriesItself(scan.provider) || ranges <= RANGES_WITHOUT_A_TURN) {
-        return extend(start, scan, keep, () => {});
+    if (!retriesItself(readProvider) || ranges <= RANGES_WITHOUT_A_TURN) {
+        return extend(start, readProvider, keep, () => {});
     }
 
     let turns = 0;
@@ -260,8 +192,8 @@ async function currentIndex(scan, keep) {
             checkRunningScans();
         }
         // Both can have moved on while this tab waited.
-        const latest = await startingPoint(scan, progress);
-        return extend(latest, scan, keep, progress);
+        const latest = await startingPoint(readProvider, progress);
+        return extend(latest, readProvider, keep, progress);
     });
 }
 
@@ -285,32 +217,27 @@ const resumeFrom = (state) =>
  * chain's, or bad data. The head is read after the index, because in a tab that
  * was suspended between the two an older head would make a good index look so.
  */
-async function startingPoint(scan, progress = () => {}) {
-    const { provider } = scan;
-    const ownRpc = retriesItself(provider);
-    let stored;
+async function startingPoint(readProvider, progress = () => {}) {
+    const ownRpc = retriesItself(readProvider);
+    let stored = await readStoredIndex(ownRpc);
     let headBlock;
-    do {
-        // What a head before this rejected is gone from the store.
-        await rejecting;
-        scan.lowestHead = Infinity;
-        stored = await readStoredIndex(ownRpc, rejectedId);
-        scan.stored = stored.state;
-        learn(stored.rejection);
+    for (;;) {
         progress();
-        headBlock = await readHead(provider);
-        progress();
-        if (!ownRpc && isTooFar(stored.state, headBlock)) {
-            stored = { state: null, id: null };
+        headBlock = await readHead(readProvider, progress);
+        if (!isTooFar(stored.state, headBlock)) {
+            break;
         }
-        // `watchHeads` has rejected it. Another tab may have stored one by now.
-    } while (isTooFar(stored.state, scan.lowestHead));
+        // Another tab may have replaced it by now, so look again.
+        stored = ownRpc
+            ? await readStoredIndex(ownRpc, stored.id)
+            : { state: null, id: null };
+    }
 
     let own = index;
     if (
         own &&
-        (isTooFar(own.state, scan.lowestHead) ||
-            (own.wallet && own.wallet !== provider))
+        (isTooFar(own.state, headBlock) ||
+            (own.wallet && own.wallet !== readProvider))
     ) {
         own = null;
     }
@@ -326,12 +253,10 @@ async function startingPoint(scan, progress = () => {}) {
  * stored: a tab whose node is behind cannot tell whether what it holds is still
  * on the chain. `progress` is called as answers arrive, and throws once another
  * tab has taken over the scan. `isOutdated` says whether another tab has stored an
- * index since `start` was read. Fails, for `repeatScan`, if the head turns out to be
- * false meanwhile.
+ * index since `start` was read.
  */
-async function extend(start, scan, keep, progress) {
+async function extend(start, readProvider, keep, progress) {
     const { headBlock } = start;
-    const { provider: readProvider } = scan;
     let { state: next } = start;
     // A copy, because `resolveFormats` adds to it: `start` can be the index of a
     // load through our own RPC, and this one may use a wallet's.
@@ -375,9 +300,6 @@ async function extend(start, scan, keep, progress) {
     next = await resolveSettlements(next, readProvider, progress);
 
     progress();
-    if (isTooFar(next, scan.lowestHead)) {
-        throw headFellBack();
-    }
     // Nothing else continues a wallet's index: see `startingPoint`.
     const wallet = retriesItself(readProvider) ? null : readProvider;
     // Shown now, but asked for again by the next load, here or after a reload.
@@ -389,11 +311,6 @@ async function extend(start, scan, keep, progress) {
         const result = await storeIndex(state, start.storedId);
         own.storedId = result.storedId;
         isOutdated = result.overtaken;
-        if (isTooFar(next, scan.lowestHead)) {
-            // `watchHeads` may have looked at the store before this copy was there.
-            await reject(scan.lowestHead);
-            throw headFellBack();
-        }
     }
     return { state: next, formats, headBlock, isOutdated };
 }

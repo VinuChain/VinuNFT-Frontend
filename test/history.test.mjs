@@ -188,6 +188,7 @@ function fakeLogProvider(logs, head) {
         getLogs,
         send: async (method, [filter]) => {
             if (method === "eth_blockNumber") return ethers.utils.hexValue(head++);
+            if (method === "eth_getBlockByNumber") return { number: filter };
             assert.equal(method, "eth_getLogs");
             return getLogs(filter);
         },

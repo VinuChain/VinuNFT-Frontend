@@ -1,6 +1,5 @@
 import { ethers } from "ethers";
 import config from "../config";
-import { isTransportFailure } from "./error";
 import { MAX_IN_FLIGHT, retriesItself, withRetry } from "./rpcPacer";
 
 /**
@@ -187,98 +186,45 @@ function logsOf(provider) {
 /** A lower head than this is no answer: the contracts were there already. */
 const LOWEST_HEAD = Math.min(...Object.values(config.firstBlocks.v1));
 
+/** Heads that `readHead` tries before it gives up. */
+const MAX_HEADS = 3;
+
 /**
- * The chain's head as the RPC gives it now. ethers' `getBlockNumber` never returns
- * less than it did before, so a head that falls back would go unseen. `getNetwork`
- * is its check that a wallet has not switched chains.
+ * The chain's head, and the only block a scan goes to.
  *
- * Logs that this RPC gave up to a head further past this one than a reorg reaches are
- * not built on again, also once the chain has caught up with them. `watchHeads` lets
- * the index follow the same rule.
+ * The RPC answers for blocks it does not have with no logs and no error. A scan to a
+ * head that is too high would leave out for good what those blocks hold later. So a
+ * head counts only if the RPC can show the block REORG_RESCAN_DEPTH below it: the
+ * next scan reads everything after that block again. Nothing that is kept, stored or
+ * shared can then have such a gap, whatever heads the RPC gives later.
+ *
+ * ethers' `getBlockNumber` never returns less than it did before, so this asks for the
+ * number itself. `getNetwork` is its check that a wallet has not switched chains.
+ * `onAnswer` is called after each answer; throwing from it ends the read.
  */
-export async function readHead(provider) {
-    const head = await readWithRetry(provider, async () => {
-        await provider.getNetwork();
-        const answer = ethers.BigNumber.from(
-            await provider.send("eth_blockNumber", [])
-        ).toNumber();
-        if (answer < LOWEST_HEAD) {
-            throw Object.assign(
-                new Error(`The RPC gave ${answer} as its last block.`),
-                { code: "SERVER_ERROR" }
-            );
-        }
-        return answer;
-    });
-    const isRejected = rejectLogs(logsOf(provider), head);
-    headWatcher?.(provider, head, isRejected);
-    return head;
-}
-
-/** Mark what goes too far past `head`. Returns whether that is new for any of it. */
-function rejectLogs(cache, head) {
-    let isRejected = false;
-    cache.forEach((last) => {
-        for (let entry = last; entry; entry = entry.previous) {
-            if (
-                !entry.pass.isTooFar &&
-                entry.scannedTo > head + REORG_RESCAN_DEPTH
-            ) {
-                entry.pass.isTooFar = true;
-                isRejected = true;
-            }
-        }
-    });
-    if (isRejected && cache === ownLogs) {
-        // A wallet's scans may have been built on these.
-        walletLogs = new WeakMap();
-    }
-    return isRejected;
-}
-
-/** Reject our logs that go too far past `head`, which our RPC gave another tab. */
-export const rejectLogsPast = (head) => rejectLogs(ownLogs, head);
-
-let headWatcher = null;
-
-/**
- * Call `watcher(provider, head, isRejected)` for each head that `readHead` reads.
- * `isRejected` says whether it rejected any logs.
- */
-export function watchHeads(watcher) {
-    headWatcher = watcher;
-}
-
-/** What a scan up to a false head fails with, for `repeatScan`. */
-export const headFellBack = () =>
-    Object.assign(
-        new Error(
-            "The RPC's block height went back, so the events could not be read. Try again in a minute."
-        ),
-        { headFellBack: true }
-    );
-
-/** Scans in one load before the last one's result, or error, is final. */
-const MAX_SCANS = 3;
-
-/**
- * Run `scan`, and again, up to MAX_SCANS times in all, while the head it scanned to
- * turns out to have been far too high, or its result has `isOutdated` set. `scan`
- * reads a new head each time. What a scan up to a false head read is not used again.
- */
-export async function repeatScan(scan) {
-    for (let scans = 1; ; scans += 1) {
-        try {
-            const { isOutdated, ...result } = await scan();
-            if (!isOutdated || scans === MAX_SCANS) {
-                return result;
-            }
-        } catch (error) {
-            if (!error.headFellBack || scans === MAX_SCANS) {
-                throw error;
-            }
+export async function readHead(provider, onAnswer = () => {}) {
+    for (let heads = 1; heads <= MAX_HEADS; heads += 1) {
+        const { head, block } = await readWithRetry(provider, async () => {
+            await provider.getNetwork();
+            const head = ethers.BigNumber.from(
+                await provider.send("eth_blockNumber", [])
+            ).toNumber();
+            onAnswer();
+            const shown = Math.max(0, head - REORG_RESCAN_DEPTH);
+            const block = await provider.send("eth_getBlockByNumber", [
+                hexBlock(shown),
+                false,
+            ]);
+            onAnswer();
+            return { head, block };
+        });
+        if (block && head >= LOWEST_HEAD) {
+            return head;
         }
     }
+    throw Object.assign(new Error("The RPC gave no head that it could show."), {
+        code: "SERVER_ERROR",
+    });
 }
 
 export function _resetLogCache() {
@@ -286,10 +232,8 @@ export function _resetLogCache() {
     walletLogs = new WeakMap();
 }
 
-// A pass is { onRange, waiting, stopped, ended, failed, isTooFar, read }. `waiting`
-// holds the passes that wait for this one, and `stopped` what `onRange` threw.
-// `isTooFar` is set once the RPC gives a head far below the one it scans to. `read` is
-// what it has if its last range, or the read of the head before that, got no answer.
+// A pass is { onRange, waiting, stopped, ended, failed }. `waiting` holds the
+// passes that wait for this one, and `stopped` what `onRange` threw.
 
 /** Waits for a pass on behalf of a read that takes its logs as they are. */
 const PLAIN_READ = { waiting: new Set() };
@@ -363,15 +307,14 @@ function dropOldTails(cache, address) {
  * needs: it ends without its logs. One with a failed range is still used until it
  * ends, and whoever waits for it gets its error.
  *
- * Neither can one that went further past `toBlock` than a reorg reaches: that head
- * was another chain's, or bad data, and so may the logs below it be.
+ * Neither can one that went further past `toBlock` than a reorg reaches: the blocks
+ * in between may be gone, or this RPC is too far behind to tell.
  */
 function lastGoodEntry(cache, key, toBlock) {
     let entry = cache.get(key);
     while (
         entry &&
-        (entry.pass.isTooFar ||
-            entry.scannedTo > toBlock + REORG_RESCAN_DEPTH ||
+        (entry.toBlock > toBlock + REORG_RESCAN_DEPTH ||
             (entry.pass.ended ? entry.pass.failed : isAbandoned(entry.pass)))
     ) {
         entry = entry.previous;
@@ -432,46 +375,16 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
         addresses.forEach((address) => dropOldTails(cache, address));
     }
 
-    let started = [];
-    // Only the end of the scan got no answer, so the next one need not start again.
-    // `scannedTo` stays: if that head was false, so may the end of these logs be.
-    const keepWhatWasRead = ({ toBlock, lists }) =>
-        started.forEach((entry, i) =>
-            Object.assign(entry, {
-                toBlock,
-                previous: null,
-                promise: Promise.resolve(lists[i]),
-                pass: {
-                    waiting: new Set(),
-                    ended: true,
-                    isTooFar: pass.isTooFar,
-                },
-            })
-        );
     const events = fetchContractEvents(
         targets,
         toBlock,
         maxSpan,
         pending,
-        // If a scan of ours that a wallet's waits for fails, the wallet's goes on from
-        // what that one had read, from its own, or from the start.
-        (i, error) => {
-            const own = entries[i];
-            if (pending[i] === own) {
-                throw error;
-            }
-            const ours = lastGoodEntry(ownLogs, keys[i], toBlock);
-            return ours?.pass.ended && !(own?.toBlock > ours.toBlock)
-                ? ours
-                : own;
-        },
+        entries,
         pass
     )
         .catch((error) => {
             pass.failed = true;
-            if (pass.read) {
-                keepWhatWasRead(pass.read);
-            }
             throw error;
         })
         .finally(() => {
@@ -480,17 +393,12 @@ function allContractEvents(targets, toBlock, maxSpan, rescanTail, onRange) {
             pass.onRange = null;
             pass.waiting.clear();
         });
-    started = keys.map((key, i) => {
+    const started = keys.map((key, i) => {
         const entry = {
             address: addresses[i],
             fromBlock: targets[i].fromBlock,
             isScan: rescanTail,
             toBlock,
-            // What it is built on may have been read up to a higher head.
-            scannedTo: Math.max(
-                toBlock,
-                ...pending.map((built) => built?.scannedTo ?? 0)
-            ),
             previous: entries[i],
             pass,
         };
@@ -516,15 +424,15 @@ const logsOfEntry = async (entry) => ({
 });
 
 /**
- * Builds on `pending`. If one of those fails, `instead(i, error)` gives the entry to
- * build on in its place, or throws.
+ * Builds on `pending`. If a scan of ours that a wallet's waits for fails, the wallet's
+ * goes on from its own in `entries`, or from the start.
  */
 async function fetchContractEvents(
     targets,
     toBlock,
     maxSpan,
     pending,
-    instead,
+    entries,
     pass
 ) {
     const endIfAbandoned = () => {
@@ -535,7 +443,12 @@ async function fetchContractEvents(
     const { provider } = targets[0].contract;
     const previous = await Promise.all(
         pending.map((entry, i) =>
-            logsOfEntry(entry).catch((error) => logsOfEntry(instead(i, error)))
+            logsOfEntry(entry).catch((error) => {
+                if (entry === entries[i]) {
+                    throw error;
+                }
+                return logsOfEntry(entries[i]);
+            })
         )
     );
     endIfAbandoned();
@@ -556,65 +469,27 @@ async function fetchContractEvents(
         tell(pass, new Set());
         endIfAbandoned();
     };
-    const endIfTooFar = () => {
-        if (pass.isTooFar) {
-            throw headFellBack();
-        }
-    };
-    const read = (ranges) =>
-        readRanges(
-            provider,
-            ranges,
-            (range) => readRange(provider, addresses, range),
-            onAnswer
-        );
-    const listsOf = (logs) =>
-        targets.map(({ contract }, i) => {
-            // Everything at or above scanFrom was just fetched again; keeping the
-            // cached copies too would both resurrect orphaned logs and
-            // double-count the rescanned ones.
-            const kept = previous[i].events.filter(
-                (e) => e.blockNumber < scanFrom
-            );
-            const own =
-                targets.length === 1
-                    ? logs
-                    : logs.filter(
-                          (log) =>
-                              log.address.toLowerCase() ===
-                              contract.address.toLowerCase()
-                      );
-            return kept.concat(decodeLogs(contract, own));
-        });
-
-    if (scanFrom > toBlock) {
-        return listsOf([]);
-    }
-    // The last range is always as long as it can be. Before the head is read below,
-    // the chain can then only have been short of the ranges before it if it has grown
-    // by nearly that much since.
-    const last = [Math.max(scanFrom, toBlock - maxSpan), toBlock];
-    const ranges = blockRanges(scanFrom, last[0] - 1, maxSpan);
-    const logs = await read(ranges);
-    try {
-        // The RPC answers for blocks it does not have with no logs and no error.
-        // After a head that was too high, what those blocks hold later would never be
-        // read. So the last range is asked for only once the chain is known to be
-        // there. Asking for the head after it would not show what it was before.
-        const head = await readHead(provider);
-        pass.isTooFar ||= toBlock > head + REORG_RESCAN_DEPTH;
-        endIfTooFar();
-        onAnswer();
-        const all = logs.concat(await read([last]));
-        // Another read can have been given a lower head meanwhile.
-        endIfTooFar();
-        return listsOf(all);
-    } catch (error) {
-        if (ranges.length > 0 && isTransportFailure(error)) {
-            pass.read = { toBlock: last[0] - 1, lists: listsOf(logs) };
-        }
-        throw error;
-    }
+    const logs = await readRanges(
+        provider,
+        blockRanges(scanFrom, toBlock, maxSpan),
+        (range) => readRange(provider, addresses, range),
+        onAnswer
+    );
+    return targets.map(({ contract }, i) => {
+        // Everything at or above scanFrom was just fetched again; keeping the
+        // cached copies too would both resurrect orphaned logs and double-count
+        // the rescanned ones.
+        const kept = previous[i].events.filter((e) => e.blockNumber < scanFrom);
+        const own =
+            targets.length === 1
+                ? logs
+                : logs.filter(
+                      (log) =>
+                          log.address.toLowerCase() ===
+                          contract.address.toLowerCase()
+                  );
+        return kept.concat(decodeLogs(contract, own));
+    });
 }
 
 function decodeLogs(contract, logs) {

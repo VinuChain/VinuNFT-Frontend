@@ -1251,6 +1251,7 @@ function slowRpc(ms, read, count) {
         const [filter] = params;
         if (method !== "eth_getLogs") {
             await new Promise((resolve) => setTimeout(resolve, ms));
+            if (method === "eth_getBlockByNumber") return { number: filter };
             return method === "eth_blockNumber" ? HEAD : read(method, params);
         }
         const from = Number(filter.fromBlock);
