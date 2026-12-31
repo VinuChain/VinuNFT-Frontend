@@ -84,12 +84,14 @@ export default function Header() {
     const isWrongNetwork =
         chainId !== null && chainId !== config.networks.main.chainId;
 
-    // The alert makes the header taller, and can cover what has the focus.
+    // The alert makes the header taller, and can cover a control that has the
+    // focus. After a page change the whole page has it, from its top (0) or
+    // above, and stays where the visitor scrolled it.
     useLayoutEffect(() => {
         if (!isWrongNetwork) return;
         const node = document.activeElement;
-        const { top, bottom } = node.getBoundingClientRect();
-        if (bottom > 0 && top < window.innerHeight) keepInViewNextFrame(node);
+        const { top } = node.getBoundingClientRect();
+        if (top > 0 && top < window.innerHeight) keepInViewNextFrame(node);
     }, [isWrongNetwork]);
 
     // The wallet picker needs the menu's place, whichever of the page's wallet

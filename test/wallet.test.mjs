@@ -647,6 +647,27 @@ test("an account read that fails after the picker keeps the session", { skip: !h
     }
 });
 
+test("a wrong-network alert that comes late leaves a scrolled page where it is", { skip: !hasBuild }, async () => {
+    const { page, context } = await openPage("/", { chainId: "0x1" });
+    try {
+        await connectWallet(page);
+        await delayWallet(page, "eth_chainId", 1000);
+        await page.locator(".vinunft-header__menu a", { hasText: "Bridge" }).click();
+        await page.locator(".bridge-primary").waitFor();
+        const alert = page.locator(".vinunft-header__network-alert");
+        await alert.waitFor({ state: "detached" });
+        await page.evaluate(() => scrollTo(0, 300));
+        await alert.waitFor();
+        // Past the time in which the page keeps the focus in view.
+        await page.waitForTimeout(500);
+        const at = await page.evaluate(() => scrollY);
+        // The browser may add the height of the alert.
+        assert.ok(at >= 299 && at < 450, `the page is at ${at} px`);
+    } finally {
+        await context.close();
+    }
+});
+
 const pickerOptions = (page) => page.locator(".web3modal-provider-wrapper");
 const walletButton = (page) =>
     page
