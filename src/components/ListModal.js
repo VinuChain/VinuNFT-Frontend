@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
 import {
@@ -6,6 +6,7 @@ import {
     positiveQuantity,
     subtractAmounts,
 } from "../common/amounts";
+import { useSettlementTerms } from "../common/useSettlementTerms";
 import ValidatedInput from "./ValidatedInput";
 import schemas from "../common/schemas";
 import { useTransactionHelper } from "../common/transaction_status";
@@ -20,7 +21,6 @@ import {
 } from "../common/utils";
 import {
     currentWalletProvider,
-    defaultReadProvider,
     useReadProvider,
     useWalletProvider,
 } from "../common/provider";
@@ -28,9 +28,10 @@ import { withTimeout } from "../common/wrap";
 import { ethers } from "ethers";
 import { v1 } from "../common/abi";
 import BridgeShortcut from "./BridgeShortcut";
+import ActionButton from "./ActionButton";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
-import ActionButton from "./ActionButton";
+import SpokenStatus from "./SpokenStatus";
 
 const defaultValues = {
     amount: 1,
@@ -70,11 +71,13 @@ export default function ListModal({
     walletAddress,
     onUpdate,
 }) {
-    // Settlement terms read from the contracts that will perform the split, so
-    // a seller sees what they will actually receive before they list.
-    const [platformFeeBps, setPlatformFeeBps] = useState(null);
-    const [royaltyBps, setRoyaltyBps] = useState(null);
-    const [royaltyReceiver, setRoyaltyReceiver] = useState(null);
+    // Read before the seller lists, so they see what they will receive.
+    const {
+        terms,
+        failed: termsFailed,
+        status: termsStatus,
+        retry: retryTerms,
+    } = useSettlementTerms({ isOpen, nftType, nftId: id });
 
     const nftAddress = config.contractAddresses.v1[nftType];
     const nftABI = v1[nftType];
@@ -103,44 +106,6 @@ export default function ListModal({
     const selectedPaymentTokenSymbol =
         config.tokens[selectedPaymentToken]?.symbol;
 
-    useEffect(() => {
-        let cancelled = false;
-        (async () => {
-            if (!needed || !nftType || id === undefined || id === null) return;
-            try {
-                const marketplace = new ethers.Contract(
-                    config.contractAddresses.v1.marketplace,
-                    ["function platformFeePercentage() view returns (uint16)"],
-                    defaultReadProvider
-                );
-                const nft = new ethers.Contract(
-                    nftAddress,
-                    [
-                        "function royaltyInfo(uint256,uint256) view returns (address,uint256)",
-                    ],
-                    defaultReadProvider
-                );
-                const fee = await marketplace.platformFeePercentage();
-                if (cancelled) return;
-                const [receiver, quoted] = await nft.royaltyInfo(id, 10000);
-                if (cancelled) return;
-                setPlatformFeeBps(Number(fee));
-                setRoyaltyBps(Number(quoted.toString()));
-                setRoyaltyReceiver(receiver);
-            } catch (e) {
-                if (!cancelled) {
-                    // Hide the preview rather than show a figure that may not
-                    // match settlement.
-                    setPlatformFeeBps(null);
-                    setRoyaltyBps(null);
-                }
-            }
-        })();
-        return () => {
-            cancelled = true;
-        };
-    }, [needed, nftType, id, nftAddress]);
-
     // The price field's schema allows 18 decimal places for every token, but
     // the selected token decides how many survive parseUnits. The schema
     // cannot see the selection, so the check lives here, where it does.
@@ -152,9 +117,10 @@ export default function ListModal({
         exceedsTokenDecimals(watchPrice, selectedPaymentToken);
 
     const proceeds = (() => {
-        if (platformFeeBps === null || royaltyBps === null) return null;
+        if (!terms) return null;
         if (!watchPrice || !watchAmount || errors.price || errors.amount)
             return null;
+        const { platformFeeBps, royaltyBps, royaltyReceiver } = terms;
         try {
             const unit = parseTokenAmount(
                 String(watchPrice),
@@ -353,26 +319,37 @@ export default function ListModal({
         limit != null && watchAmount > limit && watchAmount <= balance
             ? warningMessage()
             : null;
-    const listDisabled =
+    // What the dialog still has to read before it can offer to list.
+    const approvalUnknown = approval === "failed" || pending === "late";
+    const checkAgain = () => {
+        if (approvalUnknown) retryApproval();
+        if (termsFailed) retryTerms();
+    };
+    const cannotList =
         limit == null ||
         (!isValid && isDirty) ||
         watchAmount == null ||
         watchAmount > balance ||
         priceTooPrecise;
-
-    if (!isOpen) return <></>;
-
     const action =
         approval === undefined
             ? { label: "Checking your approval..." }
-            : approval === "failed" || pending === "late"
+            : approvalUnknown || termsFailed
             ? {
                   label: "Check again",
-                  name: "Check again for marketplace approval",
-                  onClick: retryApproval,
+                  // The listings can have a "Check again" of their own.
+                  name: `Check again for ${[
+                      approvalUnknown && "marketplace approval",
+                      termsFailed && "fees",
+                  ]
+                      .filter(Boolean)
+                      .join(" and ")}`,
+                  onClick: checkAgain,
               }
             : pending
             ? { label: "Approving Marketplace..." }
+            : !terms
+            ? { label: "Checking the fees..." }
             : !approval
             ? {
                   label: "Approve Marketplace",
@@ -380,8 +357,10 @@ export default function ListModal({
               }
             : {
                   label: "List",
-                  onClick: listDisabled ? undefined : handleSubmit(closeModal),
+                  onClick: cannotList ? undefined : handleSubmit(closeModal),
               };
+
+    if (!isOpen) return <></>;
 
     return (
         <ModalCard
@@ -389,6 +368,7 @@ export default function ListModal({
             onDismiss={() => closeModal(null, null, null)}
         >
             <section className="modal-card-body nft-quantity">
+                <SpokenStatus text={termsStatus} />
                 <p>Balance: {balance?.toString()}</p>
                 <AvailableBalance
                     balance={balance}
@@ -459,7 +439,8 @@ export default function ListModal({
                                 {selectedPaymentTokenSymbol}
                             </li>
                             <li>
-                                Platform fee ({bpsToPercent(platformFeeBps)}
+                                Platform fee (
+                                {bpsToPercent(terms.platformFeeBps)}
                                 %):{" "}
                                 {formatTokenAmount(
                                     proceeds.platformFee.toString(),
@@ -468,7 +449,8 @@ export default function ListModal({
                                 {selectedPaymentTokenSymbol}
                             </li>
                             <li>
-                                Creator royalty ({bpsToPercent(royaltyBps)}
+                                Creator royalty (
+                                {bpsToPercent(terms.royaltyBps)}
                                 %):{" "}
                                 {formatTokenAmount(
                                     proceeds.creatorFee.toString(),
@@ -529,6 +511,15 @@ export default function ListModal({
                         Your approval hasn't been confirmed yet. If your wallet
                         shows a request, answer it there. If it shows neither a
                         request nor a pending approval, reload this page.
+                    </p>
+                ) : (
+                    <></>
+                )}
+                {termsFailed ? (
+                    <p className="notification is-danger mt-4" role="alert">
+                        <b>Error</b>: We couldn't read the platform fee and
+                        creator royalty, so we can't show what you would
+                        receive. Check your connection and try again.
                     </p>
                 ) : (
                     <></>
