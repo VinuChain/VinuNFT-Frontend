@@ -23,7 +23,7 @@ const write = (pending) => {
     try {
         sessionStorage.setItem(KEY, JSON.stringify(pending));
     } catch (e) {
-        // Storage is full or turned off. The page still shows the hash itself.
+        // Storage is full or turned off. The bridge goes on without it.
         console.log(e);
     }
     for (const listener of [...listeners]) listener();

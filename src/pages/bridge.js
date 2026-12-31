@@ -8,6 +8,7 @@ import React, {
 import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
+import { formatError } from "../common/error";
 import {
     forgetPendingBridge,
     onPendingBridges,
@@ -66,7 +67,8 @@ function getErrorMessage(error) {
     if (typeof error === "string") {
         return error;
     }
-    return "Unexpected bridge error";
+    // Wallets reject with plain objects.
+    return formatError(error);
 }
 
 function isWalletAddChainError(error) {
@@ -549,7 +551,15 @@ export default function Bridge({ location }) {
         setLastSubmission(null);
 
         try {
-            await switchToBridgeChain(walletProvider, sourceChain);
+            await switchToBridgeChain(walletProvider, sourceChain).catch(
+                (e) => {
+                    throw new Error(
+                        `The network was not switched, so nothing was sent. ${formatError(
+                            e
+                        )}`
+                    );
+                }
+            );
 
             // ethers refuses a provider made before the switch.
             const provider = createWalletProvider(
@@ -675,9 +685,9 @@ export default function Bridge({ location }) {
             const sendAndWait = async (what, request, onSent = () => {}) => {
                 let timer;
                 let sent = null;
-                let mined = null;
+                let ended = {};
                 try {
-                    mined = await waitForSuccess(
+                    const mined = await waitForSuccess(
                         send(request),
                         provider,
                         (hash) => {
@@ -698,16 +708,21 @@ export default function Bridge({ location }) {
                             );
                         }
                     );
+                    ended = { hash: mined, result: "confirmed" };
                     return mined;
+                } catch (e) {
+                    // The receipt is of what was mined in its place.
+                    ended = {
+                        hash: e?.receipt?.transactionHash ?? sent?.hash,
+                        result: "failed",
+                    };
+                    throw e;
                 } finally {
                     // Once sent, it ends only with a result.
                     if (sent) forgetPendingBridge(sent.hash);
                     if (sent && !isOpen.current) {
-                        storePendingBridge({
-                            ...sent,
-                            hash: mined ?? sent.hash,
-                            result: mined ? "confirmed" : "failed",
-                        });
+                        // Also if its note was dismissed: the result is news.
+                        storePendingBridge({ ...sent, ...ended });
                     }
                     clearTimeout(timer);
                 }
@@ -759,13 +774,18 @@ export default function Bridge({ location }) {
                             spenderNotice ??
                                 "Approving WanBridge token spend..."
                         );
-                        const hash = await sendAndWait("approval", {
-                            to: approveCheck.token,
-                            data: erc20.interface.encodeFunctionData(
-                                "approve",
-                                [approveCheck.to, amount]
-                            ),
-                        });
+                        const hash = await sendAndWait(
+                            amount === 0
+                                ? "reset of an old approval"
+                                : "approval",
+                            {
+                                to: approveCheck.token,
+                                data: erc20.interface.encodeFunctionData(
+                                    "approve",
+                                    [approveCheck.to, amount]
+                                ),
+                            }
+                        );
                         confirmed =
                             amount === 0
                                 ? {

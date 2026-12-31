@@ -117,7 +117,6 @@ async function runBridge(browser, origin, createBody, options = {}) {
         // the wallet prompt — which is what the disclosure test needs.
         chain: options.chain ?? {},
         chainId: options.walletChainId,
-        reject: options.reject,
     });
     await routeOffline(page, origin);
     // Registered after routeOffline: Playwright gives the most recently added
@@ -385,10 +384,25 @@ test(
         try {
             const page = await runBridge(browser, origin, INTO_CREATE_TX, {
                 ...INTO,
-                reject: ["wallet_switchEthereumChain"],
-                beforeSubmit: holdWallet,
+                beforeSubmit: async (page) => {
+                    await holdWallet(page);
+                    await page.evaluate(() => {
+                        const request = window.ethereum.request;
+                        window.ethereum.request = async (call) => {
+                            if (call.method === "wallet_switchEthereumChain") {
+                                // MetaMask rejects with this, and not with an Error.
+                                throw { code: 4001, message: "User rejected the request." };
+                            }
+                            return request(call);
+                        };
+                    });
+                },
             });
-            await waitForBody(page, /User rejected the request/, "the refusal");
+            await waitForBody(
+                page,
+                /The network was not switched, so nothing was sent\. You rejected the request/,
+                "the refusal"
+            );
             assert.deepEqual(await sendsOf(page), []);
             assert.equal(page.seen.createTx, 0);
             assert.equal(await reloads(page, () => switchNetwork(page, "0x38")), true);
@@ -399,8 +413,9 @@ test(
     }
 );
 
-for (const [what, sentBefore, hash] of [
+for (const [what, sentBefore, hash, allowance] of [
     ["approval", 1, `0x${"ab".repeat(31)}00`],
+    ["reset of an old approval", 1, `0x${"ab".repeat(31)}00`, "0x1"],
     ["bridge transaction", 2, BRIDGE_TX_HASH],
 ]) {
     test(
@@ -411,15 +426,25 @@ for (const [what, sentBefore, hash] of [
             const browser = await chromium.launch();
             try {
                 const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
-                    beforeSubmit: (page) =>
-                        page.evaluate((hash) => {
+                    beforeSubmit: async (page) => {
+                        if (allowance) {
+                            await setChainAnswers(page, {
+                                // allowance(address,address)
+                                [`${TOKEN.toLowerCase()}:0xdd62ed3e`]: ethers.utils.hexZeroPad(
+                                    allowance,
+                                    32
+                                ),
+                            });
+                        }
+                        await page.evaluate((hash) => {
                             const request = window.ethereum.request.bind(window.ethereum);
                             window.ethereum.request = async (call) =>
                                 call.method === "eth_getTransactionReceipt" &&
                                 call.params[0] === hash
                                     ? null
                                     : request(call);
-                        }, hash),
+                        }, hash);
+                    },
                 });
                 const asked = [];
                 page.on("dialog", (dialog) => {
@@ -439,7 +464,7 @@ for (const [what, sentBefore, hash] of [
                 assert.deepEqual(asked, ["beforeunload"]);
 
                 const note = page.locator(".notification", {
-                    hasText: `This tab sent ${sentBefore === 1 ? "an" : "a"} ${what} on VinuChain`,
+                    hasText: `This tab sent ${what === "approval" ? "an" : "a"} ${what} on VinuChain`,
                 });
                 await note.waitFor();
                 const bridgeButton = page.locator(".bridge-primary");
@@ -534,7 +559,7 @@ test(
 );
 
 test(
-    "a transaction accepted in the wallet after the user came back is shown, and so is its failure",
+    "a transaction accepted in the wallet after the user came back is shown, and so is what replaced it",
     { skip: !hasBuild },
     async () => {
         const { server, origin } = await startStaticServer();
@@ -543,6 +568,11 @@ test(
             const page = await runBridge(browser, origin, GOOD_CREATE_TX, {
                 beforeSubmit: async (page) => {
                     await holdWallet(page);
+                    await replaceInWallet(
+                        APPROVAL_TX_HASH,
+                        { to: TEST_ACCOUNT, data: "0x", value: "0x0" },
+                        "0x1"
+                    )(page);
                     await page.evaluate(() => {
                         const request = window.ethereum.request;
                         window.ethereum.request = async (call) => {
@@ -565,11 +595,12 @@ test(
                 `${appConfig.blockExplorer.url}/tx/${APPROVAL_TX_HASH}`
             );
 
-            await page.evaluate(() => {
-                window.__chainState.receipt.status = "0x0";
-                window.__held = false;
-            });
+            await page.evaluate(() => (window.__held = false));
             await waitForTextMatch(earlierNote(page), /it failed, or was cancelled or replaced/);
+            assert.equal(
+                await earlierNote(page).locator("a").getAttribute("href"),
+                `${appConfig.blockExplorer.url}/tx/${MINED_HASH}`
+            );
         } finally {
             await browser.close();
             server.close();
