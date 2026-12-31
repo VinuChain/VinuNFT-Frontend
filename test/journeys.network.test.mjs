@@ -143,20 +143,22 @@ async function open({ path = "/nft/?type=text&id=1", answers }, chainId = "0xcf"
     await routeOffline(page, origin, { rpc: walletChainRpc(page) });
     await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
     await connectWallet(page);
-    await page.evaluate(() => {
+    await page.evaluate((connected) => {
         window.__wallet = {};
         const request = window.ethereum.request.bind(window.ethereum);
         window.ethereum.request = async (call) => {
             const { chain, account, afterEstimate } = window.__wallet;
             if (call.method === "eth_chainId" && chain) return chain;
             if (call.method === "eth_accounts" && account) return [account];
+            // Our contracts are not there.
+            if (call.method === "eth_call" && (chain ?? connected) !== "0xcf") return "0x";
             const answer = await request(call);
             if (call.method === "eth_estimateGas" && afterEstimate) {
                 window.__wallet = afterEstimate;
             }
             return answer;
         };
-    });
+    }, chainId);
     return { page, context };
 }
 /** The wallet moves without telling the page, as some do. */
@@ -171,6 +173,48 @@ const assertRefused = async (page, why) => {
     assert.equal(await page.locator('.Toastify__toast a[href*="/tx/"]').count(), 0);
 };
 
+const PNG =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const IMAGE = {
+    path: "/mint/",
+    answers: () => ({}),
+    fill: async (page) => {
+        await page.locator("input.file-input").setInputFiles({
+            name: "art.png",
+            mimeType: "image/png",
+            buffer: Buffer.from(PNG, "base64"),
+        });
+        await page.locator('input[name="title"]').fill("Hello");
+        await page.locator('input[name="description"]').fill("A test");
+        await page.locator('input[name="editionSize"]').fill("1");
+        await page.locator('img[src^="blob:"]').first().waitFor();
+    },
+    click: (page) => page.locator("button", { hasText: /Mint|Upload/ }).click(),
+};
+
+for (const [where, chainId, to, why] of [
+    ["another network", ELSEWHERE, {}, /on another network\. Switch it to VinuChain and try again/],
+    ["another account", "0xcf", { account: OTHER_ACCOUNT }, /on another account/],
+]) {
+    test(
+        `an image mint asks a wallet on ${where} for no upload signature`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context } = await open(IMAGE, chainId);
+            try {
+                await IMAGE.fill(page);
+                await moveWallet(page, to);
+                await IMAGE.click(page);
+                await assertRefused(page, why);
+                const asked = (await walletCalls(page)).map(({ method }) => method);
+                assert.ok(!asked.includes("personal_sign"), `${asked}`);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
 for (const [name, action] of Object.entries(ACTIONS)) {
     test(
         `${name}: a wallet connected on another network is never asked to send`,
@@ -181,7 +225,7 @@ for (const [name, action] of Object.entries(ACTIONS)) {
                 await action.fill(page);
                 const before = await estimates(page);
                 await action.click(page);
-                await assertRefused(page, /on another network\. Switch it to VinuChain/);
+                await assertRefused(page, /on another network\. Switch it to VinuChain and try again/);
                 // An estimate there fails for reasons that mislead.
                 assert.equal(await estimates(page), before);
             } finally {
@@ -199,7 +243,7 @@ for (const [name, action] of Object.entries(ACTIONS)) {
                 await action.fill(page);
                 await moveWallet(page, { afterEstimate: { chain: ELSEWHERE } });
                 await action.click(page);
-                await assertRefused(page, /on another network\. Switch it to VinuChain/);
+                await assertRefused(page, /on another network\. Switch it to VinuChain and try again/);
 
                 await moveWallet(page, {});
                 // Some dialogs close on the click, and some stay open.
