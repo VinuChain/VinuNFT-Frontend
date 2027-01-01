@@ -2790,19 +2790,14 @@ test("an open Buy dialog distinguishes missing seller balances from zero", { ski
 // new one. `older` and `newer` say how each ends; the older one ends last.
 async function overlapCreatorReads(page, older, newer) {
     const authorOf = ethers.utils.id("authorOf(uint256)").slice(0, 10);
-    // Buy can show before the page has read anything through this wallet. Wait
-    // until it has, and has asked the wallet nothing more for half a second.
-    await page.waitForFunction((selector) => {
-        const calls = window.__walletCalls;
-        const now = performance.now();
-        if (window.__callsSeen?.count !== calls.length) {
-            window.__callsSeen = { count: calls.length, at: now };
-        }
-        return (
-            now - window.__callsSeen.at >= 500 &&
-            calls.some(({ params }) => params?.[0]?.data?.startsWith(selector))
-        );
-    }, authorOf);
+    // Buy can show while the page still reads through the public RPC.
+    await page.waitForFunction(
+        (selector) =>
+            window.__walletCalls.some(({ params }) =>
+                params?.[0]?.data?.startsWith(selector)
+            ),
+        authorOf
+    );
     await setChainAnswers(
         page,
         buyFixture({
@@ -2817,25 +2812,22 @@ async function overlapCreatorReads(page, older, newer) {
             const original = wallet.request.bind(wallet);
             const released = new Promise((r) => (window.__release = r));
             window.__creatorReads = [];
-            // The old provider is idle now, so the first network check after
-            // the change is the new one's. Hold that check until the older
-            // read is out, so the older read goes first.
-            let olderIsOut;
-            let newNetwork = new Promise((r) => (olderIsOut = r));
-            wallet.request = async (args) => {
-                if (args.method === "eth_chainId" && newNetwork) {
-                    const held = newNetwork;
-                    newNetwork = null;
-                    await held;
+            let markOlderSent;
+            const olderSent = new Promise((r) => (markOlderSent = r));
+            const request = async (args, read) => {
+                // Keep the old reader in place until its creator read is out.
+                if (read === 1 && args.method === "eth_chainId") {
+                    await olderSent;
                 }
                 const data = args.params?.[0]?.data ?? "";
-                const read = window.__creatorReads.length;
-                if (!data.startsWith(selector) || read >= ends.length) {
+                if (!data.startsWith(selector) || window.__creatorReads[read]) {
                     return original(args);
                 }
-                window.__creatorReads.push("sent");
-                olderIsOut();
-                if (read === 0) await released;
+                window.__creatorReads[read] = "sent";
+                if (read === 0) {
+                    markOlderSent();
+                    await released;
+                }
                 try {
                     if (ends[read] === "succeeds") return await original(args);
                     throw Object.assign(new Error("Internal JSON-RPC error."), {
@@ -2850,8 +2842,19 @@ async function overlapCreatorReads(page, older, newer) {
                     );
                 }
             };
-            for (const handler of wallet._events.accountsChanged) {
-                handler([account]);
+            // Both providers use the same wallet. Ethers binds sendAsync at
+            // construction, so only the provider made by accountsChanged uses
+            // it. The existing provider calls wallet.request on each read.
+            delete wallet.request;
+            wallet.sendAsync = (args, done) =>
+                request(args, 1).then((result) => done(null, { result }), done);
+            try {
+                for (const handler of wallet._events.accountsChanged) {
+                    handler([account]);
+                }
+            } finally {
+                delete wallet.sendAsync;
+                wallet.request = (args) => request(args, 0);
             }
         },
         [authorOf, TEST_ACCOUNT, [older, newer]]
