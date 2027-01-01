@@ -642,6 +642,9 @@ test(
                 returns: [TEST_ACCOUNT],
             }))
         );
+        // Just above the two logs, so a full scan is a few ranges and not 125.
+        const head = 3100100;
+        for (const { blockNumber } of logs) assert.ok(parseInt(blockNumber, 16) <= head);
         const context = await browser.newContext();
         try {
             const owned = (page, id) =>
@@ -675,6 +678,7 @@ test(
                 const page = await context.newPage();
                 await routeOffline(page, origin, {
                     rpc: {
+                        eth_blockNumber: ethers.utils.hexValue(head),
                         eth_call: (body) => answerCall(calls, body),
                         eth_getLogs: (body) => answerLogs(logs, body),
                     },

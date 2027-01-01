@@ -133,26 +133,23 @@ jobs:
         with:
           path: ~/.cache/chromium-packages
           key: ${{ steps.packages.outputs.cache-primary-key }}
-      # Four shards side by side, one per CPU of the runner. Every shard runs to
-      # its end even if another fails, and any failure fails the step. On a cancel
-      # or a timeout the runner signals only this script and kills it 10 seconds
-      # later, so the script stops the shards and their browsers itself.
+      # Six workers take slices of the test files from one queue. All of them run
+      # to the end even if one fails, and any failure fails the step. So does a
+      # test that did not run exactly once. On a cancel or a timeout the runner
+      # signals only this script and kills it 10 seconds later, so the script
+      # stops the workers and their browsers itself.
       - name: Verify rendered pages, mobile layout and accessibility basics
         id: rendered
         if: ${{ !cancelled() && steps.public.outcome == 'success' && steps.chromium.outcome == 'success' }}
         timeout-minutes: 10
         run: |
-          set -m # every shard gets a process group of its own
-          shards=4
-          pids=()
+          set -m # the workers get a process group of their own
           stop() {
             trap '' INT TERM
-            # The signal can land between starting a shard and noting its pid.
-            [[ " ${pids[*]} " == *" $! "* ]] || pids+=($!)
             for signal in INT KILL; do
-              kill -s "$signal" -- "${pids[@]/#/-}" 2>/dev/null || true
+              kill -s "$signal" -- "-$!" 2>/dev/null || true
               for ((t = 0; t < 8; t++)); do
-                kill -0 -- "${pids[@]/#/-}" 2>/dev/null || break
+                kill -0 -- "-$!" 2>/dev/null || break
                 sleep 0.5
               done
             done
@@ -160,17 +157,10 @@ jobs:
             exit 130
           }
           trap stop INT TERM
-          for ((i = 0; i < shards; i++)); do
-            node scripts/rendered-shards.mjs "$i" "$shards" > "$RUNNER_TEMP/rendered-$i.log" 2>&1 &
-            pids+=($!)
-          done
-          bad=0
-          for i in "${!pids[@]}"; do
-            wait "${pids[$i]}" || { echo "::error::rendered shard $((i + 1))/$shards failed"; bad=1; }
-          done
-          exit "$bad"
+          node scripts/rendered-shards.mjs "$RUNNER_TEMP" &
+          wait "$!"
       # Its own step, so the output is there after a timeout or a cancel too.
-      - name: Output of the rendered checks, shard by shard
+      - name: Output of the rendered checks, worker by worker
         if: always() && steps.rendered.outcome != 'skipped'
         timeout-minutes: 1
         run: cat "$RUNNER_TEMP"/rendered-?.log
