@@ -2789,6 +2789,15 @@ test("an open Buy dialog distinguishes missing seller balances from zero", { ski
 // A wallet change reads the creator twice: through the old provider, then the
 // new one. `older` and `newer` say how each ends; the older one ends last.
 async function overlapCreatorReads(page, older, newer) {
+    const authorOf = ethers.utils.id("authorOf(uint256)").slice(0, 10);
+    // Buy can show before the page reads through this wallet at all.
+    await page.waitForFunction(
+        (selector) =>
+            window.__walletCalls.some(({ params }) =>
+                params?.[0]?.data?.startsWith(selector)
+            ),
+        authorOf
+    );
     await setChainAnswers(
         page,
         buyFixture({
@@ -2803,9 +2812,9 @@ async function overlapCreatorReads(page, older, newer) {
             const original = wallet.request.bind(wallet);
             const released = new Promise((r) => (window.__release = r));
             window.__creatorReads = [];
-            // The new provider asks for its network before the page reads
-            // through it. Held until the older read is out, so that one is
-            // always first.
+            // The first network check after the change is the new provider's:
+            // the old one asks again only once the page has redrawn. Held
+            // until the older read is out, so that one goes first.
             let olderIsOut;
             let newNetwork = new Promise((r) => (olderIsOut = r));
             wallet.request = async (args) => {
@@ -2840,11 +2849,7 @@ async function overlapCreatorReads(page, older, newer) {
                 handler([account]);
             }
         },
-        [
-            ethers.utils.id("authorOf(uint256)").slice(0, 10),
-            TEST_ACCOUNT,
-            [older, newer],
-        ]
+        [authorOf, TEST_ACCOUNT, [older, newer]]
     );
     await page.waitForFunction(() => window.__creatorReads[1] === "ended");
     assert.equal(
