@@ -2803,13 +2803,24 @@ async function overlapCreatorReads(page, older, newer) {
             const original = wallet.request.bind(wallet);
             const released = new Promise((r) => (window.__release = r));
             window.__creatorReads = [];
+            // The new provider asks for its network before the page reads
+            // through it. Held until the older read is out, so that one is
+            // always first.
+            let olderIsOut;
+            let newNetwork = new Promise((r) => (olderIsOut = r));
             wallet.request = async (args) => {
+                if (args.method === "eth_chainId" && newNetwork) {
+                    const held = newNetwork;
+                    newNetwork = null;
+                    await held;
+                }
                 const data = args.params?.[0]?.data ?? "";
                 const read = window.__creatorReads.length;
                 if (!data.startsWith(selector) || read >= ends.length) {
                     return original(args);
                 }
                 window.__creatorReads.push("sent");
+                olderIsOut();
                 if (read === 0) await released;
                 try {
                     if (ends[read] === "succeeds") return await original(args);
