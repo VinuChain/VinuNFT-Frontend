@@ -2790,14 +2790,19 @@ test("an open Buy dialog distinguishes missing seller balances from zero", { ski
 // new one. `older` and `newer` say how each ends; the older one ends last.
 async function overlapCreatorReads(page, older, newer) {
     const authorOf = ethers.utils.id("authorOf(uint256)").slice(0, 10);
-    // Buy can show before the page reads through this wallet at all.
-    await page.waitForFunction(
-        (selector) =>
-            window.__walletCalls.some(({ params }) =>
-                params?.[0]?.data?.startsWith(selector)
-            ),
-        authorOf
-    );
+    // Buy can show before the page has read anything through this wallet. Wait
+    // until it has, and has asked the wallet nothing more for half a second.
+    await page.waitForFunction((selector) => {
+        const calls = window.__walletCalls;
+        const now = performance.now();
+        if (window.__callsSeen?.count !== calls.length) {
+            window.__callsSeen = { count: calls.length, at: now };
+        }
+        return (
+            now - window.__callsSeen.at >= 500 &&
+            calls.some(({ params }) => params?.[0]?.data?.startsWith(selector))
+        );
+    }, authorOf);
     await setChainAnswers(
         page,
         buyFixture({
@@ -2812,9 +2817,9 @@ async function overlapCreatorReads(page, older, newer) {
             const original = wallet.request.bind(wallet);
             const released = new Promise((r) => (window.__release = r));
             window.__creatorReads = [];
-            // The first network check after the change is the new provider's:
-            // the old one asks again only once the page has redrawn. Held
-            // until the older read is out, so that one goes first.
+            // The old provider is idle now, so the first network check after
+            // the change is the new one's. Hold that check until the older
+            // read is out, so the older read goes first.
             let olderIsOut;
             let newNetwork = new Promise((r) => (olderIsOut = r));
             wallet.request = async (args) => {
