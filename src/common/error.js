@@ -1,10 +1,30 @@
-import { atom } from "recoil";
+import { atom, DefaultValue, selector } from "recoil";
 import { OTHER_ACCOUNT } from "./sendGuard";
 
-// Null, a message, or what `asLastingError` returns.
-const standardErrorState = atom({
+// Recoil 0.5 can miss a repeated string when a redraw overlaps the clear.
+// Record each change when it is written. The clear and the next failure can
+// share a batch, so a reader may never see the empty state in between.
+const errorReportState = atom({
+    key: "standardErrorReport",
+    default: { error: null, sequence: 0, page: null },
+});
+
+// Callers still read and compare null, a string or a lasting error. A read
+// that leaves the current error alone must not announce it again.
+const standardErrorState = selector({
     key: "standardError",
-    default: null,
+    get: ({ get }) => get(errorReportState).error,
+    set: ({ get, set }, value) => {
+        const error = value instanceof DefaultValue ? null : value;
+        const current = get(errorReportState);
+        if (error === current.error) return;
+        set(errorReportState, {
+            page: current.page,
+            error,
+            sequence: current.error ? current.sequence : current.sequence + 1,
+        });
+    },
+    cachePolicy_UNSTABLE: { eviction: "most-recent" },
 });
 
 /**
@@ -256,6 +276,7 @@ const formatError = (e) => {
 export {
     asLastingError,
     asReadError,
+    errorReportState,
     formatError,
     isLastingError,
     isTokenExistenceError,

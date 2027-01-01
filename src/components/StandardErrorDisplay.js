@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
-import { isLastingError, standardErrorState } from "../common/error";
+import { errorReportState, isLastingError } from "../common/error";
 import { keepInViewNextFrame } from "../common/keepInView";
 
 function PageError({ message, onClose }) {
@@ -123,28 +123,38 @@ function PageError({ message, onClose }) {
 }
 
 export default function StandardErrorDisplay() {
-    const [standardError, setStandardError] =
-        useRecoilState(standardErrorState);
+    const [report, setReport] = useRecoilState(errorReportState);
+    const { error, sequence } = report;
+    const lasting = isLastingError(error);
+    const [page] = useState(() => ({}));
 
-    // An error of the last page, which is not about this one.
-    const [left, setLeft] = useState(() =>
-        isLastingError(standardError) ? null : standardError
-    );
+    // A read on the old page can fail after this page renders, right up to
+    // its cleanup. Claim the banner after cleanup and before this page's
+    // reads start. Only lasting errors cross that boundary.
     useEffect(() => {
-        if (left) setStandardError((now) => (now === left ? null : now));
-    }, []);
-    useEffect(() => {
-        if (!standardError) setLeft(null);
-    }, [standardError]);
+        setReport((now) => {
+            if (now.page === page) return now;
+            return {
+                ...now,
+                page,
+                error: isLastingError(now.error) ? now.error : null,
+            };
+        });
+    }, [page, setReport]);
 
-    return standardError && standardError !== left ? (
+    // A lasting error keeps its own identity when the page changes.
+    const close = () =>
+        setReport((now) =>
+            now === report || (lasting && now.error === error)
+                ? { ...now, error: null }
+                : now
+        );
+
+    return error && (lasting || report.page === page) ? (
         <PageError
-            message={
-                isLastingError(standardError)
-                    ? standardError.message
-                    : standardError
-            }
-            onClose={() => setStandardError(null)}
+            key={sequence}
+            message={lasting ? error.message : error}
+            onClose={close}
         />
     ) : (
         <></>
