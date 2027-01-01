@@ -8,7 +8,7 @@
  * package.json's `verify:rendered` stays the single source of truth: the file
  * list and the node flags are read from it, never copied here.
  *
- * First each file lists its tests (rendered-slice.mjs), without running them.
+ * First each file lists its top-level tests (rendered-slice.mjs) without running them.
  * Then the workers take slices of the files from one queue until it is empty.
  * At the end, every listed test must have run exactly once and passed. The run
  * fails if not, whatever the reason.
@@ -106,6 +106,8 @@ const timesEach = (names) => {
     return times;
 };
 
+const total = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
 /**
  * What went wrong with `file`, one text per problem. `listed` has the name and
  * the place of its tests. `ended` has, for each of its slices, the `exit` ("0"
@@ -151,7 +153,9 @@ export function findProblems(file, listed, ended) {
     );
     for (const [name, got] of ran) {
         const want = positions.has(name) ? 1 : 0;
-        if (want !== got) problems.push(`ran ${got} times, not ${want}: ${nameAndPlace(name)}`);
+        if (want !== got) {
+            problems.push(`ran ${total(got, "time")}, not ${want}: ${nameAndPlace(name)}`);
+        }
     }
     // Together, because a process that ends early takes its other tests with it.
     const lost = [...positions.keys()].filter((name) => !ran.has(name));
@@ -171,6 +175,8 @@ export function parseReport(text) {
             const row = JSON.parse(line);
             if (
                 typeof row?.name !== "string" ||
+                (row.source !== undefined && typeof row.source !== "string") ||
+                (row.at !== undefined && typeof row.at !== "string") ||
                 typeof row.nested !== "boolean" ||
                 typeof row.passed !== "boolean" ||
                 typeof row.skipped !== "boolean"
@@ -292,6 +298,7 @@ async function main([logs, ...rest]) {
             const { file, index, of } = slice;
             const at = join(temp, basename(file));
             const report = `${at}-${index}.jsonl`;
+            const registrationError = `${at}-${index}.error`;
             writeSync(outputs[worker], `\n# ${file}, slice ${index + 1}/${of}\n`);
             const exit = await runNode(
                 [
@@ -303,11 +310,16 @@ async function main([logs, ...rest]) {
                     `--test-reporter-destination=${report}`,
                     file,
                 ],
-                { RENDERED_LIST: `${at}.json`, RENDERED_SLICE: `${index}/${of}` },
+                {
+                    RENDERED_LIST: `${at}.json`,
+                    RENDERED_SLICE: `${index}/${of}`,
+                    RENDERED_REGISTRATION_ERROR: registrationError,
+                },
                 outputs[worker]
             );
             try {
-                ended.push({ ...slice, exit, tests: parseReport(readIfWritten(report)) });
+                const problem = exit === "0" ? undefined : readIfWritten(registrationError);
+                ended.push({ ...slice, exit, problem, tests: parseReport(readIfWritten(report)) });
             } catch (error) {
                 const problem = `could not read the report: ${error.message}`;
                 ended.push({ ...slice, exit, tests: [], problem });
@@ -327,7 +339,6 @@ async function main([logs, ...rest]) {
         const failed = Object.keys(problems).length;
         const count = Object.values(listed).flat().length;
         const subtests = ended.flatMap(({ tests }) => tests.filter((one) => one.nested));
-        const total = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
         console.log(
             failed
                 ? `The rendered checks failed in ${failed} of ${total(files.length, "file")}.`

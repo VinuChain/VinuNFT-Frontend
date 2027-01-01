@@ -189,15 +189,17 @@ add up to 44 minutes; the job's limit of 50 leaves 6 for the checkout, the setup
 and the cache steps. `verify:rendered` is cut into slices, and six workers run
 them on the same runner, against the build that job just made.
 `scripts/rendered-shards.mjs` reads the file list and flags from the
-`verify:rendered` script. It first lists every test and at the end fails unless
-each of them ran exactly once and passed. A new test file that needs the build
-goes in the `verify:rendered` script. `test/renderedShards.test.mjs` fails if it
-  is missing. Write the tests in such a file as `test("name", ...)`. Give each
-  top-level test a unique name within the file, including cases in a loop, and
-  register them in the same order on every run. Use `t.test` for subtests.
-  The hooks `before`, `after` and `afterEach` work too. Everything else
-from `node:test` is an error in CI, such as `describe`, `test.only`, `test.skip`
-and `test.todo`, and so is a skipped test.
+`verify:rendered` script. It lists the top-level tests before running them and
+fails unless each runs exactly once and passes. Subtests run inside their parent.
+The script checks them as Node reports them. Any failure, skip or todo fails CI.
+
+Add each new test file that needs the build to the `verify:rendered` script.
+`test/renderedShards.test.mjs` fails if it is missing. Write top-level tests as
+`test("name", ...)`. Give each one a unique name within the file, including cases
+in a loop, and register them in the same order on every run. Use `t.test` for
+subtests. The hooks `before`, `after` and `afterEach` work too. Other imports
+from `node:test`, such as `describe`, and calls to `test.only`, `test.skip` or
+`test.todo` fail CI.
 
 `yarn test` runs every `test/*.test.js` and `test/*.test.mjs` file.
 

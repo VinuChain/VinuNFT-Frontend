@@ -97,6 +97,23 @@ test("a report that was cut off keeps the tests before the cut", () => {
     assert.deepEqual(parseReport(""), []);
 });
 
+const badLocations = {
+    badSource: { name: "damaged", nested: false, passed: true, skipped: false, source: 42 },
+    badPlace: {
+        name: "damaged",
+        nested: false,
+        passed: false,
+        skipped: false,
+        at: { toString: null },
+    },
+};
+
+for (const [name, row] of Object.entries(badLocations)) {
+    test(`a complete report with an invalid location is rejected (${name})`, () => {
+        assert.throws(() => parseReport(JSON.stringify(row) + "\n"), /invalid test result/);
+    });
+}
+
 /** Run the script in a project of its own, with these test files. */
 function runFixtures(files, env) {
     const dir = mkdtempSync(join(tmpdir(), "rendered-shards-"));
@@ -154,7 +171,29 @@ test("each process must register the whole list, even the other slice's last tes
     });
     assert.equal(run.status, 1);
     assert.match(run.lines[0], /^::error::test\/short\.test\.mjs.*slice 1\/2/);
-    assert.match(run.log, /registered 15 of 16/);
+    const detail = "registered 15 of 16 tests. First missing test: case 15 (test/short.test.mjs:3)";
+    assert.ok(run.log.includes(detail), run.log);
+    assert.ok(run.lines[0].includes(detail), run.lines[0]);
+});
+
+test("a slice that omits its only test identifies it by name and line", () => {
+    const run = runFixtures({
+        single: 'if (!process.env.RENDERED_SLICE) test("only case", () => {});',
+    });
+    assert.equal(run.status, 1);
+    const detail = "registered 0 of 1 test. First missing test: only case (test/single.test.mjs:2)";
+    assert.ok(run.log.includes(detail), run.log);
+    assert.ok(run.lines[0].includes(detail), run.lines[0]);
+});
+
+test("the count for one run of an unlisted test uses the singular", () => {
+    const run = runFixtures({
+        extra: 'import { createRequire } from "node:module";\n' +
+            'test("listed", () => {});\n' +
+            'if (process.env.RENDERED_SLICE) createRequire(import.meta.url)("node:test")("extra", () => {});',
+    });
+    assert.equal(run.status, 1);
+    assert.equal(run.lines[0], "::error::test/extra.test.mjs%0A  ran 1 time, not 0: extra");
 });
 
 test("two slices cannot swap results and still pass", () => {
@@ -206,17 +245,20 @@ test("damaged lists give one error per file and leave healthy files running", ()
     assert.match(run.lines.at(-2), /failed in 4 of 5 files/);
 });
 
+// Move the open destination aside so the reporter cannot overwrite part of
+// the replacement row and turn a bad field into a JSON syntax error.
+const damageReport = (line) =>
+    'import { renameSync, writeFileSync } from "node:fs";\n' +
+    'test("damaged", () => {\n' +
+    '    const report = process.env.RENDERED_LIST.replace(/\\.json$/, "-0.jsonl");\n' +
+    '    renameSync(report, report + ".original");\n' +
+    '    writeFileSync(report, ' + JSON.stringify(line + "\n") + ');\n' +
+    '});';
+
 test("bad complete report lines fail only their own file", () => {
-    const damage = (line) =>
-        'import { writeFileSync } from "node:fs";\n' +
-        'test("damaged", () => {\n' +
-        '    const report = process.env.RENDERED_LIST.replace(/\\.json$/, "-0.jsonl");\n' +
-        // Leave complete bad lines past the end of the reporter's first write.
-        '    writeFileSync(report, (' + JSON.stringify(line + "\n") + ').repeat(1024));\n' +
-        '});';
     const run = runFixtures({
-        broken: damage("{"),
-        invalid: damage("null"),
+        broken: damageReport("{"),
+        invalid: damageReport("null"),
         healthy: 'test("still runs", () => {});',
     });
     assert.equal(run.status, 1);
@@ -226,6 +268,22 @@ test("bad complete report lines fail only their own file", () => {
     assert.match(run.log, /ok 1 - still runs/);
     assert.match(run.lines.at(-2), /failed in 2 of 3 files/);
 });
+
+for (const [name, row] of Object.entries(badLocations)) {
+    test(`an invalid location fails only the file that reported it (${name})`, () => {
+        const run = runFixtures({
+            damaged: damageReport(JSON.stringify(row)),
+            healthy: 'test("still runs", () => {});',
+        });
+        assert.equal(run.status, 1, run.lines.join("\n"));
+        assert.deepEqual(run.lines.filter((s) => s.startsWith("::error::")), [
+            "::error::test/damaged.test.mjs%0A  slice 1/1 could not read the report: invalid test result" +
+                "%0A  no result: damaged (test/damaged.test.mjs:3)",
+        ], run.stderr);
+        assert.match(run.log, /ok 1 - still runs/);
+        assert.match(run.lines.at(-2), /failed in 1 of 2 files/);
+    });
+}
 
 test("a run whose tests all ran once and passed says so, with their output in the logs", () => {
     const { status, lines, log, stderr } = runFixtures({
@@ -302,7 +360,11 @@ test("a run fails with one error for each file, which says what is wrong and whe
         ],
         loses: [
             `test("kept", () => {}); if (${listing}) test("lost", () => {});`,
-            ["slice 1/1 ended with 1", "no result: lost (test/loses.test.mjs:2)"],
+            [
+                "slice 1/1 registered 1 of 2 tests. First missing test: lost (test/loses.test.mjs:2)",
+                "slice 1/1 ended with 1",
+                "no result: lost (test/loses.test.mjs:2)",
+            ],
         ],
         adds: [
             `test("known", () => {}); if (!(${listing})) test("new", () => {});`,
@@ -321,7 +383,9 @@ test("a run fails with one error for each file, which says what is wrong and whe
         shrinks: [
             `for (let i = 0; i < (${listing} ? 16 : 1); i++) test("t" + i, () => {});`,
             [
+                "slice 1/2 registered 1 of 16 tests. First missing test: t1 (test/shrinks.test.mjs:2)",
                 "slice 1/2 ended with 1",
+                "slice 2/2 registered 1 of 16 tests. First missing test: t1 (test/shrinks.test.mjs:2)",
                 "slice 2/2 ended with 1",
                 /^no result: t1 \(test\/shrinks\.test\.mjs:2\), t2 .*, t3 .* and 12 more$/,
             ],
