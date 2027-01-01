@@ -17,6 +17,7 @@ import {
     answerCall,
     appConfig,
     chainAnswers,
+    addSafePal,
     connectWallet,
     holdNetwork,
     installMockWallet,
@@ -657,7 +658,7 @@ test(
 
             await connect.click();
             await page
-                .locator("text=Connect to your MetaMask Wallet")
+                .locator(".vinunft-wallet__status.is-connected")
                 .first()
                 .waitFor({ timeout: CONDITION_TIMEOUT });
         } finally {
@@ -1901,6 +1902,7 @@ for (const [label, viewport] of [
                 await connect.waitFor();
                 assert.equal(await coveredBy(connect), null);
 
+                await addSafePal(page);
                 await connect.click();
                 const wallets = await walletsInReach(page);
                 assert.equal(await burger.getAttribute("aria-expanded"), "false");
@@ -3517,7 +3519,7 @@ test(
             await toggle.waitFor({ state: "detached" });
             assert.ok(
                 await error
-                    .locator(".delete")
+                    .locator(".message-body")
                     .evaluate((node) => node === document.activeElement)
             );
         } finally {
@@ -4059,6 +4061,7 @@ for (const { toasts = 1, ...viewport } of [
                 }
                 if (inMenu) await burger.click();
                 if (viewport.width < 560) await menuLinksInReach(page);
+                await addSafePal(page);
                 await page
                     .locator("button", { hasText: "Change Wallet" })
                     .first()

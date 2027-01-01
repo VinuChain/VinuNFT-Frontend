@@ -10,16 +10,10 @@ test("the same provider object is the same wallet", () => {
     assert.equal(isSameWallet(injected, injected), true);
 });
 
-test("two Frame wrappers are the same wallet, because Web3Modal rebuilds Frame on every pick", () => {
-    // Comparing objects alone made re-picking Frame skip the account picker.
-    assert.equal(isSameWallet({ isFrameNative: true }, { isFrameNative: true }), true);
-});
-
 test("different wallets, or no wallet before, are not the same wallet", () => {
     const metaMask = { isMetaMask: true };
     const safePal = { isSafePal: true };
     assert.equal(isSameWallet(safePal, metaMask), false);
-    assert.equal(isSameWallet({ isFrameNative: true }, metaMask), false);
     assert.equal(isSameWallet(metaMask, undefined), false);
     assert.equal(isSameWallet(undefined, undefined), false);
 });
@@ -30,9 +24,6 @@ test("a picker result applies to the session it was opened from, or this wallet'
     assert.equal(pickerResultApplies(session, session, wallet), true);
     // An account switch made in the picker rebuilds the provider for the same wallet.
     assert.equal(pickerResultApplies({ provider: wallet }, session, wallet), true);
-    // Frame: the session wraps the previous Frame wrapper, the picker the new one.
-    const frameSession = { provider: { isFrameNative: true } };
-    assert.equal(pickerResultApplies(frameSession, frameSession, { isFrameNative: true }), true);
 });
 
 test("a picker result does not apply after a disconnect or once another wallet took over", () => {

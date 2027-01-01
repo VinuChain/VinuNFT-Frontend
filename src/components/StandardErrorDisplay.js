@@ -1,6 +1,6 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRecoilState } from "recoil";
-import { standardErrorState } from "../common/error";
+import { isLastingError, standardErrorState } from "../common/error";
 import { keepInViewNextFrame } from "../common/keepInView";
 
 function PageError({ message, onClose }) {
@@ -8,7 +8,6 @@ function PageError({ message, onClose }) {
     const body = useRef(null);
     const text = useRef(null);
     const toggle = useRef(null);
-    const closeButton = useRef(null);
     const cameFrom = useRef(null);
     const [isOpen, setOpen] = useState(false);
     const [isLong, setLong] = useState(false);
@@ -24,7 +23,7 @@ function PageError({ message, onClose }) {
         const measure = () => {
             const more = text.current.offsetHeight > body.current.clientHeight;
             if (!more && toggle.current === document.activeElement) {
-                closeButton.current.focus();
+                body.current.focus();
             }
             setLong(more);
         };
@@ -113,7 +112,6 @@ function PageError({ message, onClose }) {
                 ) : null}
                 <button
                     type="button"
-                    ref={closeButton}
                     tabIndex={0}
                     className="delete"
                     aria-label="Close the error"
@@ -128,9 +126,24 @@ export default function StandardErrorDisplay() {
     const [standardError, setStandardError] =
         useRecoilState(standardErrorState);
 
-    return standardError ? (
+    // An error of the last page, which is not about this one.
+    const [left, setLeft] = useState(() =>
+        isLastingError(standardError) ? null : standardError
+    );
+    useEffect(() => {
+        if (left) setStandardError((now) => (now === left ? null : now));
+    }, []);
+    useEffect(() => {
+        if (!standardError) setLeft(null);
+    }, [standardError]);
+
+    return standardError && standardError !== left ? (
         <PageError
-            message={standardError}
+            message={
+                isLastingError(standardError)
+                    ? standardError.message
+                    : standardError
+            }
             onClose={() => setStandardError(null)}
         />
     ) : (

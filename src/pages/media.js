@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import { Header } from "../components";
+import StandardErrorDisplay from "../components/StandardErrorDisplay";
 import { mediaAssets } from "../common/mediaAssets";
 
 import "bulma/css/bulma.min.css";
@@ -75,6 +76,7 @@ export default function Media() {
                 />
             </Helmet>
             <Header />
+            <StandardErrorDisplay />
             <main className="media-kit-page">
                 <section className="media-kit-hero">
                     <p className="media-kit-hero__eyebrow">Brand & Media Kit</p>

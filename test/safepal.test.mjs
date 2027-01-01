@@ -17,7 +17,7 @@ const provider = (flags = {}) => {
     };
 };
 
-// Each shape was reproduced on production as a modal offering only Frame.
+// Each shape was reproduced on production as a picker without SafePal.
 test("finds SafePal on its own namespace with window.ethereum absent", () => {
     const sp = provider({ isSafePal: true });
     assert.equal(findSafePalProvider({ safepalProvider: sp }), sp);

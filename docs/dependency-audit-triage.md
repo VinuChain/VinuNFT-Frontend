@@ -127,7 +127,7 @@ build.
   build resolves neither, so it is not in the browser bundle. The functions in
   `src/api/` load it through ethers but never open a `WebSocketProvider`.
 
-### `eth-provider` — 5
+### `eth-provider` — 5 (removed on 2027-01-01, see the end)
 
 `ws` high x2 + moderate x1, `cookiejar` moderate x1 (via `xhr2-cookies`), `uuid`
 moderate x1. All are the Node transport half of the package; the browser build
@@ -145,11 +145,11 @@ route parameter and no API response ever reaches a Babel compile. Both criticals
 are closed as of 2026-09-14: `@babel/traverse` now resolves to 7.29.8 in the
 same range.
 
-### `uuid` moderate x2 (`react-tooltip`, `eth-provider`)
+### `uuid` moderate x2 (`react-tooltip`, and `eth-provider` until 2027-01-01)
 
 Missing buffer bounds check in v3/v5/v6 **when `buf` is provided**. Nothing in
-`src/` calls `uuid`; both callers use v4 with no `buf`. The fix is uuid 11, well
-outside both packages' declared ranges.
+`src/` calls `uuid`; the callers use v4 with no `buf`. The fix is uuid 11, well
+outside their declared ranges.
 
 ### `@babel/runtime` moderate x2 (`@geoffcox/react-splitter`, uninstalled 2026-12-25, and `gatsby-plugin-react-helmet`)
 
@@ -563,3 +563,15 @@ confirmed both versions. Neither package added a dependency.
 
 The same check then counted 9 low, 23 moderate, 22 high and 0 critical
 entries. The manifest and audit limits are unchanged.
+
+## 2027-01-01: `eth-provider` removed
+
+`eth-provider` was there only for the wallet picker's Frame option. That option
+connected to `127.0.0.1:1248`. The content security policy has blocked that
+since #3 (June 2026), so the option no longer worked on the site. Frame's
+browser extension is an injected wallet and connects like MetaMask, without the
+package.
+
+`ethereum-provider`, `oboe`, `http-https`, `xhr2-cookies` and `cookiejar` went
+with it. No open advisory was on these, so the counts and the baseline stay as
+they are. `ws` and `uuid` stay for their other parents.

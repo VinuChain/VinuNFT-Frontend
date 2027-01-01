@@ -4,9 +4,9 @@
  * Web3Modal v1's only injected entry reads `window.ethereum`, and SafePal is
  * often not there. Its extension installed but not set as the default wallet
  * leaves MetaMask on `window.ethereum` and SafePal only on
- * `window.safepalProvider` — reproduced on production as a modal offering
- * nothing but Frame. So SafePal gets its own `custom-safepal` entry, bound to
- * the SafePal provider wherever it was found.
+ * `window.safepalProvider` — reproduced on production, where the picker then
+ * left SafePal out. So SafePal gets its own `custom-safepal` entry, bound to the
+ * SafePal provider wherever it was found.
  */
 
 // SafePal's mark, as shipped by RainbowKit's safepalWallet (MIT).

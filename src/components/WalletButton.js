@@ -8,10 +8,11 @@ import {
     useWalletProvider,
 } from "../common/provider";
 import config from "../config";
-import ethProvider from "eth-provider";
-import { useRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
+import { useSetRecoilState } from "recoil";
+import { toast } from "react-toastify";
+import { asLastingError, standardErrorState } from "../common/error";
 import { safePalProviderOptions } from "../common/safepal";
+import { isFocusInView, keepInViewNextFrame } from "../common/keepInView";
 import { useReturnFocus } from "../common/returnFocus";
 import { enterWalletPicker } from "../common/walletPickerKeyboard";
 import { replaceWalletSubscription } from "../common/walletSubscription";
@@ -21,6 +22,23 @@ import {
     requestAccountPicker,
 } from "../common/accountPicker";
 
+const NO_WALLET =
+    "No wallet found. Get one at metamask.io or safepal.com, then reload. " +
+    "On a phone, open this page in the wallet's app.";
+
+const NOT_CONNECTED =
+    "That wallet did not connect. Unlock it, look for a request that is " +
+    "already open in it, then try again.";
+
+// What Web3Modal rejects with when the visitor closes the picker.
+const PICKER_CLOSED = "Modal closed by user";
+
+// A page can have two of these buttons, and a wallet can take its time. One that
+// answers late does not replace a wallet that was chosen, and connected, since.
+let attempts = 0;
+let connectedAttempt = 0;
+let disconnects = 0;
+
 /**
  * Where the page drops the button once a wallet is connected, `focusAfter` is a
  * ref to what gets its focus.
@@ -28,9 +46,24 @@ import {
 export default function WalletButton({ focusAfter }) {
     const [, setReadProvider] = useReadProvider();
     const [walletProvider, setWalletProvider] = useWalletProvider();
-    const [, setStandardError] = useRecoilState(standardErrorState);
+    const setStandardError = useSetRecoilState(standardErrorState);
 
     const button = useReturnFocus(focusAfter);
+
+    const clearOwnError = () =>
+        setStandardError((error) =>
+            [NO_WALLET, NOT_CONNECTED].includes(error?.message) ? null : error
+        );
+
+    // Once the last one has left the page, so that the same words are announced
+    // again. The error can cover the button that was just pressed.
+    const showError = (message, isNeeded = () => true) =>
+        setTimeout(() => {
+            if (!isNeeded()) return;
+            const inView = isFocusInView() ? document.activeElement : null;
+            setStandardError(asLastingError(message));
+            if (inView) keepInViewNextFrame(inView);
+        });
 
     // The picker is outside the page, so it would stay open on the next one.
     // Two addresses share a page, and going between them leaves this in place.
@@ -43,12 +76,6 @@ export default function WalletButton({ focusAfter }) {
             leavePage();
         };
     }, []);
-
-    const providerOptions = {
-        frame: {
-            package: ethProvider,
-        },
-    };
 
     /**
      * Read through the wallet only while it is on VinuChain; otherwise keep the
@@ -85,9 +112,24 @@ export default function WalletButton({ focusAfter }) {
             currentTarget.focus({ preventScroll: true });
         }
 
-        // The wallet the page is using now, if any. Picking it again below is a
-        // request for a different account of it.
-        const previousWallet = walletProvider?.provider;
+        const attempt = ++attempts;
+        const connectedBefore = connectedAttempt;
+        const disconnectsBefore = disconnects;
+        const walletBefore = currentWalletProvider()?.provider;
+        clearOwnError();
+
+        // SafePal is added per click: it is often only on
+        // window.safepalProvider, which Web3Modal's injected entry never
+        // reads. See common/safepal.js.
+        const providerOptions = safePalProviderOptions();
+        const hasWallet =
+            window.ethereum ||
+            window.web3 ||
+            Object.keys(providerOptions).length > 0;
+        if (!hasWallet) {
+            showError(NO_WALLET);
+            return;
+        }
 
         // Web3Modal v1 appends a new #WEB3_CONNECT_MODAL_ID container every time
         // it is constructed but renders into the first one in the document, so
@@ -100,43 +142,79 @@ export default function WalletButton({ focusAfter }) {
         const web3Modal = new Web3Modal({
             network: config.networks.main.chainId,
             cacheProvider: false,
-            // SafePal is added per click: it is often only on
-            // window.safepalProvider, which Web3Modal's injected entry never
-            // reads. See common/safepal.js.
-            providerOptions: {
-                ...providerOptions,
-                ...safePalProviderOptions(),
-            },
+            providerOptions,
             disableInjectedProvider: false,
         });
         // Force to prompt wallet selection
         web3Modal.clearCachedProvider();
 
         let wallet;
+        let hasPicker;
+        let isNewWallet;
+        let newProvider;
 
         try {
-            const connecting = web3Modal.connect();
-            // With a single wallet to offer it connects without a picker.
-            if (web3Modal.show)
-                picker.current = enterWalletPicker(currentTarget, focusAfter);
-            wallet = await connecting;
+            try {
+                const connecting = web3Modal.connect();
+                // With a single wallet to offer it connects without a picker.
+                hasPicker = web3Modal.show;
+                if (hasPicker)
+                    picker.current = enterWalletPicker(
+                        currentTarget,
+                        focusAfter
+                    );
+                wallet = await connecting;
+            } finally {
+                picker.current?.leave();
+                picker.current = null;
+            }
+            // Picking the wallet that the page is using is a request for a
+            // different account of it. Not if it left since, even if it came
+            // back just before it answered.
+            isNewWallet = !(
+                disconnects === disconnectsBefore &&
+                isSameWallet(wallet, walletBefore) &&
+                isSameWallet(wallet, currentWalletProvider()?.provider)
+            );
+            newProvider = createWalletProvider(wallet);
+            if (isNewWallet) {
+                // Some wallets answer the request without an account, e.g.
+                // while they are locked.
+                const [account] = await newProvider.listAccounts();
+                if (!account) throw new Error("The wallet gave no account");
+                // ethers keeps to the first network it saw, and the wallet can
+                // have moved while it was asked.
+                newProvider = createWalletProvider(wallet, account);
+            }
         } catch (e) {
-            if (e?.message) {
-                setStandardError(formatError(e));
-            } else {
-                // Some wallets reject the promise without actually throwing an error.
-                // In this situation we fail silently.
-                console.log(e);
+            // Web3Modal drops the wallet's own error, so there is no reason to
+            // give.
+            console.log(e);
+            if (e !== PICKER_CLOSED) {
+                // Not once a newer choice has connected. Without a picker both
+                // presses asked the same wallet, so either one is enough.
+                showError(
+                    NOT_CONNECTED,
+                    () =>
+                        !currentWalletProvider() ||
+                        (hasPicker
+                            ? connectedAttempt < attempt
+                            : connectedAttempt === connectedBefore)
+                );
             }
             return;
-        } finally {
-            picker.current?.leave();
-            picker.current = null;
         }
+        if (connectedAttempt > attempt && currentWalletProvider()) return;
+        // Pressed twice, a wallet can answer both requests.
+        const isAnnounced =
+            connectedAttempt !== connectedBefore &&
+            isSameWallet(wallet, currentWalletProvider()?.provider);
+        connectedAttempt = attempt;
 
         setStandardError(null);
 
         const handleDisconnect = () => {
+            disconnects++;
             setWalletProvider(null);
             restoreDefaultReadProvider();
         };
@@ -171,6 +249,8 @@ export default function WalletButton({ focusAfter }) {
                 }
             }
             if (current.length > 0) {
+                // An error beside a connected wallet is about another one.
+                if (!currentWalletProvider()) clearOwnError();
                 setWalletProvider(regeneratedProvider);
                 await readThrough(regeneratedProvider);
             } else {
@@ -207,8 +287,7 @@ export default function WalletButton({ focusAfter }) {
         // user can see, so re-picking it would change nothing. Ask it for its
         // account picker; see common/accountPicker.js. A different wallet has
         // just been through its own connection prompt instead.
-        const newProvider = createWalletProvider(wallet);
-        if (isSameWallet(wallet, previousWallet)) {
+        if (!isNewWallet) {
             const session = currentWalletProvider();
             await requestAccountPicker(wallet);
             // The picker can also end the connection: the user may remove this
@@ -231,6 +310,15 @@ export default function WalletButton({ focusAfter }) {
         }
 
         setWalletProvider(newProvider);
+        // The menu of a narrow page is closed by now, with the button in it.
+        // The bridge page says it in its form.
+        const isInSight =
+            focusAfter?.current ||
+            document.querySelector(".vinunft-header .vinunft-wallet__button")
+                ?.offsetParent;
+        if (isNewWallet && !isAnnounced && !isInSight) {
+            toast.success("Wallet connected", { position: "bottom-right" });
+        }
         await readThrough(newProvider);
     };
 

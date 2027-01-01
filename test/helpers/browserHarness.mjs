@@ -800,17 +800,24 @@ export const waitForHydration = (page) =>
     );
 
 /**
- * Pick the injected wallet in Web3Modal. In a browser with touch events, or a
- * phone's user agent, it connects an injected wallet without showing its
- * picker, so the picker is optional.
+ * Add SafePal beside the injected wallet, so that Connect Wallet has a choice to
+ * offer and opens the picker. With one wallet it connects at once.
  */
-export async function pickInjectedWallet(page) {
-    const picker = page.locator("text=Connect to your MetaMask Wallet").first();
-    await picker
-        .waitFor({ state: "visible", timeout: 2000 })
-        .then(() => picker.click())
-        .catch(() => {});
-}
+export const addSafePal = (page) =>
+    page.evaluate(() => {
+        window.__safePalCalls = 0;
+        window.safepalProvider = {
+            isSafePal: true,
+            on() {},
+            removeListener() {},
+            async request(call) {
+                // The page also asks for the network, at any time.
+                if (call.method === "eth_requestAccounts") window.__safePalCalls++;
+                await window.__safePalWaits;
+                return window.ethereum.request(call);
+            },
+        };
+    });
 
 /**
  * What lies on top of a node, or null for itself. It looks at the middle, or
@@ -868,7 +875,7 @@ export async function holdNetwork(page) {
     return () => page.evaluate(() => window.__answerNetwork());
 }
 
-/** Drive the Web3Modal picker through to the injected wallet. */
+/** Connect the injected wallet, the only one there is. */
 export async function connectWallet(page) {
     // The button is in the server HTML, so it is visible before it works.
     await waitForHydration(page);
@@ -886,7 +893,6 @@ export async function connectWallet(page) {
         await page.waitForTimeout(250);
     }
     await connect.click();
-    await pickInjectedWallet(page);
     // The status dot is driven by the provider the app stores on connection,
     // so it is the app's own account of being connected rather than a guess at
     // how long that takes. The chain id lands one render later, and a caller

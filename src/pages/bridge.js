@@ -8,6 +8,7 @@ import React, {
 import { ethers } from "ethers";
 import { Helmet } from "react-helmet";
 import { Header, WalletButton } from "../components";
+import StandardErrorDisplay from "../components/StandardErrorDisplay";
 import { formatError, isTransportFailure } from "../common/error";
 import {
     forgetPendingBridge,
@@ -901,6 +902,7 @@ export default function Bridge({ location }) {
                 />
             </Helmet>
             <Header />
+            <StandardErrorDisplay />
             <main className="bridge-page">
                 <section className="bridge-hero">
                     <div>

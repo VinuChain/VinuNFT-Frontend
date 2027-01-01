@@ -4,16 +4,10 @@ const UNSUPPORTED = new Set([4200, -32601]);
 /**
  * Whether Web3Modal handed back the wallet the page is already using.
  *
- * Injected wallets and SafePal come back as the same provider object. Frame
- * does not: Web3Modal builds a fresh eth-provider wrapper on every pick and
- * marks it isFrameNative, so two Frame wrappers are the same wallet as well.
+ * Injected wallets and SafePal come back as the same provider object.
  */
 export function isSameWallet(next, previous) {
-    if (!next || !previous) return false;
-    return (
-        next === previous ||
-        (next.isFrameNative === true && previous.isFrameNative === true)
-    );
+    return Boolean(next) && next === previous;
 }
 
 /**

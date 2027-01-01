@@ -8,7 +8,7 @@ import { ethers } from "ethers";
 import { Header } from "../components";
 import { Helmet } from "react-helmet";
 import { useRecoilState } from "recoil";
-import { formatError, standardErrorState } from "../common/error";
+import { asReadError, formatError, standardErrorState } from "../common/error";
 import StandardErrorDisplay from "../components/StandardErrorDisplay";
 
 import "bulma/css/bulma.min.css";
@@ -26,7 +26,7 @@ export default function Home() {
 
     const increment = 5;
 
-    async function preparePage() {
+    async function preparePage(isCurrent) {
         const textContract = new ethers.Contract(
             config.contractAddresses.v1.text,
             v1.text,
@@ -44,12 +44,16 @@ export default function Home() {
             setLastTextNFTId(newLastTextNFTId.toNumber());
             setLastImageNFTId(newLastImageNFTId.toNumber());
         } catch (e) {
-            setStandardError(formatError(e));
+            if (isCurrent()) setStandardError(asReadError(formatError(e)));
         }
     }
 
     useEffect(() => {
-        preparePage();
+        let current = true;
+        preparePage(() => current);
+        return () => {
+            current = false;
+        };
     }, []);
 
     const getMoreIds = (count) => {

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Header } from "../components";
+import StandardErrorDisplay from "../components/StandardErrorDisplay";
 
 import config from "../config";
 import { v1 } from "../common/abi";
@@ -116,6 +117,7 @@ export default function Activity() {
     return (
         <>
             <Header />
+            <StandardErrorDisplay />
             <div className="is-flex is-justify-content-center">
                 <div
                     className="px-6 is-flex is-flex-direction-column is-justify-content-center"

@@ -1,10 +1,25 @@
 import { atom } from "recoil";
 import { OTHER_ACCOUNT } from "./sendGuard";
 
+// Null, a message, or what `asLastingError` returns.
 const standardErrorState = atom({
     key: "standardError",
     default: null,
 });
+
+/**
+ * A page error that still matters on the next page, such as a mint whose result
+ * is not known. Any other one goes when the visitor leaves its page.
+ */
+const asLastingError = (message) => ({ message });
+
+const isLastingError = (error) => typeof error?.message === "string";
+
+/**
+ * For `setStandardError`: a page that could not read something says so, but not
+ * in place of an error that came along.
+ */
+const asReadError = (message) => (now) => isLastingError(now) ? now : message;
 
 const isTokenExistenceError = (e) => {
     // Each wallet formats errors differently, so we need a general method
@@ -239,7 +254,10 @@ const formatError = (e) => {
 };
 
 export {
+    asLastingError,
+    asReadError,
     formatError,
+    isLastingError,
     isTokenExistenceError,
     isTransportFailure,
     standardErrorState,
