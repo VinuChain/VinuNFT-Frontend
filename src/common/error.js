@@ -6,7 +6,7 @@ import { OTHER_ACCOUNT } from "./sendGuard";
 // share a batch, so a reader may never see the empty state in between.
 const errorReportState = atom({
     key: "standardErrorReport",
-    default: { error: null, sequence: 0 },
+    default: { error: null, sequence: 0, page: null },
 });
 
 // Callers still read and compare null, a string or a lasting error. A read
@@ -19,6 +19,7 @@ const standardErrorState = selector({
         const current = get(errorReportState);
         if (error === current.error) return;
         set(errorReportState, {
+            page: current.page,
             error,
             sequence: current.error ? current.sequence : current.sequence + 1,
         });

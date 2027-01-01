@@ -125,23 +125,36 @@ function PageError({ message, onClose }) {
 export default function StandardErrorDisplay() {
     const [report, setReport] = useRecoilState(errorReportState);
     const { error, sequence } = report;
-    const clear = (which) =>
-        setReport((now) => (now === which ? { ...now, error: null } : now));
+    const lasting = isLastingError(error);
+    const [page] = useState(() => ({}));
 
-    // Hide only the previous page's report. This page can fail with exactly
-    // the same words before the clear has been drawn.
-    const [left] = useState(() =>
-        error && !isLastingError(error) ? report : null
-    );
+    // A read on the old page can fail after this page renders, right up to
+    // its cleanup. Claim the banner after cleanup and before this page's
+    // reads start. Only lasting errors cross that boundary.
     useEffect(() => {
-        if (left) clear(left);
-    }, []);
+        setReport((now) => {
+            if (now.page === page) return now;
+            return {
+                ...now,
+                page,
+                error: isLastingError(now.error) ? now.error : null,
+            };
+        });
+    }, [page, setReport]);
 
-    return error && report !== left ? (
+    // A lasting error keeps its own identity when the page changes.
+    const close = () =>
+        setReport((now) =>
+            now === report || (lasting && now.error === error)
+                ? { ...now, error: null }
+                : now
+        );
+
+    return error && (lasting || report.page === page) ? (
         <PageError
             key={sequence}
-            message={isLastingError(error) ? error.message : error}
-            onClose={() => clear(report)}
+            message={lasting ? error.message : error}
+            onClose={close}
         />
     ) : (
         <></>

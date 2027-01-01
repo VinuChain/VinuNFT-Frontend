@@ -2218,6 +2218,28 @@ const refuseReads = (page, ...selectors) =>
         };
     }, selectors);
 
+// Keep the item's edition-size read in flight until the test answers it.
+const holdSupply = (page) =>
+    page.evaluate((supply) => {
+        const wallet = window.ethereum;
+        const request = wallet.request.bind(wallet);
+        const pending = new Promise((resolve) => {
+            window.__answerSupply = () => resolve(true);
+            window.__rejectSupply = () => resolve(false);
+        });
+        wallet.request = async (args) => {
+            if (args.params?.[0]?.data?.startsWith(supply)) {
+                window.__supplyRequested = true;
+                if (await pending) return "0x" + "6".padStart(64, "0");
+                window.__supplyFailed = true;
+                throw Object.assign(new Error("Internal JSON-RPC error."), {
+                    code: -32603,
+                });
+            }
+            return request(args);
+        };
+    }, selectorOf("totalSupply(uint256)"));
+
 const expectNewAlert = async (page, error, first, message) => {
     await page.waitForFunction(() => window.__failedDuringClear);
     await page.waitForFunction((node) => !node.isConnected, first);
@@ -2294,21 +2316,7 @@ test(
             // A slow edition-size read redraws the page as the buyer tries
             // again. The listing check fails before a toast or a wallet prompt.
             const listing = selectorOf("getListing(address,uint256,uint256)");
-            await page.evaluate((supply) => {
-                const wallet = window.ethereum;
-                const request = wallet.request.bind(wallet);
-                const pending = new Promise(
-                    (resolve) => (window.__answerSupply = resolve)
-                );
-                wallet.request = async (args) => {
-                    if (args.params?.[0]?.data?.startsWith(supply)) {
-                        window.__supplyRequested = true;
-                        await pending;
-                        return "0x" + "6".padStart(64, "0");
-                    }
-                    return request(args);
-                };
-            }, selectorOf("totalSupply(uint256)"));
+            await holdSupply(page);
             await connectWallet(page);
             await page.waitForFunction(() => window.__supplyRequested);
             const error = page.locator(ERROR_BANNER);
@@ -2367,6 +2375,76 @@ test(
             await page.evaluate(() => window.___navigate("/"));
             await page.getByRole("heading", { name: "Latest NFTs" }).waitFor();
             await expectNewAlert(page, error, first, message);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a late item read cannot show an error on the media page before cleanup",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        try {
+            const answers = nftPageAnswers();
+            await installMockWallet(page, {
+                chain: { blockNumber: BLOCK, answers },
+            });
+            await routeOffline(page, origin, {
+                rpc: {
+                    eth_blockNumber: BLOCK,
+                    eth_call: (body) => answerCall(answers, body),
+                },
+            });
+            await page.goto(`${origin}/nft/?type=text&id=1`);
+            await holdSupply(page);
+            await connectWallet(page);
+            await page.waitForFunction(() => window.__supplyRequested);
+            await page.getByText("No mint event found").waitFor();
+            const error = page.locator(ERROR_BANNER);
+            assert.equal(await error.count(), 0);
+
+            // Reject the old read after the media page commits but before
+            // React runs the previous page's cleanup. Watch even for a flash.
+            await page.evaluate(() => {
+                window.__alerts = 0;
+                new MutationObserver((changes) => {
+                    for (const { addedNodes } of changes) {
+                        for (const node of addedNodes) {
+                            const body = ".standard-error-body";
+                            if (node.matches?.(body) || node.querySelector?.(body)) {
+                                window.__alerts++;
+                            }
+                        }
+                    }
+                }).observe(document, { subtree: true, childList: true });
+                const post = MessagePort.prototype.postMessage;
+                let time = performance.now();
+                performance.now = () => (time += 2);
+                MessagePort.prototype.postMessage = function (data, ...rest) {
+                    if (data === null && document.querySelector(".media-kit-page")) {
+                        delete performance.now;
+                        MessagePort.prototype.postMessage = post;
+                        window.__rejectSupply();
+                        setTimeout(() => post.call(this, data, ...rest), 0);
+                        return;
+                    }
+                    post.call(this, data, ...rest);
+                };
+                window.___navigate("/media/");
+            });
+            await page.waitForFunction(() => window.__supplyFailed);
+            // Media fills in its asset URLs in its mount effect. Wait for
+            // that redraw, which follows cleanup and the banner's own effect.
+            await page.waitForFunction(() =>
+                document
+                    .querySelector(".media-kit-card input")
+                    ?.value.startsWith(location.origin)
+            );
+            assert.equal(await page.evaluate(() => window.__alerts), 0);
+            assert.equal(await error.count(), 0);
         } finally {
             await context.close();
         }
