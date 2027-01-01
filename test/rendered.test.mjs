@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ethers } from "ethers";
 import {
     coveredBy,
     walletsInReach,
@@ -25,6 +26,9 @@ import {
     walletCalls,
     sends,
     nftPageAnswers,
+    walletChainRpc,
+    footerButton,
+    openModal,
 } from "./helpers/browserHarness.mjs";
 
 const ROUTES = [
@@ -2149,6 +2153,182 @@ async function openMint({ network, reason, fails = true, ...viewport }) {
     await page.evaluate(() => scrollTo(0, 0));
     return { page, context, mint, error };
 }
+
+// Reproduce the lost banner in #177. The page redraws while clearing its
+// error. The same failure arrives after that commit's effects have requested
+// the clear, but before React has drawn it. A later redraw can mask the loss.
+const repeatDuringClear = (submit, listing = null) =>
+    submit.evaluate((button, listing) => {
+        const wallet = window.ethereum;
+        const request = wallet.request.bind(wallet);
+        const post = MessagePort.prototype.postMessage;
+        let time = performance.now();
+        let tasks = 0;
+        let resume;
+        let ready;
+        const paused = new Promise((resolve) => (ready = resolve));
+
+        // React 18 posts null to continue after its 5 ms turn. Advancing the
+        // clock per read makes it yield between callbacks even on a fast CPU.
+        // After the submit commits, let the effects run and hold the redraw.
+        performance.now = () => (time += 2);
+        MessagePort.prototype.postMessage = function (data, ...rest) {
+            const send = () => post.call(this, data, ...rest);
+            const submitted = listing
+                ? !button.isConnected
+                : button.textContent === "Uploading...";
+            if (data === null && submitted && ++tasks === 2) {
+                resume = send;
+                ready();
+            } else {
+                send();
+            }
+        };
+        wallet.request = async (args) => {
+            const failing = listing
+                ? args.params?.[0]?.data?.startsWith(listing)
+                : args.method === "eth_sendTransaction";
+            if (failing) {
+                await paused;
+                delete performance.now;
+                MessagePort.prototype.postMessage = post;
+                wallet.request = request;
+                // Let the failure reach the page before the next redraw.
+                setTimeout(resume, 0);
+            }
+            return request(args);
+        };
+        button.click();
+        if (listing) window.__answerSupply();
+    }, listing);
+
+const expectNewAlert = async (page, error, first, message) => {
+    await page.waitForFunction((node) => !node.isConnected, first);
+    await error.waitFor({ timeout: CONDITION_TIMEOUT });
+    assert.equal(await error.locator('[role="alert"]').innerText(), message);
+};
+
+test(
+    "a second wallet refusal still announces the mint error while it clears",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, mint, error } = await openMint({
+            width: 375,
+            height: 553,
+        });
+        try {
+            // The estimate is the form's last unrelated redraw.
+            await page.getByText("Estimated network fee").waitFor();
+            const first = await error.locator('[role="alert"]').elementHandle();
+            const message = await first.innerText();
+            assert.match(message, /rejected the request/i);
+            await repeatDuringClear(mint);
+            await page.locator(".Toastify__toast").nth(1).waitFor();
+            await mint.waitFor();
+            await expectNewAlert(page, error, first, message);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a second listing check failure still announces the buy error while it clears",
+    { skip: !hasBuild },
+    async () => {
+        const seller = ethers.utils.getAddress(
+            "0x00000000000000000000000000000000000d1ea5"
+        );
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        try {
+            await installMockWallet(page, {
+                chain: {
+                    blockNumber: BLOCK,
+                    answers: {
+                        ...nftPageAnswers({
+                            listings: [
+                                {
+                                    paymentToken: "wvc",
+                                    price: "3.125",
+                                    seller,
+                                    amount: 4,
+                                },
+                            ],
+                            balances: { [seller]: 10 },
+                            approvals: { [seller]: true },
+                            allowance: ethers.constants.MaxUint256,
+                        }),
+                        ...chainAnswers([
+                            {
+                                to: "wvc",
+                                fn: "balanceOf",
+                                args: [TEST_ACCOUNT],
+                                returns: [ethers.constants.WeiPerEther.mul(100)],
+                            },
+                        ]),
+                    },
+                },
+            });
+            await routeOffline(page, origin, { rpc: walletChainRpc(page) });
+            await page.goto(`${origin}/nft/?type=text&id=1`);
+
+            // A slow edition-size read redraws the page as the buyer tries
+            // again. The listing check fails before a toast or a wallet prompt.
+            const selector = (fn) => ethers.utils.id(fn).slice(0, 10);
+            const listing = selector("getListing(address,uint256,uint256)");
+            await page.evaluate((supply) => {
+                const wallet = window.ethereum;
+                const request = wallet.request.bind(wallet);
+                const pending = new Promise(
+                    (resolve) => (window.__answerSupply = resolve)
+                );
+                wallet.request = async (args) => {
+                    if (args.params?.[0]?.data?.startsWith(supply)) {
+                        window.__supplyRequested = true;
+                        await pending;
+                        return "0x" + "6".padStart(64, "0");
+                    }
+                    return request(args);
+                };
+            }, selector("totalSupply(uint256)"));
+            await connectWallet(page);
+            await page.waitForFunction(() => window.__supplyRequested);
+            const error = page.locator(ERROR_BANNER);
+            const openBuy = async () => {
+                await openModal(page, /^Buy$/);
+                const buy = footerButton(page);
+                await waitForTextMatch(buy, /^Buy$/);
+                await waitUntil(() => buy.isEnabled(), { label: "Buy" });
+                return buy;
+            };
+            const buy = await openBuy();
+            await buy.evaluate((button, listing) => {
+                const wallet = window.ethereum;
+                const request = wallet.request.bind(wallet);
+                wallet.request = async (args) => {
+                    if (args.params?.[0]?.data?.startsWith(listing)) {
+                        throw Object.assign(new Error("Internal JSON-RPC error."), {
+                            code: -32603,
+                        });
+                    }
+                    return request(args);
+                };
+                button.click();
+            }, listing);
+            await waitForTextMatch(error, /Could not check the listing before buying/);
+            const first = await error.locator('[role="alert"]').elementHandle();
+            const message = await first.innerText();
+            await repeatDuringClear(await openBuy(), listing);
+            await page.getByText(/Edition size:\s*6/).waitFor();
+            await expectNewAlert(page, error, first, message);
+            assert.equal(await page.locator(".Toastify__toast").count(), 0);
+            assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
 
 /** Wait past keepInView's 200 ms and for WebKit's later scroll to settle.
  * The timer also fires if the browser stops sending frames. */

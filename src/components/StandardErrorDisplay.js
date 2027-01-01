@@ -1,6 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useRecoilState } from "recoil";
-import { isLastingError, standardErrorState } from "../common/error";
+import { useRecoilValue, useSetRecoilState } from "recoil";
+import {
+    errorReportState,
+    isLastingError,
+    standardErrorState,
+} from "../common/error";
 import { keepInViewNextFrame } from "../common/keepInView";
 
 function PageError({ message, onClose }) {
@@ -123,8 +127,8 @@ function PageError({ message, onClose }) {
 }
 
 export default function StandardErrorDisplay() {
-    const [standardError, setStandardError] =
-        useRecoilState(standardErrorState);
+    const { error: standardError } = useRecoilValue(errorReportState);
+    const setStandardError = useSetRecoilState(standardErrorState);
 
     // An error of the last page, which is not about this one.
     const [left, setLeft] = useState(() =>

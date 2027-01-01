@@ -1,10 +1,20 @@
-import { atom } from "recoil";
+import { atom, selector } from "recoil";
 import { OTHER_ACCOUNT } from "./sendGuard";
 
 // Null, a message, or what `asLastingError` returns.
 const standardErrorState = atom({
     key: "standardError",
     default: null,
+});
+
+// Recoil 0.5 can miss a repeated string if a redraw overlaps the clear.
+// The banner needs a new value for the next report, even for the same text.
+// Keep only the latest result so clearing evicts the previous report. Callers
+// still read and compare the original string or lasting error in the atom.
+const errorReportState = selector({
+    key: "standardErrorReport",
+    get: ({ get }) => ({ error: get(standardErrorState) }),
+    cachePolicy_UNSTABLE: { eviction: "most-recent" },
 });
 
 /**
@@ -256,6 +266,7 @@ const formatError = (e) => {
 export {
     asLastingError,
     asReadError,
+    errorReportState,
     formatError,
     isLastingError,
     isTokenExistenceError,
