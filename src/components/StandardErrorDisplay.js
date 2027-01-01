@@ -1,10 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useRecoilValue, useSetRecoilState } from "recoil";
-import {
-    errorReportState,
-    isLastingError,
-    standardErrorState,
-} from "../common/error";
+import { useRecoilState } from "recoil";
+import { errorReportState, isLastingError } from "../common/error";
 import { keepInViewNextFrame } from "../common/keepInView";
 
 function PageError({ message, onClose }) {
@@ -127,28 +123,25 @@ function PageError({ message, onClose }) {
 }
 
 export default function StandardErrorDisplay() {
-    const { error: standardError } = useRecoilValue(errorReportState);
-    const setStandardError = useSetRecoilState(standardErrorState);
+    const [report, setReport] = useRecoilState(errorReportState);
+    const { error, sequence } = report;
+    const clear = (which) =>
+        setReport((now) => (now === which ? { ...now, error: null } : now));
 
-    // An error of the last page, which is not about this one.
-    const [left, setLeft] = useState(() =>
-        isLastingError(standardError) ? null : standardError
+    // Hide only the previous page's report. This page can fail with exactly
+    // the same words before the clear has been drawn.
+    const [left] = useState(() =>
+        error && !isLastingError(error) ? report : null
     );
     useEffect(() => {
-        if (left) setStandardError((now) => (now === left ? null : now));
+        if (left) clear(left);
     }, []);
-    useEffect(() => {
-        if (!standardError) setLeft(null);
-    }, [standardError]);
 
-    return standardError && standardError !== left ? (
+    return error && report !== left ? (
         <PageError
-            message={
-                isLastingError(standardError)
-                    ? standardError.message
-                    : standardError
-            }
-            onClose={() => setStandardError(null)}
+            key={sequence}
+            message={isLastingError(error) ? error.message : error}
+            onClose={() => clear(report)}
         />
     ) : (
         <></>

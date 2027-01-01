@@ -2157,8 +2157,8 @@ async function openMint({ network, reason, fails = true, ...viewport }) {
 // Reproduce the lost banner in #177. The page redraws while clearing its
 // error. The same failure arrives after that commit's effects have requested
 // the clear, but before React has drawn it. A later redraw can mask the loss.
-const repeatDuringClear = (submit, listing = null) =>
-    submit.evaluate((button, listing) => {
+const holdDuringClear = (trigger, read = null) =>
+    trigger.evaluate((node, read) => {
         const wallet = window.ethereum;
         const request = wallet.request.bind(wallet);
         const post = MessagePort.prototype.postMessage;
@@ -2170,14 +2170,14 @@ const repeatDuringClear = (submit, listing = null) =>
 
         // React 18 posts null to continue after its 5 ms turn. Advancing the
         // clock per read makes it yield between callbacks even on a fast CPU.
-        // After the submit commits, let the effects run and hold the redraw.
+        // After the page commits, let the effects run and hold the redraw.
         performance.now = () => (time += 2);
         MessagePort.prototype.postMessage = function (data, ...rest) {
             const send = () => post.call(this, data, ...rest);
-            const submitted = listing
-                ? !button.isConnected
-                : button.textContent === "Uploading...";
-            if (data === null && submitted && ++tasks === 2) {
+            const committed = read
+                ? !node.isConnected
+                : node.textContent === "Uploading...";
+            if (data === null && committed && ++tasks === 2) {
                 resume = send;
                 ready();
             } else {
@@ -2185,8 +2185,8 @@ const repeatDuringClear = (submit, listing = null) =>
             }
         };
         wallet.request = async (args) => {
-            const failing = listing
-                ? args.params?.[0]?.data?.startsWith(listing)
+            const failing = read
+                ? args.params?.[0]?.data?.startsWith(read)
                 : args.method === "eth_sendTransaction";
             if (failing) {
                 await paused;
@@ -2194,15 +2194,32 @@ const repeatDuringClear = (submit, listing = null) =>
                 MessagePort.prototype.postMessage = post;
                 wallet.request = request;
                 // Let the failure reach the page before the next redraw.
+                window.__failedDuringClear = true;
                 setTimeout(resume, 0);
             }
             return request(args);
         };
-        button.click();
-        if (listing) window.__answerSupply();
-    }, listing);
+    }, read);
+
+const selectorOf = (fn) => ethers.utils.id(fn).slice(0, 10);
+
+const refuseReads = (page, ...selectors) =>
+    page.evaluate((selectors) => {
+        const wallet = window.ethereum;
+        const request = wallet.request.bind(wallet);
+        wallet.request = async (args) => {
+            const data = args.params?.[0]?.data;
+            if (selectors.some((selector) => data?.startsWith(selector))) {
+                throw Object.assign(new Error("Internal JSON-RPC error."), {
+                    code: -32603,
+                });
+            }
+            return request(args);
+        };
+    }, selectors);
 
 const expectNewAlert = async (page, error, first, message) => {
+    await page.waitForFunction(() => window.__failedDuringClear);
     await page.waitForFunction((node) => !node.isConnected, first);
     await error.waitFor({ timeout: CONDITION_TIMEOUT });
     assert.equal(await error.locator('[role="alert"]').innerText(), message);
@@ -2222,7 +2239,8 @@ test(
             const first = await error.locator('[role="alert"]').elementHandle();
             const message = await first.innerText();
             assert.match(message, /rejected the request/i);
-            await repeatDuringClear(mint);
+            await holdDuringClear(mint);
+            await mint.evaluate((button) => button.click());
             await page.locator(".Toastify__toast").nth(1).waitFor();
             await mint.waitFor();
             await expectNewAlert(page, error, first, message);
@@ -2275,8 +2293,7 @@ test(
 
             // A slow edition-size read redraws the page as the buyer tries
             // again. The listing check fails before a toast or a wallet prompt.
-            const selector = (fn) => ethers.utils.id(fn).slice(0, 10);
-            const listing = selector("getListing(address,uint256,uint256)");
+            const listing = selectorOf("getListing(address,uint256,uint256)");
             await page.evaluate((supply) => {
                 const wallet = window.ethereum;
                 const request = wallet.request.bind(wallet);
@@ -2291,7 +2308,7 @@ test(
                     }
                     return request(args);
                 };
-            }, selector("totalSupply(uint256)"));
+            }, selectorOf("totalSupply(uint256)"));
             await connectWallet(page);
             await page.waitForFunction(() => window.__supplyRequested);
             const error = page.locator(ERROR_BANNER);
@@ -2303,27 +2320,53 @@ test(
                 return buy;
             };
             const buy = await openBuy();
-            await buy.evaluate((button, listing) => {
-                const wallet = window.ethereum;
-                const request = wallet.request.bind(wallet);
-                wallet.request = async (args) => {
-                    if (args.params?.[0]?.data?.startsWith(listing)) {
-                        throw Object.assign(new Error("Internal JSON-RPC error."), {
-                            code: -32603,
-                        });
-                    }
-                    return request(args);
-                };
-                button.click();
-            }, listing);
+            await refuseReads(page, listing);
+            await buy.evaluate((button) => button.click());
             await waitForTextMatch(error, /Could not check the listing before buying/);
             const first = await error.locator('[role="alert"]').elementHandle();
             const message = await first.innerText();
-            await repeatDuringClear(await openBuy(), listing);
+            const second = await openBuy();
+            await holdDuringClear(second, listing);
+            await second.evaluate((button) => {
+                button.click();
+                window.__answerSupply();
+            });
             await page.getByText(/Edition size:\s*6/).waitFor();
             await expectNewAlert(page, error, first, message);
             assert.equal(await page.locator(".Toastify__toast").count(), 0);
             assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a read on the next page can fail with the same error during navigation",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext();
+        const page = await context.newPage();
+        try {
+            await installMockWallet(page, {
+                chain: { blockNumber: BLOCK, answers: nftPageAnswers() },
+            });
+            await routeOffline(page, origin, { rpc: walletChainRpc(page) });
+            await page.goto(`${origin}/nft/?type=text&id=1`);
+            const latest = selectorOf("lastTokenId()");
+            await refuseReads(page, selectorOf("totalSupply(uint256)"), latest);
+            await connectWallet(page);
+            const error = page.locator(ERROR_BANNER);
+            const first = await error.locator('[role="alert"]').elementHandle();
+            const message = await first.innerText();
+            assert.match(message, /public RPC is busy or unreachable/);
+
+            // The home page's read fails in the same batch that clears the
+            // item's error. There is no intervening render of an empty banner.
+            await holdDuringClear(first, latest);
+            await page.evaluate(() => window.___navigate("/"));
+            await page.getByRole("heading", { name: "Latest NFTs" }).waitFor();
+            await expectNewAlert(page, error, first, message);
         } finally {
             await context.close();
         }
