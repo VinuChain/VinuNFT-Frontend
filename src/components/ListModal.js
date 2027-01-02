@@ -112,7 +112,8 @@ export default function ListModal({
         exceedsTokenDecimals(watchPrice, selectedPaymentToken);
 
     const proceeds = (() => {
-        if (!terms) return null;
+        // Without the schema, a price has not been checked.
+        if (!terms || !schemaReady) return null;
         if (!watchPrice || !watchAmount || errors.price || errors.amount)
             return null;
         const { platformFeeBps, royaltyBps, royaltyReceiver } = terms;

@@ -3,18 +3,20 @@ import Joi from "joi";
 const ensDomain = Joi.string().domain({ tlds: { allow: ["eth"] } });
 const ethAddress = Joi.string().pattern(/^0x[a-fA-F0-9]{40}$/);
 
+// Joi reads "1e3" as 1000 and "1e-7" as a number with no decimals. The typed
+// text is checked, not the number.
+const refuseExponent = (label, kind) => (value, helpers) =>
+    /e/i.test(String(helpers.original))
+        ? helpers.message(
+              `"${label}" must be ${kind} number, without an exponent`
+          )
+        : value;
+
 const quantitySchema = Joi.number()
     .integer()
     .min(1)
     .empty("")
-    .custom((value, helpers) =>
-        // Joi reads "1e3" as 1000. The typed text is checked, not the number.
-        /e/i.test(String(helpers.original))
-            ? helpers.message(
-                  '"Amount" must be a whole number, without an exponent'
-              )
-            : value
-    )
+    .custom(refuseExponent("Amount", "a whole"))
     .label("Amount");
 
 const ADDRESS_MESSAGE = '"Address" must be a valid Ethereum name or address';
@@ -95,9 +97,11 @@ const mint = Joi.object().keys({
         .integer()
         .min(1)
         .empty("")
+        .custom(refuseExponent("Edition size", "a whole"))
         .required()
         .label("Edition size"),
     royaltyPercentage: Joi.number()
+        .custom(refuseExponent("Royalty percentage", "a plain"))
         .custom(maxDigits(2))
         .min(0)
         .max(100)

@@ -1,16 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 
 const loadHtmlSanitizer = () =>
     import("../common/sanitize").then((module) => module.sanitizeHtml);
 
-export default function HTMLViewer({
-    source,
-    title = "HTML content of this NFT",
-}) {
+export default function HTMLViewer({ source, title }) {
     return (
         <SandboxedContent
             source={source}
-            title={title}
+            title={title ?? "HTML content of this NFT"}
+            // The item page gives no title. A failure there is announced; a
+            // grid of card previews would all interrupt at once.
+            announce={title === undefined}
             loadSanitizer={loadHtmlSanitizer}
         />
     );
@@ -18,6 +24,8 @@ export default function HTMLViewer({
 
 // Sanitisers already fetched, so the next viewer renders without waiting.
 const sanitizers = new Map();
+// The retries of the viewers that failed. One script serves them all.
+const failedViewers = new Set();
 
 const PADDING = 1.25; // rem
 
@@ -29,7 +37,7 @@ const convertRemToPixels = (rem) =>
  * so a page with no HTML or Markdown token never downloads it. Token content
  * reaches the page only as its output.
  */
-export function SandboxedContent({ source, title, loadSanitizer }) {
+export function SandboxedContent({ source, title, announce, loadSanitizer }) {
     // Held in an object, because a function given to a state setter is called.
     const [loaded, setLoaded] = useState(() => ({
         sanitize: sanitizers.get(loadSanitizer),
@@ -42,6 +50,21 @@ export function SandboxedContent({ source, title, loadSanitizer }) {
     const ref = useRef();
     const { sanitize } = loaded;
 
+    const retry = useCallback(() => {
+        const node = box.current;
+        // The button goes away, and would take the focus with it.
+        if (node.contains(document.activeElement)) {
+            node.tabIndex = -1;
+            node.focus({ preventScroll: true });
+            node.addEventListener(
+                "blur",
+                () => node.removeAttribute("tabindex"),
+                { once: true }
+            );
+        }
+        setAttempt((count) => count + 1);
+    }, []);
+
     useEffect(() => {
         if (sanitize) return undefined;
         let replaced = false;
@@ -50,14 +73,20 @@ export function SandboxedContent({ source, title, loadSanitizer }) {
             (fetched) => {
                 sanitizers.set(loadSanitizer, fetched);
                 if (!replaced) setLoaded({ sanitize: fetched });
+                const others = [...failedViewers];
+                failedViewers.clear();
+                for (const again of others) again();
             },
             (error) => {
                 console.log(error);
-                if (!replaced) setFailed(true);
+                if (replaced) return;
+                setFailed(true);
+                failedViewers.add(retry);
             }
         );
         return () => {
             replaced = true;
+            failedViewers.delete(retry);
         };
     }, [attempt]);
 
@@ -79,22 +108,17 @@ export function SandboxedContent({ source, title, loadSanitizer }) {
         }
     };
 
-    const retry = () => {
-        // The button goes away, and would take the focus with it.
-        const node = box.current;
-        node.tabIndex = -1;
-        node.focus({ preventScroll: true });
-        node.addEventListener("blur", () => node.removeAttribute("tabindex"), {
-            once: true,
-        });
-        setAttempt((count) => count + 1);
-    };
-
     return (
         <div ref={box}>
             {failed ? (
-                <div className="nft-viewer-failed" role="alert">
-                    <p>This content couldn't be loaded.</p>
+                <div
+                    className="nft-muted"
+                    role={announce ? "alert" : undefined}
+                >
+                    <p>
+                        This content couldn't be loaded. If trying again doesn't
+                        help, reload the page.
+                    </p>
                     <button
                         type="button"
                         className="button is-small nft-viewer-retry"
@@ -108,9 +132,7 @@ export function SandboxedContent({ source, title, loadSanitizer }) {
                 <>
                     {/* Kept until the frame has its height, so the page below
                         moves once. */}
-                    {!shown && (
-                        <p className="nft-viewer-loading">Loading content...</p>
-                    )}
+                    {!shown && <p className="nft-muted">Loading content...</p>}
                     {html === null ? null : (
                         <iframe
                             title={title}

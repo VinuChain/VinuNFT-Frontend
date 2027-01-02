@@ -290,7 +290,7 @@ const probes = {
     },
 
     async content() {
-        // The production seam, not a copy of it: the same fetch + Joi schema
+        // The production seam, not a copy of it: the same fetch + validator
         // the NFT page runs before anything renders.
         const uri = await text.uri(1);
         const { metadata, source } = await fetchTokenMetadata(uri);

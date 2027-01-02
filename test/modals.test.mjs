@@ -683,6 +683,17 @@ for (const [label, form] of Object.entries(FORMS)) {
                     .filter({ hasText: "We couldn't load this form." });
                 await failure.waitFor();
                 await pressAndExpectNothing(page, card, button);
+                assert.match(await failure.textContent(), /reload the page/);
+                // A script that stays gone: the retry asks again and the
+                // notice comes back.
+                const asked = gate.requests;
+                await failure
+                    .getByRole("button", { name: "Try again" })
+                    .click();
+                await waitUntil(() => gate.requests > asked, {
+                    label: "the second request",
+                });
+                await failure.waitFor();
                 gate.mode = "pass";
                 await failure
                     .getByRole("button", { name: "Try again" })
@@ -724,6 +735,81 @@ test(
                 )
                 .waitFor();
             assert.equal(await button.isDisabled(), true);
+        } finally {
+            gate.release();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "after a failed load, typing fetches nothing and leaves the notice",
+    { skip: !hasBuild },
+    async () => {
+        const { context, card, button, gate } = await openForm(
+            FORMS.Burn,
+            "fail"
+        );
+        try {
+            const failure = card.getByText("We couldn't load this form.");
+            await failure.waitFor();
+            const asked = gate.requests;
+            gate.mode = "pass";
+            await card.locator('input[name="amount"]').fill("2");
+            await card.page().waitForTimeout(500);
+            assert.equal(gate.requests, asked);
+            assert.equal(await failure.count(), 1);
+            assert.equal(await button.isDisabled(), true);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a dialog closed while its form loads works when reopened",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, card, button, gate } = await openForm(
+            FORMS.Burn,
+            "hold"
+        );
+        try {
+            await waitUntil(() => gate.held.length > 0, {
+                label: "the schema request",
+            });
+            await card.getByRole("button", { name: "Close" }).click();
+            await card.waitFor({ state: "detached" });
+            await openModal(page, /^Burn$/);
+            assert.equal(await button.isDisabled(), true);
+            gate.release();
+            await waitUntil(async () => !(await button.isDisabled()), {
+                label: "the Burn button",
+            });
+        } finally {
+            gate.release();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "List shows no payout for a price the form has not checked",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, card, gate } = await openForm(
+            FORMS.List,
+            "hold"
+        );
+        try {
+            await card.locator('input[name="price"]').fill("-5");
+            await page.waitForTimeout(1000);
+            assert.equal(await page.getByTestId("listing-proceeds").count(), 0);
+            gate.release();
+            await card
+                .getByText("Loading the form...")
+                .waitFor({ state: "detached" });
+            assert.equal(await page.getByTestId("listing-proceeds").count(), 0);
         } finally {
             gate.release();
             await context.close();

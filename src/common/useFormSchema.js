@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
 import { useReturnFocus } from "./returnFocus";
@@ -32,17 +32,12 @@ function loadSchemas() {
 export function useSchemaForm(name, isOpen, options) {
     const [status, setStatus] = useState(schemas ? "ready" : "loading");
     const [attempt, setAttempt] = useState(0);
-    const open = useRef(isOpen);
-    open.current = isOpen;
 
+    // Never fetches: only the effect below does, so what the dialog says and
+    // what it checks cannot differ. Until then nothing passes.
     const resolver = useCallback(
         async (values, context, resolverOptions) => {
-            // react-hook-form validates on mount too, and a closed dialog must
-            // not fetch anything. Nothing can be submitted from it.
-            if (!schemas && !open.current) return { values, errors: {} };
-            try {
-                await loadSchemas();
-            } catch {
+            if (!schemas) {
                 return { values: {}, errors: { schema: { type: "load" } } };
             }
             return joiResolver(schemas[name])(values, context, resolverOptions);
@@ -82,7 +77,8 @@ export function useSchemaForm(name, isOpen, options) {
             <div className="notification is-danger mt-4" role="alert">
                 <p className="mb-2">
                     <b>Error</b>: We couldn't load this form. Check your
-                    connection and try again.
+                    connection and try again. If that doesn't help, reload the
+                    page.
                 </p>
                 <button
                     ref={retryButton}

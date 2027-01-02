@@ -334,7 +334,7 @@ closed by a lockfile re-resolution, with no `package.json` change:
 
 | Package | Was | Now | Parent | Where it runs |
 |---|---|---|---|---|
-| `joi` (high, `Joi.string().isoDate()` regex backtracking; no `isoDate` rule here) | 17.13.6 | 17.13.8 | direct (`^17.4.2`) | **browser**: price and form validation (`src/common/schemas.js`, `ListModal`, `EditModal`) and token-metadata validation (`src/common/nftInfo.js`) |
+| `joi` (high, `Joi.string().isoDate()` regex backtracking; no `isoDate` rule here) | 17.13.6 | 17.13.8 | direct (`^17.4.2`) | **browser**: price and form validation (`src/common/schemas.js`, `ListModal`, `EditModal`) and token-metadata validation (`src/common/nftInfo.js`; since then checked without joi) |
 | `fast-uri` (high, host confusion) | 3.1.6 | 3.1.8 | `ajv` 8 under `webpack`/`schema-utils` and `eslint` | build and lint only: validates webpack options, never user input |
 | `brace-expansion` (high x2, moderate) | 1.1.18 | 1.1.21 | `minimatch` 3 | build and lint glob matching |
 | `engine.io` (high, protocol DoS) | 6.6.9 | 6.6.11 | `gatsby` > `socket.io` | `gatsby develop` only |

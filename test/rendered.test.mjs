@@ -5589,3 +5589,26 @@ for (const name of ["Marked", "Page"]) {
         }
     );
 }
+
+test(
+    "one retry brings back every failed card preview, and none of them alerts",
+    { skip: !hasBuild },
+    async () => {
+        const { context, gate, card } = await openGatedCards("fail");
+        try {
+            const marked = card("View Marked");
+            const other = card("View Page");
+            const retry = marked.getByRole("button", { name: /^Try again/ });
+            await retry.waitFor();
+            await other.getByRole("button", { name: /^Try again/ }).waitFor();
+            assert.equal(await marked.getByRole("alert").count(), 0);
+            assert.equal(await other.getByRole("alert").count(), 0);
+            gate.mode = "pass";
+            await retry.click();
+            await marked.locator("iframe").waitFor();
+            await other.locator("iframe").waitFor();
+        } finally {
+            await context.close();
+        }
+    }
+);

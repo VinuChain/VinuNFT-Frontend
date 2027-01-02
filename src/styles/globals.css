@@ -444,11 +444,6 @@ html:not([data-hydrated]) label.file-label {
 /* An HTML or Markdown preview that couldn't load: its retry is the one control
  * above the card's link. Loading and failed text stay under it, so a click
  * there opens the card. */
-.nft-viewer-loading,
-.nft-viewer-failed {
-    color: #6b6b6b;
-}
-
 .card .nft-viewer-retry {
     position: relative;
     z-index: 3;
