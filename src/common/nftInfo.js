@@ -4,7 +4,7 @@ import {
     maybeFetchIpfs,
     UnsupportedMediaSource,
 } from "./ipfs";
-import schemas from "./schemas";
+import { validateTokenMetadata } from "./tokenMetadataSchema";
 
 // Derive the render MIME type from the on-chain URI — never from the remote
 // Content-Type header, which can be attacker-controlled. Exported because the
@@ -30,8 +30,8 @@ function deriveTokenType(textUri) {
  * Read a token's metadata document, and say where it physically came from.
  *
  * One seam, because both the card and the detail page used to parse this
- * themselves and neither validated it. The returned `metadata` is Joi's
- * stripped value, never the parsed body: validating and then storing the
+ * themselves and neither validated it. The returned `metadata` is the
+ * validator's stripped value, never the parsed body: validating and then storing the
  * original would leave the hostile field in React state and change nothing.
  *
  * `source` is provenance the page must state — an on-chain `data:` document is
@@ -47,10 +47,10 @@ async function fetchTokenMetadata(uri) {
     });
     const raw = await response.json();
 
-    const { value, error } = schemas.tokenMetadata.validate(raw);
-    if (error) {
+    const value = validateTokenMetadata(raw);
+    if (!value) {
         // Deliberately fixed copy: the metadata is attacker-controlled, and
-        // Joi's message would quote parts of it back into the page.
+        // none of it may be quoted back into the page.
         throw new Error(
             "This NFT's metadata does not match the expected format, so it cannot be displayed."
         );

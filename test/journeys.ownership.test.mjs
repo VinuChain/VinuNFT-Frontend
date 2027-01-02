@@ -363,7 +363,7 @@ test(
                     await modal.locator('[name="price"]').fill("1");
                 }
                 const amount = modal.locator('[name="amount"]');
-                for (const spelling of ["3e0", "3.0"]) {
+                for (const spelling of ["3.0"]) {
                     await t.test(`${action} ${spelling}`, async () => {
                         await amount.fill("1");
                         await modal
@@ -394,6 +394,8 @@ test(
                     "",
                     "3e",
                     "1.5",
+                    // An exponent is refused, not read as the number.
+                    "3e0",
                     "3.0000000000000001",
                     "0.99999999999999999",
                     "0",

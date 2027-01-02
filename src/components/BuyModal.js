@@ -1,10 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useForm } from "react-hook-form";
-import { joiResolver } from "@hookform/resolvers/joi";
+import { useSchemaForm } from "../common/useFormSchema";
 import { minAmount, positiveQuantity } from "../common/amounts";
 import { useSettlementTerms } from "../common/useSettlementTerms";
 import ValidatedInput from "./ValidatedInput";
-import schemas from "../common/schemas";
 import { ethers } from "ethers";
 import { useRecoilState } from "recoil";
 import {
@@ -129,10 +127,11 @@ export default function BuyModal({
         formState: { isDirty, isValid, errors },
         handleSubmit,
         watch,
-    } = useForm({
+        schemaReady,
+        schemaNotice,
+        schemaStatus,
+    } = useSchemaForm("buy", isOpen, {
         defaultValues,
-        mode: "onChange",
-        resolver: joiResolver(schemas.buy),
     });
 
     const watchAmount = positiveQuantity(watch("amount", defaultValues.amount));
@@ -505,6 +504,7 @@ export default function BuyModal({
             "We couldn't read the platform fee and creator royalty from VinuChain. Check your connection and try again.",
     ].filter(Boolean);
     const disableAction =
+        !schemaReady ||
         (!isValid && isDirty) ||
         !validAmount() ||
         busy ||
@@ -572,7 +572,9 @@ export default function BuyModal({
         <div style={{ position: "relative", zIndex: 10000 }}>
             <ModalCard title="Buy NFT" onDismiss={() => closeModal(null, null)}>
                 <section className="modal-card-body nft-quantity">
-                    <SpokenStatus text={termsStatus} />
+                    <SpokenStatus
+                        text={schemaReady ? termsStatus : schemaStatus}
+                    />
                     <p>Listed quantity: {maxAmount?.toString()}</p>
                     {sellerBalance == null ? (
                         <p>
@@ -817,6 +819,7 @@ export default function BuyModal({
                     ) : (
                         <></>
                     )}
+                    {schemaNotice}
                 </section>
                 <footer className="modal-card-foot">
                     <ActionButton

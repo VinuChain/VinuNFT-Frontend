@@ -4667,7 +4667,10 @@ function fullChain() {
 }
 
 /** `beforeCall` can hold back or fail a read of the chain. */
-async function openFull(path, { wallet = false, beforeCall } = {}) {
+async function openFull(
+    path,
+    { wallet = false, beforeCall, beforeGoto } = {}
+) {
     const { answers, logs } = fullChain();
     const context = await browser.newContext({ viewport: DESKTOP });
     const page = await context.newPage();
@@ -4684,6 +4687,7 @@ async function openFull(path, { wallet = false, beforeCall } = {}) {
             eth_getLogs: (body) => answerLogs(logs, body),
         },
     });
+    await beforeGoto?.(page);
     await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
     await waitForHydration(page);
     if (wallet) await connectWallet(page);
@@ -4691,11 +4695,15 @@ async function openFull(path, { wallet = false, beforeCall } = {}) {
 }
 
 const PROFILE = `/address/?address=${TEST_ACCOUNT}`;
+// A preview that needs the sanitiser arrives after its card, and moves what is
+// below it.
 const settledCards = (n) => (page) =>
     waitUntil(
         async () =>
             (await page.locator(".card").count()) >= n &&
-            (await page.locator(".card .react-loading-skeleton").count()) === 0,
+            (await page.locator(".card .react-loading-skeleton").count()) === 0 &&
+            (await page.locator(".card").getByText("Loading content...").count()) ===
+                0,
         { label: `${n} loaded cards` }
     );
 const settledItem = (page) =>
@@ -5464,3 +5472,194 @@ for (const [label, viewport] of [
         );
     }
 }
+
+// --- card previews while the sanitiser is loading, or has failed ------------
+
+/** The home page with the sanitiser's scripts held or failed. */
+async function openGatedCards(mode) {
+    const gate = {
+        mode,
+        held: [],
+        release(mode = "pass") {
+            gate.mode = mode;
+            for (const go of gate.held.splice(0)) go();
+        },
+    };
+    const opened = await openFull("/", {
+        beforeGoto: (page) =>
+            page.route(
+                (url) =>
+                    url.origin === origin &&
+                    url.pathname.endsWith(".js") &&
+                    // Only the sanitiser's scripts hold this.
+                    readFileSync(`public${url.pathname}`, "utf8").includes(
+                        "clobberPrefix"
+                    ),
+                async (route) => {
+                    if (gate.mode === "hold") {
+                        await new Promise((go) => gate.held.push(go));
+                    }
+                    if (gate.mode === "fail") return route.abort();
+                    return route.fallback();
+                }
+            ),
+    });
+    const card = (name) =>
+        opened.page
+            .locator(".card")
+            .filter({ has: opened.page.getByRole("link", { name }) });
+    return { ...opened, gate, card };
+}
+
+const clickAt = async (page, locator) => {
+    await locator.scrollIntoViewIfNeeded();
+    const { x, y, width, height } = await locator.boundingBox();
+    await page.mouse.click(x + width / 2, y + height / 2);
+};
+
+for (const name of ["Marked", "Page"]) {
+    test(
+        `the ${name} card opens its token while its preview is loading`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, gate, card } = await openGatedCards("hold");
+            try {
+                const loading = card(`View ${name}`).getByText(
+                    "Loading content..."
+                );
+                await loading.waitFor();
+                assert.equal(await card(`View ${name}`).locator("iframe").count(), 0);
+                await clickAt(page, loading);
+                await page.waitForURL(/\/nft\/?\?type=text&id=\d/);
+            } finally {
+                gate.release();
+                await context.close();
+            }
+        }
+    );
+
+    for (const how of ["click", "keyboard"]) {
+        test(
+            `the ${name} card's failed preview is retried by ${how}, without leaving the page`,
+            { skip: !hasBuild },
+            async () => {
+                const { page, context, gate, card } =
+                    await openGatedCards("fail");
+                try {
+                    const own = card(`View ${name}`);
+                    const retry = own.getByRole("button", {
+                        name: `Try again: Preview of ${name}`,
+                    });
+                    await retry.waitFor();
+                    gate.mode = "pass";
+                    if (how === "click") {
+                        await clickAt(page, retry);
+                    } else {
+                        // The button comes just before the card's link.
+                        await own.getByRole("link").focus();
+                        await page.keyboard.press("Shift+Tab");
+                        assert.equal(
+                            await retry.evaluate(
+                                (node) => node === document.activeElement
+                            ),
+                            true
+                        );
+                        await page.keyboard.press("Enter");
+                    }
+                    await own.locator("iframe").waitFor();
+                    assert.equal(new URL(page.url()).pathname, "/");
+                } finally {
+                    await context.close();
+                }
+            }
+        );
+    }
+
+    test(
+        `the ${name} card opens its token when its preview has failed`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, card } = await openGatedCards("fail");
+            try {
+                const text = card(`View ${name}`).getByText(
+                    "This content couldn't be loaded."
+                );
+                await text.waitFor();
+                await clickAt(page, text);
+                await page.waitForURL(/\/nft\/?\?type=text&id=\d/);
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "a card preview that fails again after its retry says so, and only it",
+    { skip: !hasBuild },
+    async () => {
+        const {
+            page: opened,
+            context,
+            gate,
+            card,
+        } = await openGatedCards("fail");
+        try {
+            const marked = card("View Marked");
+            const other = card("View Page");
+            const retry = marked.getByRole("button", { name: /^Try again/ });
+            await retry.waitFor();
+            await other.getByRole("button", { name: /^Try again/ }).waitFor();
+            // Every alert the card shows while the retry is out.
+            await marked.evaluate((node) => {
+                window.alerts = 0;
+                new MutationObserver(() => {
+                    if (node.querySelector('[role="alert"]')) window.alerts += 1;
+                }).observe(node, {
+                    attributes: true,
+                    childList: true,
+                    subtree: true,
+                });
+            });
+            gate.mode = "hold";
+            await retry.click();
+            await waitUntil(() => gate.held.length > 0, {
+                label: "the second request",
+            });
+            await marked.getByText("Loading content...").waitFor();
+            assert.equal(await opened.evaluate(() => window.alerts), 0);
+            gate.release("fail");
+            await marked
+                .getByRole("alert")
+                .filter({ hasText: "This content couldn't be loaded." })
+                .waitFor();
+            assert.equal(await other.getByRole("alert").count(), 0);
+        } finally {
+            gate.release();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "one retry brings back every failed card preview, and none of them alerts",
+    { skip: !hasBuild },
+    async () => {
+        const { context, gate, card } = await openGatedCards("fail");
+        try {
+            const marked = card("View Marked");
+            const other = card("View Page");
+            const retry = marked.getByRole("button", { name: /^Try again/ });
+            await retry.waitFor();
+            await other.getByRole("button", { name: /^Try again/ }).waitFor();
+            assert.equal(await marked.getByRole("alert").count(), 0);
+            assert.equal(await other.getByRole("alert").count(), 0);
+            gate.mode = "pass";
+            await retry.click();
+            await marked.locator("iframe").waitFor();
+            await other.locator("iframe").waitFor();
+        } finally {
+            await context.close();
+        }
+    }
+);

@@ -33,8 +33,7 @@ const STATS = join(PUBLIC_DIR, "webpack.stats.json");
 // Gatsby's chunk groups are the browser-observed load set: app (the scripts in
 // index.html) plus the route's own group, which carries the async chunks
 // webpack fetches immediately. Reading index.html's <script> tags instead
-// misses most of the bytes, including the two largest shared chunks (web3modal,
-// and the one holding parse5 and joi).
+// misses most of the bytes, including the largest shared chunk (web3modal).
 const ROUTE_CHUNK = {
     "/": "component---src-pages-index-js",
     "/marketplace/": "component---src-pages-marketplace-js",
@@ -47,20 +46,16 @@ const ROUTE_CHUNK = {
     "/bridge/": "component---src-pages-bridge-js",
 };
 
-// Measured 2026-12-25: 565,450 gzip on "/", peaking at 624,248 gzip on /nft/
-// (11 files, 1,803,105 raw). The ceiling is that peak plus ~7%: enough headroom
-// for ordinary churn, tight enough that one more top-level dependency of any
-// size trips it. It is a regression budget, NOT a statement that ~565 KB of
-// gzipped JS before a single interaction is good. It is not. The causes, from
-// the build's source maps (raw bytes):
-//   - the Markdown stack: @uiw/react-md-editor and refractor put ~280 KB of
-//     gzip on every route until they moved behind the dynamic import in
-//     src/pages/mint.js. What is left is the sanitizer's own remark, rehype and
-//     parse5 (parse5 alone is 187 KB);
-//   - web3modal 1.9 (427 KB), which bundles its own copy of React 16;
-//   - ethers 5 (~285 KB with bn.js and its hash libraries), imported across src/;
-//   - joi (150 KB), through src/common/schemas.js.
-const GZIP_BUDGET = 670_000;
+// Measured 2027-01-03 on a GitHub runner: 426,398 gzip on /media/, peaking at
+// 497,645 on /mint/ (10 files, 1,344,508 raw). The ceiling is that peak plus
+// ~6.5%: enough headroom for ordinary churn, tight enough that a large new
+// top-level dependency trips it. It is a regression budget, NOT a statement that
+// this much gzipped JS before a single interaction is good. The largest causes:
+//   - web3modal 1.9, which bundles its own copy of React 16;
+//   - ethers 5 with bn.js and its hash libraries, imported across src/;
+//   - joi on /mint/ only, whose form needs it from the start.
+// What must stay out altogether is named in bundleComposition.test.mjs.
+const GZIP_BUDGET = 530_000;
 
 function weighRoute(path) {
     const stats = JSON.parse(readFileSync(STATS, "utf8"));

@@ -1,5 +1,3 @@
-import Joi from "joi";
-
 /**
  * A uint256 as a Number up to the safe integer limit, then a BigInt from 2^53 up.
  *
@@ -14,16 +12,19 @@ export function exactNumber(value) {
         : BigInt(value);
 }
 
-export const quantitySchema = Joi.number()
-    .integer()
-    .min(1)
-    .empty("")
-    .label("Amount");
+// Digits, with an optional "+" and an all-zero fraction. No exponent: a typed
+// "1e3" is refused rather than read as 1000.
+const WHOLE_NUMBER = /^\s*\+?\d+(\.0*)?\s*$/;
 
-/** Form previews use only quantities that can be submitted as whole numbers. */
+/**
+ * Form previews use only quantities that can be submitted as whole numbers.
+ * `quantitySchema` in schemas.js accepts the same values.
+ */
 export function positiveQuantity(value) {
-    const result = quantitySchema.validate(value);
-    return result.error ? null : result.value ?? null;
+    // Checked as typed, because Number() rounds "3.0000000000000001" to 3.
+    if (typeof value === "string" && !WHOLE_NUMBER.test(value)) return null;
+    const number = Number(value);
+    return Number.isSafeInteger(number) && number >= 1 ? number : null;
 }
 
 function combine(a, b, sign) {

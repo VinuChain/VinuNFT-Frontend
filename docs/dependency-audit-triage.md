@@ -79,8 +79,9 @@ No `package.json` range changed; this is a lockfile re-resolution.
 | `react-hook-form` | 7.15.3 | 7.87.0 | 0 |
 | `react-tooltip` | 4.2.21 | 4.5.1 | 1 |
 
-`joi` matters most here: it validates hostile token metadata in
-`src/common/nftInfo.js`, and 17.5.0 carried an uncaught `RangeError` on deeply
+`joi` mattered most here: it then validated hostile token metadata in
+`src/common/nftInfo.js` (now checked without joi, by
+`src/common/tokenMetadataSchema.js`), and 17.5.0 carried an uncaught `RangeError` on deeply
 nested input through recursive `link()` schemas. `query-string` pulled
 `decode-uri-component` from 0.2.0 to 0.2.2, closing the high-severity DoS on
 `location.search` parsing.
@@ -333,7 +334,7 @@ closed by a lockfile re-resolution, with no `package.json` change:
 
 | Package | Was | Now | Parent | Where it runs |
 |---|---|---|---|---|
-| `joi` (high, `Joi.string().isoDate()` regex backtracking; no `isoDate` rule here) | 17.13.6 | 17.13.8 | direct (`^17.4.2`) | **browser**: price and form validation (`src/common/schemas.js`, `ListModal`, `EditModal`) and token-metadata validation (`src/common/nftInfo.js`) |
+| `joi` (high, `Joi.string().isoDate()` regex backtracking; no `isoDate` rule here) | 17.13.6 | 17.13.8 | direct (`^17.4.2`) | **browser**: price and form validation (`src/common/schemas.js`, `ListModal`, `EditModal`) and token-metadata validation (`src/common/nftInfo.js`; since then checked without joi) |
 | `fast-uri` (high, host confusion) | 3.1.6 | 3.1.8 | `ajv` 8 under `webpack`/`schema-utils` and `eslint` | build and lint only: validates webpack options, never user input |
 | `brace-expansion` (high x2, moderate) | 1.1.18 | 1.1.21 | `minimatch` 3 | build and lint glob matching |
 | `engine.io` (high, protocol DoS) | 6.6.9 | 6.6.11 | `gatsby` > `socket.io` | `gatsby develop` only |

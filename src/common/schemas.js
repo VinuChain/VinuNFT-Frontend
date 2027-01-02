@@ -1,10 +1,23 @@
 import Joi from "joi";
-import { quantitySchema } from "./amounts";
-import config from "../config";
-import { defaultSchema as rehypeDefaultSchema } from "rehype-sanitize";
 
 const ensDomain = Joi.string().domain({ tlds: { allow: ["eth"] } });
 const ethAddress = Joi.string().pattern(/^0x[a-fA-F0-9]{40}$/);
+
+// Joi reads "1e3" as 1000 and "1e-7" as a number with no decimals. The typed
+// text is checked, not the number.
+const refuseExponent = (label, kind) => (value, helpers) =>
+    /e/i.test(String(helpers.original))
+        ? helpers.message(
+              `"${label}" must be ${kind} number, without an exponent`
+          )
+        : value;
+
+const quantitySchema = Joi.number()
+    .integer()
+    .min(1)
+    .empty("")
+    .custom(refuseExponent("Amount", "a whole"))
+    .label("Amount");
 
 const ADDRESS_MESSAGE = '"Address" must be a valid Ethereum name or address';
 
@@ -44,6 +57,14 @@ const maxDigits = (max) => (value, helpers) => {
 };
 
 const etherValidator = (label) => (value, helpers) => {
+    // parseUnits refuses `1e-7`, and counting decimals after the point misses
+    // it, so an exponent is refused here with its own sentence.
+    if (/e/i.test(value)) {
+        return helpers.message(
+            `"${label}" must be written as a plain number, without an exponent`
+        );
+    }
+
     const joiSchema = Joi.number().positive().unsafe(true).label(label);
 
     try {
@@ -76,9 +97,11 @@ const mint = Joi.object().keys({
         .integer()
         .min(1)
         .empty("")
+        .custom(refuseExponent("Edition size", "a whole"))
         .required()
         .label("Edition size"),
     royaltyPercentage: Joi.number()
+        .custom(refuseExponent("Royalty percentage", "a plain"))
         .custom(maxDigits(2))
         .min(0)
         .max(100)
@@ -132,50 +155,11 @@ const burn = Joi.object().keys({
     amount: quantitySchema.required(),
 });
 
-/**
- * A token's metadata document, as validated before anything renders it.
- *
- * `mint` stores whatever string it is handed, so every field here is written by
- * a stranger and read in a viewer's browser. A nested object or an array where
- * a string belongs throws inside React's render, and this app has no error
- * boundary — one hostile token would blank whichever page is showing it.
- *
- * Unknown keys are stripped rather than rejected: `external_link`,
- * `animation_url` and friends are not rendered by this app, and a field that
- * never enters state cannot later be picked up by a component that has
- * forgotten where it came from. `null` is accepted because real metadata writes
- * an absent field that way; that is a token saying it has no description, not a
- * malformed token, and the page reports the two differently.
- */
-const tokenMetadata = Joi.object()
-    .keys({
-        name: Joi.string().max(512).allow(null, ""),
-        description: Joi.string().max(8192).allow(null, ""),
-        image: Joi.string().max(2048).allow(null, ""),
-        // A text NFT carries its whole body inline as a data: URI, so this is
-        // bounded by the media cap rather than by a plausible URL length.
-        text_uri: Joi.string().max(config.maxMediaFetchBytes).allow(null, ""),
-    })
-    .options({ stripUnknown: true });
-
-const validMarkdown = { ...rehypeDefaultSchema };
-
-const validHTML = {
-    ...rehypeDefaultSchema,
-    attributes: {
-        ...rehypeDefaultSchema.attributes,
-        "*": [...rehypeDefaultSchema.attributes["*"], "class", "className"],
-    },
-};
-
 export default {
     burn,
     buy,
     edit,
     list,
-    tokenMetadata,
-    validHTML,
-    validMarkdown,
     mint,
     transfer,
 };

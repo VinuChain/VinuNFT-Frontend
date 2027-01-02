@@ -1,11 +1,10 @@
 import React from "react";
-import { useForm } from "react-hook-form";
-import { joiResolver } from "@hookform/resolvers/joi";
+import { useSchemaForm } from "../common/useFormSchema";
 import { positiveQuantity, subtractAmounts } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
-import schemas from "../common/schemas";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
+import SpokenStatus from "./SpokenStatus";
 
 const defaultValues = {
     to: "",
@@ -25,10 +24,11 @@ export default function TransferModal({
         formState: { isDirty, isValid, errors },
         handleSubmit,
         watch,
-    } = useForm({
+        schemaReady,
+        schemaNotice,
+        schemaStatus,
+    } = useSchemaForm("transfer", isOpen, {
         defaultValues,
-        mode: "onChange",
-        resolver: joiResolver(schemas.transfer),
     });
     const watchAmount = positiveQuantity(watch("amount"));
 
@@ -100,11 +100,14 @@ export default function TransferModal({
                 ) : (
                     <></>
                 )}
+                <SpokenStatus text={schemaStatus} />
+                {schemaNotice}
             </section>
             <footer className="modal-card-foot">
                 <button
                     className="button is-black"
                     disabled={
+                        !schemaReady ||
                         (!isValid && isDirty) ||
                         availableAmount == null ||
                         watchAmount == null ||

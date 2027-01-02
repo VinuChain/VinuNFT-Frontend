@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const { default: schemas } = await import("../src/common/schemas.js");
+const { default: sanitizeSchemas } = await import(
+    "../src/common/sanitizeSchemas.js"
+);
 
 // etherValidator exercised via schemas.list
 
@@ -33,9 +36,25 @@ test("schemas.list: 19-decimal price sets error (over-18-decimals)", () => {
     assert.ok(result.error !== undefined, "expected a validation error");
 });
 
-test("schemas.validMarkdown.protocols.src does not include data URIs", () => {
+for (const price of ["1e-7", "1e3", "1E3"]) {
+    for (const form of ["list", "edit"]) {
+        test(`schemas.${form}: refuses the exponent price ${price}`, () => {
+            const result = schemas[form].validate({
+                amount: 1,
+                price,
+                ...(form === "list" && { paymentToken: "USDT" }),
+            });
+            assert.equal(
+                result.error?.message,
+                '"Price" must be written as a plain number, without an exponent'
+            );
+        });
+    }
+}
+
+test("sanitizeSchemas.validMarkdown.protocols.src does not include data URIs", () => {
     assert.equal(
-        schemas.validMarkdown.protocols.src.includes("data"),
+        sanitizeSchemas.validMarkdown.protocols.src.includes("data"),
         false,
         "validMarkdown must not allow data: URIs in src to prevent data-URI XSS"
     );
@@ -117,4 +136,55 @@ test("schemas.mint: a content type the form cannot offer is rejected", () => {
         dataType: "text/html",
     });
     assert.ok(result.error, "text/html must not validate");
+});
+
+// The mint form's two numbers: "1e3" editions is not 1000, and "1e-7" has no
+// decimal point for the two-decimals rule to count.
+const mintForm = (overrides) => ({
+    editionSize: "1",
+    royaltyPercentage: "10",
+    useCustomRecipient: false,
+    dataType: "text/plain",
+    ...overrides,
+});
+
+for (const editionSize of ["1e3", "1E0"]) {
+    test(`schemas.mint: refuses the edition size ${editionSize}`, () => {
+        const { error } = schemas.mint.validate(mintForm({ editionSize }));
+        assert.equal(
+            error?.message,
+            '"Edition size" must be a whole number, without an exponent'
+        );
+    });
+}
+
+for (const royaltyPercentage of ["1e-7", "1e1", "5E-1"]) {
+    test(`schemas.mint: refuses the royalty ${royaltyPercentage}`, () => {
+        const { error } = schemas.mint.validate(
+            mintForm({ royaltyPercentage })
+        );
+        assert.equal(
+            error?.message,
+            '"Royalty percentage" must be a plain number, without an exponent'
+        );
+    });
+}
+
+test("schemas.mint: the ends of the royalty range still pass", () => {
+    for (const royaltyPercentage of ["0", "100"]) {
+        const { value, error } = schemas.mint.validate(
+            mintForm({ royaltyPercentage })
+        );
+        assert.equal(error, undefined, royaltyPercentage);
+        assert.equal(value.royaltyPercentage, Number(royaltyPercentage));
+    }
+});
+
+test("schemas.mint: plain numbers still pass", () => {
+    const { value, error } = schemas.mint.validate(
+        mintForm({ editionSize: "1000", royaltyPercentage: "2.25" })
+    );
+    assert.equal(error, undefined);
+    assert.equal(value.editionSize, 1000);
+    assert.equal(value.royaltyPercentage, 2.25);
 });
