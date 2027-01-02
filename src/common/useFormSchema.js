@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { joiResolver } from "@hookform/resolvers/joi";
 import { useReturnFocus } from "./returnFocus";
@@ -33,6 +33,8 @@ function loadSchemas() {
 export function useSchemaForm(name, isOpen, options) {
     const [status, setStatus] = useState(schemas ? "ready" : "loading");
     const [attempt, setAttempt] = useState(0);
+    // Whether this opening of the dialog had to wait for the schema.
+    const waited = useRef(false);
 
     // Never fetches: only the effect below does, so what the dialog says and
     // what it checks cannot differ. Until then nothing passes.
@@ -49,8 +51,15 @@ export function useSchemaForm(name, isOpen, options) {
     const form = useForm({ ...options, mode: "onChange", resolver });
 
     useEffect(() => {
-        if (!isOpen || status === "ready") return undefined;
+        if (!isOpen) {
+            waited.current = false;
+            // Or a dialog opened again would first show the old failure.
+            if (status === "failed") setStatus("loading");
+            return undefined;
+        }
+        if (status === "ready") return undefined;
         let replaced = false;
+        waited.current = true;
         setStatus("loading");
         loadSchemas().then(
             () => !replaced && setStatus("ready"),
@@ -95,7 +104,12 @@ export function useSchemaForm(name, isOpen, options) {
         ) : null;
 
     // Worded unlike the line on screen, which is also read in its place.
-    const schemaStatus = status === "loading" ? "The form is loading." : "";
+    const schemaStatus =
+        status === "loading"
+            ? "The form is loading."
+            : status === "ready" && waited.current
+            ? "The form is ready."
+            : "";
 
     return {
         ...form,

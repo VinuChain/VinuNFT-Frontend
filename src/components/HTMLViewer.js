@@ -66,13 +66,14 @@ export function SandboxedContent({ source, title, announce, loadSanitizer }) {
                 { once: true }
             );
         }
+        // With the count, so that the old notice is never the one announced.
+        setFailed(false);
         setAttempt((count) => count + 1);
     }, []);
 
     useEffect(() => {
         if (sanitize) return undefined;
         let replaced = false;
-        setFailed(false);
         loadSanitizer().then(
             (fetched) => {
                 sanitizers.set(loadSanitizer, fetched);

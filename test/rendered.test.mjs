@@ -5476,8 +5476,8 @@ async function openGatedCards(mode) {
     const gate = {
         mode,
         held: [],
-        release() {
-            gate.mode = "pass";
+        release(mode = "pass") {
+            gate.mode = mode;
             for (const go of gate.held.splice(0)) go();
         },
     };
@@ -5492,10 +5492,10 @@ async function openGatedCards(mode) {
                         "clobberPrefix"
                     ),
                 async (route) => {
-                    if (gate.mode === "fail") return route.abort();
                     if (gate.mode === "hold") {
                         await new Promise((go) => gate.held.push(go));
                     }
+                    if (gate.mode === "fail") return route.abort();
                     return route.fallback();
                 }
             ),
@@ -5594,20 +5594,44 @@ test(
     "a card preview that fails again after its retry says so, and only it",
     { skip: !hasBuild },
     async () => {
-        const { context, gate, card } = await openGatedCards("fail");
+        const {
+            page: opened,
+            context,
+            gate,
+            card,
+        } = await openGatedCards("fail");
         try {
             const marked = card("View Marked");
             const other = card("View Page");
             const retry = marked.getByRole("button", { name: /^Try again/ });
             await retry.waitFor();
             await other.getByRole("button", { name: /^Try again/ }).waitFor();
+            // Every alert the card shows while the retry is out.
+            await marked.evaluate((node) => {
+                window.alerts = 0;
+                new MutationObserver(() => {
+                    if (node.querySelector('[role="alert"]')) window.alerts += 1;
+                }).observe(node, {
+                    attributes: true,
+                    childList: true,
+                    subtree: true,
+                });
+            });
+            gate.mode = "hold";
             await retry.click();
+            await waitUntil(() => gate.held.length > 0, {
+                label: "the second request",
+            });
+            await marked.getByText("Loading content...").waitFor();
+            assert.equal(await opened.evaluate(() => window.alerts), 0);
+            gate.release("fail");
             await marked
                 .getByRole("alert")
                 .filter({ hasText: "This content couldn't be loaded." })
                 .waitFor();
             assert.equal(await other.getByRole("alert").count(), 0);
         } finally {
+            gate.release();
             await context.close();
         }
     }

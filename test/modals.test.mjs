@@ -666,6 +666,15 @@ for (const [label, form] of Object.entries(FORMS)) {
                 await waitUntil(async () => !(await button.isDisabled()), {
                     label: `${label}'s button`,
                 });
+                // List and Buy go on to say how the fees stand.
+                await card
+                    .getByRole("status")
+                    .filter({
+                        hasText: ["List", "Buy"].includes(label)
+                            ? /are loaded/
+                            : "The form is ready.",
+                    })
+                    .waitFor({ state: "attached" });
             } finally {
                 gate.release();
                 await context.close();
@@ -688,6 +697,14 @@ for (const [label, form] of Object.entries(FORMS)) {
                 await failure.waitFor();
                 await pressAndExpectNothing(page, card, button);
                 assert.match(await failure.textContent(), /reload the page/);
+                // Nothing beside the error may sound like success.
+                assert.equal(
+                    await card
+                        .getByRole("status")
+                        .filter({ hasText: /loaded|ready/ })
+                        .count(),
+                    0
+                );
                 // A script that stays gone: the retry asks again and the
                 // notice comes back. Held until the old notice has gone, so
                 // that it is not taken for the new one.
@@ -791,6 +808,43 @@ test(
             await card.waitFor({ state: "detached" });
             await openModal(page, /^Burn$/);
             assert.equal(await button.isDisabled(), true);
+            gate.release();
+            await waitUntil(async () => !(await button.isDisabled()), {
+                label: "the Burn button",
+            });
+        } finally {
+            gate.release();
+            await context.close();
+        }
+    }
+);
+
+test(
+    "a dialog reopened after its form failed does not show the old failure",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, card, button, gate } = await openForm(
+            FORMS.Burn,
+            "fail"
+        );
+        try {
+            await card.getByText("We couldn't load this form.").waitFor();
+            await card.getByRole("button", { name: "Close" }).click();
+            await card.waitFor({ state: "detached" });
+            gate.mode = "hold";
+            // Every alert the dialog shows from here on, however briefly.
+            await page.evaluate(() => {
+                window.alerts = [];
+                new MutationObserver(() => {
+                    const alert = document.querySelector(
+                        '.modal.is-active [role="alert"]'
+                    );
+                    if (alert) window.alerts.push(alert.textContent);
+                }).observe(document.body, { childList: true, subtree: true });
+            });
+            await openModal(page, /^Burn$/);
+            await card.getByText("Loading the form...").waitFor();
+            assert.deepEqual(await page.evaluate(() => window.alerts), []);
             gate.release();
             await waitUntil(async () => !(await button.isDisabled()), {
                 label: "the Burn button",

@@ -344,7 +344,7 @@ export default function ListModal({
             onDismiss={() => closeModal(null, null, null)}
         >
             <section className="modal-card-body nft-quantity">
-                <SpokenStatus text={schemaStatus || termsStatus} />
+                <SpokenStatus text={schemaReady ? termsStatus : schemaStatus} />
                 <p>Balance: {balance?.toString()}</p>
                 <AvailableBalance
                     balance={balance}
