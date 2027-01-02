@@ -539,8 +539,8 @@ async function gateSchema(page) {
         mode: "pass",
         requests: 0,
         held: [],
-        release() {
-            gate.mode = "pass";
+        release(mode = "pass") {
+            gate.mode = mode;
             for (const go of gate.held.splice(0)) go();
         },
     };
@@ -553,10 +553,10 @@ async function gateSchema(page) {
             ),
         async (route) => {
             gate.requests += 1;
-            if (gate.mode === "fail") return route.abort();
             if (gate.mode === "hold") {
                 await new Promise((go) => gate.held.push(go));
             }
+            if (gate.mode === "fail") return route.abort();
             return route.fallback();
         }
     );
@@ -685,14 +685,17 @@ for (const [label, form] of Object.entries(FORMS)) {
                 await pressAndExpectNothing(page, card, button);
                 assert.match(await failure.textContent(), /reload the page/);
                 // A script that stays gone: the retry asks again and the
-                // notice comes back.
-                const asked = gate.requests;
+                // notice comes back. Held until the old notice has gone, so
+                // that it is not taken for the new one.
+                gate.mode = "hold";
                 await failure
                     .getByRole("button", { name: "Try again" })
                     .click();
-                await waitUntil(() => gate.requests > asked, {
+                await waitUntil(() => gate.held.length > 0, {
                     label: "the second request",
                 });
+                await failure.waitFor({ state: "detached" });
+                gate.release("fail");
                 await failure.waitFor();
                 gate.mode = "pass";
                 await failure
@@ -707,6 +710,7 @@ for (const [label, form] of Object.entries(FORMS)) {
                     label: `${label}'s button`,
                 });
             } finally {
+                gate.release();
                 await context.close();
             }
         }
