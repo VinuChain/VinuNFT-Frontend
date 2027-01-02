@@ -1,0 +1,53 @@
+name: Temporary proof for 45
+on:
+  push:
+    branches: [proof/45-checks]
+permissions:
+  contents: read
+env:
+  MODALS: "is loading|fails to load|no payout|typed while|typing fetches|reopened"
+  CARDS: "fails again after its retry|one retry brings|failed preview|preview is loading|preview has failed|a card opens in the app"
+  VIEWERS: "viewer: says"
+jobs:
+  reviewed-source:
+    # The failed-load test against the reviewed b059fde src: List and Buy are expected to fail.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - run: git checkout b059fde -- src && git status --short
+      - run: yarn build
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          node --import tsx --test --test-concurrency=1 --test-name-pattern="fails to load" test/modals.test.mjs > modals.log 2>&1 || true
+          grep -E "^ *(not )?ok .*fails to load|^# (pass|fail) " modals.log | cut -c1-200
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reviewed-source
+          path: "*.log"
+  repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: yarn build
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          failed=0
+          for i in $(seq 1 10); do
+            node --import tsx --test --test-concurrency=1 --test-name-pattern="$MODALS" test/modals.test.mjs > modals.log 2>&1 &&
+            node --import tsx --test --test-concurrency=1 --test-name-pattern="$CARDS" test/rendered.test.mjs > cards.log 2>&1 &&
+            node --import tsx --test --test-concurrency=1 --test-name-pattern="$VIEWERS" test/nftDetail.test.mjs > viewers.log 2>&1 &&
+            echo "run $i pass" || { echo "run $i FAIL"; failed=1; grep -hE -A15 "^ *not ok" modals.log cards.log viewers.log | head -60; }
+          done
+          grep -hE "^# (pass|fail) " modals.log cards.log viewers.log
+          exit $failed
