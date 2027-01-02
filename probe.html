@@ -1,0 +1,45 @@
+<!doctype html><meta name=viewport content="width=device-width"><title>Probe</title>
+<h1 id=h></h1><pre id=o style="white-space:pre-wrap;font-size:11px"></pre>
+<script>
+const tab = new URLSearchParams(location.search).get("tab");
+document.title = h.textContent = "Probe " + tab;
+const load = Math.random().toString(36).slice(2, 5);
+const clock = (t = Date.now()) => new Date(t).toISOString().slice(11, 23);
+// Written down here with the page's own clock, and sent in batches: a request
+// made just before the page stops can arrive much later.
+let waiting = [];
+function log(m) {
+    const line = `${clock()} ${tab}/${load} ${document.visibilityState} ${m}`;
+    o.textContent = (o.textContent + line + "\n").slice(-2500);
+    waiting.push(line);
+}
+async function send() {
+    if (!waiting.length) return;
+    const lines = waiting;
+    waiting = [];
+    await fetch("/log", { method: "POST", body: lines.join("\n") }).catch(() => (waiting = lines.concat(waiting)));
+}
+let last = Date.now(), n = 0;
+setInterval(() => {
+    const now = Date.now();
+    if (now - last > 4000) log(`TIMERS STOPPED from ${clock(last)}, ${((now - last) / 1000).toFixed(1)} s`);
+    last = now;
+    if (++n % 5 === 0) log(`beat ${n}`);
+    send();
+}, 1000);
+for (const e of ["visibilitychange", "freeze", "resume"]) document.addEventListener(e, () => log(e));
+for (const e of ["pagehide", "pageshow"]) addEventListener(e, () => log(e));
+async function hold(name) {
+    for (;;) {
+        try {
+            await navigator.locks.request(name, () => (log(`LOCK ${name} granted`), new Promise(() => {})));
+        } catch (e) {
+            log(`LOCK ${name} LOST: ${e.name}: ${e.message}`);
+        }
+        await new Promise((r) => setTimeout(r, 500));
+    }
+}
+log("loaded " + navigator.userAgent);
+hold("own-" + tab);
+hold("shared");
+</script>
