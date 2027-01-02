@@ -697,7 +697,29 @@ for (const [label, form] of Object.entries(FORMS)) {
                 await failure.waitFor();
                 await pressAndExpectNothing(page, card, button);
                 assert.match(await failure.textContent(), /reload the page/);
-                // Nothing beside the error may sound like success.
+                // Nothing beside the error may sound like success, also once
+                // the fees that List and Buy read have arrived.
+                if (label === "List") {
+                    await card
+                        .locator(".modal-card-foot button", {
+                            hasText: /^List$/,
+                        })
+                        .waitFor();
+                }
+                if (label === "Buy") {
+                    await waitUntil(
+                        async () =>
+                            !(await card.textContent()).includes(
+                                "Checking the platform fee"
+                            ) &&
+                            !(await card.textContent()).includes(
+                                "Checking fees"
+                            ),
+                        { label: "the fees" }
+                    );
+                }
+                // The status region speaks a moment after its text changes.
+                await page.waitForTimeout(500);
                 assert.equal(
                     await card
                         .getByRole("status")
