@@ -840,7 +840,12 @@ function NFTDetail({ location }) {
                                                     source={tokenContent}
                                                 />
                                             ) : (
-                                                <pre className="nft-plain">
+                                                <pre
+                                                    className="nft-plain"
+                                                    tabIndex={0}
+                                                    role="region"
+                                                    aria-label="Text content of this NFT"
+                                                >
                                                     {tokenContent}
                                                 </pre>
                                             )
@@ -1162,6 +1167,7 @@ function NFTDetail({ location }) {
                                         `.tabs li a` geometry still applies. */}
                                     <ul role="tablist">
                                         <li
+                                            role="presentation"
                                             className={
                                                 isOwners
                                                     ? "is-active has-text-weight-semibold"
@@ -1184,6 +1190,7 @@ function NFTDetail({ location }) {
                                             </a>
                                         </li>
                                         <li
+                                            role="presentation"
                                             className={
                                                 isOwners
                                                     ? ""

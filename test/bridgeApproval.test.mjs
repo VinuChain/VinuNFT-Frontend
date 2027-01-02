@@ -649,9 +649,9 @@ test(
 const leaveAndReturn = async (page) => {
     await page.locator('header a[href^="/marketplace"]').first().click();
     // The address changes before the page does.
-    await page.locator("main.bridge-page").waitFor({ state: "detached" });
+    await page.locator(".bridge-page").waitFor({ state: "detached" });
     await page.goBack();
-    await page.locator("main.bridge-page").waitFor();
+    await page.locator(".bridge-page").waitFor();
 };
 const earlierNote = (page) => page.getByText("This tab sent an approval on VinuChain");
 

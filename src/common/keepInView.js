@@ -13,9 +13,7 @@ const scrolls = (key, node) => {
     if (/^Page(Up|Down)$/.test(key)) return true;
     // Space types in a field, and presses the other controls.
     if (key === " ")
-        return !node.matches?.(
-            "button, input, select, textarea, [role=tab], [role=link]"
-        );
+        return !node.matches?.("button, input, select, textarea, [role=tab]");
     // These move the caret or change the choice, where there is one.
     return (
         /^(Home|End|Arrow.*)$/.test(key) &&

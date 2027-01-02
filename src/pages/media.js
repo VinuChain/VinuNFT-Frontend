@@ -77,7 +77,7 @@ export default function Media() {
             </Helmet>
             <Header />
             <StandardErrorDisplay />
-            <main className="media-kit-page">
+            <div className="media-kit-page">
                 <section className="media-kit-hero">
                     <p className="media-kit-hero__eyebrow">Brand & Media Kit</p>
                     <h1>Media Assets</h1>
@@ -108,7 +108,7 @@ export default function Media() {
                         </div>
                     </section>
                 </div>
-            </main>
+            </div>
         </div>
     );
 }

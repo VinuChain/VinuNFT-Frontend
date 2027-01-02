@@ -903,7 +903,7 @@ export default function Bridge({ location }) {
             </Helmet>
             <Header />
             <StandardErrorDisplay />
-            <main className="bridge-page">
+            <div className="bridge-page">
                 <section className="bridge-hero">
                     <div>
                         <p className="vinunft-page__eyebrow">
@@ -1248,7 +1248,7 @@ export default function Bridge({ location }) {
                         </div>
                     </aside>
                 </section>
-            </main>
+            </div>
         </div>
     );
 }

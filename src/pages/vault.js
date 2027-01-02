@@ -166,7 +166,7 @@ export default function Vault() {
                             dataLength={filteredNfts.length}
                             next={() => setLimit(filteredNfts.length + 20)}
                             hasMore={hasMore}
-                            loader={!failed && <h4>Loading...</h4>}
+                            loader={!failed && <p>Loading...</p>}
                             endMessage={
                                 <p style={{ textAlign: "center" }}>
                                     <b>That's all folks!</b>

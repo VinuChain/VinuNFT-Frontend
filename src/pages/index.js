@@ -108,7 +108,7 @@ export default function Home() {
                             textNfts.length < lastTextNFTId ||
                             imageNfts.length < lastImageNFtId
                         }
-                        loader={<h4>Loading...</h4>}
+                        loader={<p>Loading...</p>}
                         endMessage={
                             lastTextNFTId === null ? (
                                 <p style={{ textAlign: "center" }}>

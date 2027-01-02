@@ -383,12 +383,8 @@ test("NFT preview cards and image detail views stay keyboard and screen-reader a
     const nftCard = read("src/components/NFTCard.js");
     const nftPage = read("src/pages/nft/index.js");
 
-    assert.equal(nftCard.includes("RoutingLink"), false);
-    assert.equal(nftCard.includes('role="link"'), true);
-    assert.equal(nftCard.includes("tabIndex={0}"), true);
-    assert.equal(nftCard.includes("onKeyDown={handleCardKeyDown}"), true);
-    assert.equal(nftCard.includes('event.key === "Enter"'), true);
-    assert.equal(nftCard.includes('event.key === " "'), true);
+    assert.equal(nftCard.includes("<RoutingLink"), true);
+    assert.equal(nftCard.includes('role="link"'), false);
     assert.equal(nftCard.includes("aria-label={`View ${tokenLabel}`}"), true);
     assert.equal(nftCard.includes("imageAltText"), true);
     assert.equal(nftCard.includes("alt={imageAltText}"), true);

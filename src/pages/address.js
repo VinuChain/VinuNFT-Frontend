@@ -11,6 +11,7 @@ import {
     PROFILE_PAGE_SIZE,
 } from "../common/addressProfile";
 import { useReadProvider } from "../common/provider";
+import { useReturnFocus } from "../common/returnFocus";
 import config from "../config";
 
 import "bulma/css/bulma.min.css";
@@ -99,6 +100,8 @@ export default function AddressPage({ location }) {
     // From the start: nothing has been read, so no section may say it is empty.
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
+    const [attempt, setAttempt] = useState(0);
+    const retryButton = useReturnFocus();
 
     useEffect(() => {
         let cancelled = false;
@@ -134,7 +137,7 @@ export default function AddressPage({ location }) {
         return () => {
             cancelled = true;
         };
-    }, [readProvider, normalizedAddress]);
+    }, [readProvider, normalizedAddress, attempt]);
 
     return (
         <div>
@@ -144,7 +147,13 @@ export default function AddressPage({ location }) {
             <Header />
             {/* One address can follow another here. Each has its own errors. */}
             <StandardErrorDisplay key={query.get("address")} />
-            <main className="vinunft-page">
+            {/* Retry goes away when pressed, and leaves the focus to this. */}
+            <div
+                role="region"
+                aria-label="Address profile"
+                tabIndex={-1}
+                className="vinunft-page"
+            >
                 {routeKnown && !isValidAddress ? (
                     <p className="notification is-danger">
                         Invalid address. Open a profile with{" "}
@@ -186,7 +195,20 @@ export default function AddressPage({ location }) {
                         </section>
 
                         {error ? (
-                            <p className="notification is-danger">{error}</p>
+                            <div
+                                className="notification is-danger"
+                                role="alert"
+                            >
+                                <p>{error}</p>
+                                <button
+                                    ref={retryButton}
+                                    type="button"
+                                    className="button is-small mt-2"
+                                    onClick={() => setAttempt((n) => n + 1)}
+                                >
+                                    Retry
+                                </button>
+                            </div>
                         ) : loading ? (
                             <p>Loading indexed address profile...</p>
                         ) : (
@@ -223,7 +245,7 @@ export default function AddressPage({ location }) {
                         )}
                     </>
                 )}
-            </main>
+            </div>
         </div>
     );
 }

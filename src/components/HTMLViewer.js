@@ -2,7 +2,10 @@ import React from "react";
 import { useState, useRef } from "react";
 import { sanitizeHtml } from "../common/sanitize";
 
-export default function HTMLViewer({ source }) {
+export default function HTMLViewer({
+    source,
+    title = "HTML content of this NFT",
+}) {
     const [height, setHeight] = useState("0px");
     const ref = useRef();
 
@@ -29,6 +32,7 @@ export default function HTMLViewer({ source }) {
 
     return (
         <iframe
+            title={title}
             ref={ref}
             onLoad={onLoad}
             height={height}

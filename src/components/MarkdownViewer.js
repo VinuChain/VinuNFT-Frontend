@@ -2,7 +2,10 @@ import React from "react";
 import { useState, useRef } from "react";
 import { sanitizeMarkdown } from "../common/sanitize";
 
-export default function MarkdownViewer({ source }) {
+export default function MarkdownViewer({
+    source,
+    title = "Markdown content of this NFT",
+}) {
     const [height, setHeight] = useState("0px");
     const ref = useRef();
 
@@ -29,6 +32,7 @@ export default function MarkdownViewer({ source }) {
 
     return (
         <iframe
+            title={title}
             ref={ref}
             onLoad={onLoad}
             height={height}

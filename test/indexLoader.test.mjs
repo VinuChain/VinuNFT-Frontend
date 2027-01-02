@@ -495,7 +495,7 @@ test("a load the RPC would not answer says so in plain words", async (t) => {
     );
     assert.equal(
         error.message,
-        "VinuChain's public RPC is busy, so the index could not load. Nothing is lost on chain. Try Refresh in a minute."
+        "VinuChain's public RPC is busy, so the index could not load. Nothing is lost on chain. Try again in a minute."
     );
     assert.doesNotMatch(error.message, /[{}]|requestBody|eth_|https?:/);
     assert.equal(logged.mock.calls[0].arguments[0], raw);

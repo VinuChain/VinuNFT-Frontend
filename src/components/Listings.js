@@ -97,7 +97,7 @@ export default function Listings({
             <div>
                 {userListingGroup() ? (
                     <div>
-                        <h4 className="title is-4 m-0 mt-2">Your Listings</h4>
+                        <h2 className="title is-4 m-0 mt-2">Your Listings</h2>
                         <div>
                             <FulfillabilityInfo group={userListingGroup()} />
                             {userListingGroup().listings.map((listing) => (
@@ -136,9 +136,9 @@ export default function Listings({
                 ) : (
                     <></>
                 )}
-                <h4 className="title is-4 mt-2">
+                <h2 className="title is-4 mt-2">
                     {userListingGroup() ? "Other Listings" : "Listings"}
-                </h4>
+                </h2>
                 {otherListingGroups() !== null ? (
                     otherListingGroups().length > 0 ? (
                         otherListingGroups().map((group, index) => (
