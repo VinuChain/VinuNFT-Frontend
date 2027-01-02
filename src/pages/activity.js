@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { Helmet } from "react-helmet";
 import { Header } from "../components";
 import StandardErrorDisplay from "../components/StandardErrorDisplay";
 
@@ -116,6 +117,9 @@ export default function Activity() {
 
     return (
         <>
+            <Helmet>
+                <title>Activity - VinuNFT</title>
+            </Helmet>
             <Header />
             <StandardErrorDisplay />
             <div className="is-flex is-justify-content-center">

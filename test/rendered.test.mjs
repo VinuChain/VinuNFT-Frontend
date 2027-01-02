@@ -4571,11 +4571,17 @@ function fullChain() {
     assert.ok(block < Number(BLOCK), "a log is past the head");
 
     const uris = {
-        1: { name: "Plain", description: "d", text_uri: "data:text/plain,hi" },
+        // One long line, so the item page has to scroll it.
+        1: {
+            name: "Plain",
+            description: "d",
+            text_uri: `data:text/plain,${"wide".repeat(100)}`,
+        },
         2: { name: "Marked", text_uri: "data:text/markdown,hello" },
         3: { name: "Page", text_uri: "data:text/html,<p>hello</p>" },
         4: { description: "No name", text_uri: "data:text/plain,hi" },
         5: { name: "Odd", text_uri: "ftp://refused.example/a" },
+        6: { name: "Listed", text_uri: "data:text/plain,hi" },
     };
     const picture = onChain({
         name: "Pic",
@@ -4602,6 +4608,8 @@ function fullChain() {
                 returns: [onChain(metadata)],
             })),
         ]),
+        ...nftPageAnswers({ id: 2, uri: onChain(uris[2]), balances }),
+        ...nftPageAnswers({ id: 3, uri: onChain(uris[3]), balances }),
         ...nftPageAnswers({
             uri: onChain(uris[1]),
             listings: [TEST_ACCOUNT, OTHER, THIRD].map((seller) => ({
@@ -4752,6 +4760,42 @@ test(
     }
 );
 
+test(
+    "the item page's long text is reached by Tab and scrolled by arrow keys",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openFull("/nft/?type=text&id=1");
+        try {
+            await settledItem(page);
+            const text = page.getByRole("region", {
+                name: "Text content of this NFT",
+            });
+            const focused = () =>
+                text.evaluate((node) => node === document.activeElement);
+            assert.equal(await text.evaluate((node) => node.scrollLeft), 0);
+            for (let i = 0; i < 30 && !(await focused()); i++) {
+                await page.keyboard.press("Tab");
+            }
+            assert.equal(await focused(), true, "Tab never reached the text");
+            assert.equal(
+                await text.evaluate((node) => {
+                    const { outlineStyle, outlineWidth } =
+                        getComputedStyle(node);
+                    return `${outlineStyle} ${outlineWidth}`;
+                }),
+                "solid 2px"
+            );
+            await page.keyboard.press("ArrowRight");
+            await waitUntil(
+                () => text.evaluate((node) => node.scrollLeft > 0),
+                { label: "the text to scroll sideways" }
+            );
+        } finally {
+            await context.close();
+        }
+    }
+);
+
 for (const [path, wallet] of [
     ["/", false],
     ["/vault/", true],
@@ -4806,7 +4850,7 @@ test(
                         controls: card.querySelectorAll("[role], [tabindex]")
                             .length,
                         framesInLinks: card.querySelectorAll("a iframe").length,
-                        frame: card.querySelector("iframe")?.title,
+                        frame: card.querySelector("iframe")?.title ?? null,
                     };
                 })
             );
@@ -4816,7 +4860,7 @@ test(
                 title,
                 controls: 0,
                 framesInLinks: 0,
-                ...(frame ? { frame: `Preview of ${title}` } : {}),
+                frame: frame ? `Preview of ${title}` : null,
             });
             assert.deepEqual(
                 cards.sort((a, b) => a.hrefs[0].localeCompare(b.hrefs[0])),
@@ -4921,9 +4965,12 @@ for (const [rule, entry, before, after] of [
                 { to: "text", fn: "lastTokenId", returns: [17] },
                 { to: "image", fn: "lastTokenId", returns: [0] },
                 { to: "text", fn: "authorOf", returns: [TEST_ACCOUNT] },
+                // The other 16 cards are not hidden, so they have no media.
+                { to: "text", fn: "uri", returns: [onChain({ name: "Other" })] },
                 {
                     to: "text",
                     fn: "uri",
+                    args: [17],
                     returns: [
                         onChain({ name: SHOWN, text_uri: `ipfs://${HERO_CID}` }),
                     ],

@@ -201,7 +201,6 @@ export default function Wrapper({ children }) {
                                         href={link.href}
                                         target="_blank"
                                         rel="noreferrer"
-                                        aria-label={`VinuChain ${link.label}`}
                                     >
                                         <span
                                             className="vinunft-footer__social-mark"

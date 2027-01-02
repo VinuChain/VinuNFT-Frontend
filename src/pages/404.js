@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Link } from "gatsby";
+import { Helmet } from "react-helmet";
 
 // styles
 const pageStyles = {
@@ -28,7 +29,9 @@ const codeStyles = {
 const NotFoundPage = () => {
     return (
         <div style={pageStyles}>
-            <title>Not found</title>
+            <Helmet>
+                <title>Not found - VinuNFT</title>
+            </Helmet>
             <h1 style={headingStyles}>Page not found</h1>
             <p style={paragraphStyles}>
                 Sorry{" "}

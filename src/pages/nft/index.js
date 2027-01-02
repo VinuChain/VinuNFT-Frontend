@@ -840,7 +840,12 @@ function NFTDetail({ location }) {
                                                     source={tokenContent}
                                                 />
                                             ) : (
-                                                <pre className="nft-plain">
+                                                <pre
+                                                    className="nft-plain"
+                                                    tabIndex={0}
+                                                    role="region"
+                                                    aria-label="Text content of this NFT"
+                                                >
                                                     {tokenContent}
                                                 </pre>
                                             )

@@ -18,6 +18,12 @@ a {
     background-color: inherit;
 }
 
+/* Inside the box: the column around it cuts off what sticks out. */
+.nft-plain:focus-visible {
+    outline: 2px solid #26745f;
+    outline-offset: -2px;
+}
+
 .w-md-editor.w-md-editor-show-live {
     max-width: 96vw;
 }
