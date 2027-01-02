@@ -707,14 +707,9 @@ for (const [label, form] of Object.entries(FORMS)) {
                         .waitFor();
                 }
                 if (label === "Buy") {
+                    const checking = /Checking (the platform fee|fees)/;
                     await waitUntil(
-                        async () =>
-                            !(await card.textContent()).includes(
-                                "Checking the platform fee"
-                            ) &&
-                            !(await card.textContent()).includes(
-                                "Checking fees"
-                            ),
+                        async () => !checking.test(await card.textContent()),
                         { label: "the fees" }
                     );
                 }
