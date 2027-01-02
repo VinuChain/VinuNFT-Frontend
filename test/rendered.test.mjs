@@ -22,6 +22,7 @@ import {
     rawLog,
     appConfig,
     chainAnswers,
+    ifaces,
     addSafePal,
     connectWallet,
     holdNetwork,
@@ -3327,6 +3328,7 @@ for (const [what, name, key, stays] of [
     ["a space in a field", "input", " ", false],
     ["Space on a button", "button", " ", false],
     ["End on a checkbox", "checkbox", "End", true],
+    ["Space on a card's link", "card", " ", true],
 ])
     test(
         `Tab ${
@@ -3336,17 +3338,22 @@ for (const [what, name, key, stays] of [
         } ${what} pressed at once`,
         { skip: !hasBuild },
         async () => {
-            const { page, context } = await openMint({
-                width: 1280,
-                height: 650,
-                fails: false,
-            });
+            const { page, context } =
+                name === "card"
+                    ? await openFull("/")
+                    : await openMint({
+                          width: 1280,
+                          height: 650,
+                          fails: false,
+                      });
             try {
+                if (name === "card") await settledCards(6)(page);
                 await installFrameWait(page);
                 const node = {
                     input: page.locator('input[name="title"]'),
                     button: page.locator("button", { hasText: /^Mint$/ }),
                     checkbox: page.locator('input[type="checkbox"]').first(),
+                    card: page.getByRole("link", { name: "View Page" }),
                 }[name];
                 // The button is disabled until the form is valid.
                 await node.click({ trial: true });
@@ -4516,6 +4523,21 @@ for (const [path, label] of ALL_ROUTES) {
                 assert.equal(await coveredBy(skip), null);
 
                 await page.keyboard.press("Enter");
+                // The 404 page has no header, so there the browser follows
+                // the link by itself and may not move the focus.
+                if (path !== "/404.html") {
+                    assert.deepEqual(
+                        await page.evaluate(() => {
+                            const node = document.activeElement;
+                            return {
+                                inMain: Boolean(node.closest("#main")),
+                                inHeader: Boolean(node.closest("header")),
+                            };
+                        }),
+                        { inMain: true, inHeader: false },
+                        "the link does not go to the content"
+                    );
+                }
                 await page.keyboard.press("Tab");
                 const next = await page.evaluate(() => {
                     const node = document.activeElement;
@@ -4525,6 +4547,15 @@ for (const [path, label] of ALL_ROUTES) {
                         isSkip: node.matches(".skip-link"),
                     };
                 });
+                if (path === "/404.html") {
+                    assert.equal(
+                        await page.evaluate(() =>
+                            Boolean(document.activeElement.closest("#main"))
+                        ),
+                        true,
+                        "the next stop is not in the content"
+                    );
+                }
                 assert.deepEqual(
                     next,
                     { isPage: false, inHeader: false, isSkip: false },
@@ -4635,7 +4666,8 @@ function fullChain() {
     return { answers, logs };
 }
 
-async function openFull(path, { wallet = false } = {}) {
+/** `beforeCall` can hold back or fail a read of the chain. */
+async function openFull(path, { wallet = false, beforeCall } = {}) {
     const { answers, logs } = fullChain();
     const context = await browser.newContext({ viewport: DESKTOP });
     const page = await context.newPage();
@@ -4645,7 +4677,10 @@ async function openFull(path, { wallet = false } = {}) {
     await routeOffline(page, origin, {
         rpc: {
             eth_blockNumber: BLOCK,
-            eth_call: (body) => answerCall(answers, body),
+            eth_call: async (body) => {
+                await beforeCall?.(body);
+                return answerCall(answers, body);
+            },
             eth_getLogs: (body) => answerLogs(logs, body),
         },
     });
@@ -4778,6 +4813,11 @@ test(
             await axeFindsNothingSerious(page, "the mint form");
             // Axe skips a disabled button, so this one has to be judged.
             assert.equal((await axe(page)).contrastPassed("button is-primary"), 1);
+
+            await page.locator('input[name="editionSize"]').fill("0");
+            await page.locator(".help.is-danger").waitFor();
+            await axeFindsNothingSerious(page, "the mint form with an error");
+            assert.equal((await axe(page)).contrastPassed("help is-danger"), 1);
         } finally {
             await context.close();
         }
@@ -5035,6 +5075,142 @@ test(
     }
 );
 
+/** Resolves once every card shows `what`, a part of the card that arrived. */
+const everyCardShows = (what) => (page) =>
+    waitUntil(
+        async () => {
+            const cards = await page.locator(".card").count();
+            return (
+                cards >= 6 &&
+                (await page.locator(".card").filter({ has: page.locator(what) }).count()) === cards
+            );
+        },
+        { label: `${what} in every card`, timeout: 60000 }
+    );
+const NO_BARS = ":not(:has(.react-loading-skeleton))";
+for (const [state, reads, outcome, ready] of [
+    ["before anything arrives", ["uri", "authorOf"], "waits", ".nft-card__author"],
+    ["before its metadata arrives", ["uri"], "waits", `.nft-card__author${NO_BARS}`],
+    ["before its creator arrives", ["authorOf"], "waits", `.nft-card__title${NO_BARS}`],
+    ["when its metadata cannot be read", ["uri"], "fails", `.nft-card__author${NO_BARS}`],
+    ["when its creator cannot be read", ["authorOf"], "fails", ".nft-media-unavailable"],
+]) {
+    test(
+        `a card with loading bars opens wherever it is clicked, ${state}`,
+        { skip: !hasBuild },
+        async () => {
+            let release;
+            const held = new Promise((resolve) => (release = resolve));
+            const selectors = reads.map((fn) => ifaces.text.getSighash(fn));
+            const { page, context } = await openFull("/", {
+                beforeCall: async ({ params: [{ data }] }) => {
+                    if (!selectors.includes(data.slice(0, 10))) return;
+                    if (outcome === "fails") throw new Error("busy");
+                    await held;
+                },
+            });
+            try {
+                await everyCardShows(ready)(page);
+                if (outcome === "fails") {
+                    await page.locator(ERROR_BANNER).waitFor({ timeout: 60000 });
+                }
+                // The title's own bar is inside the link.
+                const bars = ".react-loading-skeleton:not(.nft-card__title *)";
+                const found = await page.locator(".card").evaluateAll(
+                    (cards, bars) =>
+                        cards.map((card) => {
+                            card.scrollIntoView({ block: "center" });
+                            const nodes = [...card.querySelectorAll(bars)];
+                            const title = card.querySelector(".nft-card__title");
+                            const covered = nodes.filter((node) => {
+                                const box = node.getBoundingClientRect();
+                                return (
+                                    document.elementFromPoint(
+                                        box.x + box.width / 2,
+                                        box.y + box.height / 2
+                                    ) !== title
+                                );
+                            });
+                            return [nodes.length > 0, covered.length];
+                        }),
+                    bars
+                );
+                assert.deepEqual(
+                    found,
+                    found.map(() => [true, 0]),
+                    "for each card: has bars, and how many cover its link"
+                );
+
+                const bar = page.locator(".card").first().locator(bars).first();
+                await bar.evaluate((node) =>
+                    node.scrollIntoView({ block: "center" })
+                );
+                const { x, y, height } = await bar.boundingBox();
+                await page.mouse.click(x + 20, y + height / 2);
+                await page.waitForURL(/\/nft\/?\?type=/);
+            } finally {
+                release();
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "a link in the app leaves modified and handled clicks alone",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openFull("/");
+        try {
+            await settledCards(6)(page);
+            // React listens below the window, so its answer is known there. The
+            // browser itself must not follow these clicks in this test.
+            const click = (init, isHandled) =>
+                page.getByRole("link", { name: "View Page" }).evaluate(
+                    (link, [init, isHandled]) => {
+                        let prevented;
+                        const stop = (e) => e.preventDefault();
+                        const look = (e) => {
+                            prevented = e.defaultPrevented;
+                            e.preventDefault();
+                        };
+                        if (isHandled) {
+                            link.addEventListener("click", stop, { once: true });
+                        }
+                        window.addEventListener("click", look, { once: true });
+                        link.dispatchEvent(
+                            new MouseEvent("click", {
+                                bubbles: true,
+                                cancelable: true,
+                                ...init,
+                            })
+                        );
+                        return prevented;
+                    },
+                    [init, isHandled]
+                );
+            for (const init of [
+                { shiftKey: true },
+                { altKey: true },
+                { ctrlKey: true },
+                { metaKey: true },
+                { button: 1 },
+            ]) {
+                assert.equal(await click(init), false, JSON.stringify(init));
+            }
+            assert.equal(await click({}, true), true);
+            // Long enough for a route change, which the last click shows.
+            await page.waitForTimeout(500);
+            assert.equal(new URL(page.url()).pathname, "/");
+
+            assert.equal(await click({}), true);
+            await page.waitForURL(/\/nft\/?\?type=text&id=3$/);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
 const CREATOR_RULE = { scope: "address", key: TEST_ACCOUNT };
 const HIDDEN = "text NFT #17";
 const SHOWN = "Fixture title";
@@ -5194,8 +5370,20 @@ test(
             assert.equal(await page.getByText("None in the index.").count(), 0);
             await axeFindsNothingSerious(page, "the failed profile");
 
+            const retry = page.getByRole("button", { name: "Retry" });
+            await retry.focus();
+            assert.deepEqual(
+                await retry.evaluate((node) => {
+                    const { outlineStyle, outlineWidth, outlineColor } =
+                        getComputedStyle(node);
+                    return [outlineStyle, outlineWidth, outlineColor];
+                }),
+                ["solid", "2px", "rgb(255, 255, 255)"],
+                "the focus is hard to see on the red"
+            );
+
             failing = false;
-            await page.getByRole("button", { name: "Retry" }).press("Enter");
+            await retry.press("Enter");
             await loading.waitFor();
             assert.equal(await error.count(), 0);
             assert.equal(await page.getByText("None in the index.").count(), 0);

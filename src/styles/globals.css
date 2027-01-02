@@ -432,11 +432,13 @@ html:not([data-hydrated]) label.file-label {
     color: inherit;
 }
 
+/* Over the loading bars too, which the skeleton library puts at 1. */
 .card .nft-card__title::after {
     border-radius: 0.25rem;
     content: "";
     inset: 0;
     position: absolute;
+    z-index: 2;
 }
 
 .card .nft-card__title:focus-visible {
@@ -1245,6 +1247,16 @@ body .tag:not(body).is-danger {
     background-color: #c8203f;
 }
 
+body .help.is-danger {
+    color: #c8203f;
+}
+
+/* Bulma's blue focus ring is 1:1 on this red. */
+body .notification.is-danger .button:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+}
+
 /* White on Bulma's teal is 1.9:1. The same dark text as the wallet button. */
 body .button.is-primary,
 body .button.is-primary:is(:hover, :focus, :active) {
@@ -1330,8 +1342,8 @@ input[type="radio"] {
 }
 
 /* The layers, from the bottom: the page, up to Bulma's dropdowns (20), this
- * error (25, or 31 in a very short window), the header with its menu (30),
- * dialogs (40), tooltips (999), toasts (9999), the buy dialog (10000,
+ * error (25, or 31 in a very short window), the header with its menu (30), the
+ * skip link (35), dialogs (40), tooltips (999), toasts (9999), the buy dialog (10000,
  * BuyModal.js), the wallet picker (10000) and the Markdown editor when it fills
  * the screen (99999). `body` makes these outrank Bulma's own rules in any
  * order. White is 5.6:1 on this red. */
