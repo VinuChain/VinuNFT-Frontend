@@ -46,7 +46,7 @@ const SCANNED = ["marketplace", "text", "image"];
 /** What the pages show when the RPC would not answer the scan. */
 export const INDEX_BUSY =
     "VinuChain's public RPC is busy, so the index could not load. Nothing is " +
-    "lost on chain. Try Refresh in a minute.";
+    "lost on chain. Try again in a minute.";
 
 /** Collections this app can render. The marketplace accepts any `_nftAddress`. */
 const RENDERABLE = ["text", "image"];
