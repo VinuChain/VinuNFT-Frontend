@@ -4695,11 +4695,15 @@ async function openFull(
 }
 
 const PROFILE = `/address/?address=${TEST_ACCOUNT}`;
+// A preview that needs the sanitiser arrives after its card, and moves what is
+// below it.
 const settledCards = (n) => (page) =>
     waitUntil(
         async () =>
             (await page.locator(".card").count()) >= n &&
-            (await page.locator(".card .react-loading-skeleton").count()) === 0,
+            (await page.locator(".card .react-loading-skeleton").count()) === 0 &&
+            (await page.locator(".card").getByText("Loading content...").count()) ===
+                0,
         { label: `${n} loaded cards` }
     );
 const settledItem = (page) =>
