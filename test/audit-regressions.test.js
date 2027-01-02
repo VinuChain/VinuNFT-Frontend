@@ -384,15 +384,9 @@ test("markdown NFT rendering is sandboxed via MarkdownViewer, not bare MDEditor"
     assert.equal(nftPage.includes("MarkdownViewer"), true);
 
     // Neither render site may use bare MDEditor.Markdown for third-party content
-    // (bare MDEditor.Markdown with rehypeSanitize(schemas.validMarkdown) is the old unsandboxed pattern)
-    assert.equal(
-        nftCard.includes("rehypeSanitize(schemas.validMarkdown)"),
-        false
-    );
-    assert.equal(
-        nftPage.includes("rehypeSanitize(schemas.validMarkdown)"),
-        false
-    );
+    // (the old unsandboxed pattern rendered it there, with rehypeSanitize)
+    assert.doesNotMatch(nftCard, /rehypeSanitize\(|MDEditor\.Markdown/);
+    assert.doesNotMatch(nftPage, /rehypeSanitize\(|MDEditor\.Markdown/);
 });
 
 test("NFT preview cards and image detail views stay keyboard and screen-reader accessible", () => {

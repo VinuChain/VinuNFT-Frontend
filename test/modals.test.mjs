@@ -651,6 +651,10 @@ for (const [label, form] of Object.entries(FORMS)) {
             );
             try {
                 await card.getByText("Loading the form...").waitFor();
+                await card
+                    .getByRole("status")
+                    .filter({ hasText: "The form is loading." })
+                    .waitFor({ state: "attached" });
                 await waitUntil(() => gate.held.length > 0, {
                     label: "the schema request",
                 });
@@ -807,14 +811,28 @@ test(
             "hold"
         );
         try {
+            const proceeds = page.getByTestId("listing-proceeds");
             await card.locator('input[name="price"]').fill("-5");
-            await page.waitForTimeout(1000);
-            assert.equal(await page.getByTestId("listing-proceeds").count(), 0);
-            gate.release();
+            // The button is named List once the fees have been read.
             await card
-                .getByText("Loading the form...")
-                .waitFor({ state: "detached" });
-            assert.equal(await page.getByTestId("listing-proceeds").count(), 0);
+                .locator(".modal-card-foot button", { hasText: /^List$/ })
+                .waitFor();
+            assert.equal(await proceeds.count(), 0);
+            // Every payout the dialog shows from here on, however briefly.
+            await card.evaluate((node) => {
+                window.payouts = [];
+                new MutationObserver(() => {
+                    const shown = node.querySelector(
+                        '[data-testid="listing-proceeds"]'
+                    );
+                    if (shown) window.payouts.push(shown.textContent);
+                }).observe(node, { childList: true, subtree: true });
+            });
+            gate.release();
+            await card.locator(".help.is-danger").waitFor();
+            assert.deepEqual(await page.evaluate(() => window.payouts), []);
+            await card.locator('input[name="price"]').fill("2");
+            await proceeds.waitFor();
         } finally {
             gate.release();
             await context.close();

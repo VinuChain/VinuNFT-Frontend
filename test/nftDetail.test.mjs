@@ -1242,8 +1242,8 @@ async function openViewer(textUri, mode) {
         mode,
         requests: 0,
         held: [],
-        release() {
-            gate.mode = "pass";
+        release(mode = "pass") {
+            gate.mode = mode;
             for (const go of gate.held.splice(0)) go();
         },
     };
@@ -1256,10 +1256,10 @@ async function openViewer(textUri, mode) {
             ),
         async (route) => {
             gate.requests += 1;
-            if (gate.mode === "fail") return route.abort();
             if (gate.mode === "hold") {
                 await new Promise((go) => gate.held.push(go));
             }
+            if (gate.mode === "fail") return route.abort();
             return route.fallback();
         }
     );
@@ -1327,6 +1327,17 @@ for (const [kind, textUri] of Object.entries(VIEWERS)) {
                 await page.locator("main").innerHTML(),
                 /unseen/
             );
+            assert.match(await failure.textContent(), /reload the page/);
+            // A script that stays gone: the failure comes back. Held until the
+            // old one has gone, so that it is not taken for the new one.
+            gate.mode = "hold";
+            await failure.getByRole("button").click();
+            await waitUntil(() => gate.held.length > 0, {
+                label: "the second request",
+            });
+            await failure.waitFor({ state: "detached" });
+            gate.release("fail");
+            await failure.waitFor();
             gate.mode = "pass";
             await failure.getByRole("button").press("Enter");
             await sanitisedFrame(page);

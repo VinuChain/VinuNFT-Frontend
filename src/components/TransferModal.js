@@ -4,6 +4,7 @@ import { positiveQuantity, subtractAmounts } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
+import SpokenStatus from "./SpokenStatus";
 
 const defaultValues = {
     to: "",
@@ -25,6 +26,7 @@ export default function TransferModal({
         watch,
         schemaReady,
         schemaNotice,
+        schemaStatus,
     } = useSchemaForm("transfer", isOpen, {
         defaultValues,
     });
@@ -98,6 +100,7 @@ export default function TransferModal({
                 ) : (
                     <></>
                 )}
+                <SpokenStatus text={schemaStatus} />
                 {schemaNotice}
             </section>
             <footer className="modal-card-foot">

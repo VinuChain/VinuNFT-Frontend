@@ -89,6 +89,7 @@ export default function ListModal({
         watch,
         schemaReady,
         schemaNotice,
+        schemaStatus,
     } = useSchemaForm("list", isOpen, {
         defaultValues,
     });
@@ -112,8 +113,9 @@ export default function ListModal({
         exceedsTokenDecimals(watchPrice, selectedPaymentToken);
 
     const proceeds = (() => {
-        // Without the schema, a price has not been checked.
-        if (!terms || !schemaReady) return null;
+        // A price has not been checked without the schema, nor in the moment
+        // after it arrives, while the form is still marked invalid.
+        if (!terms || !schemaReady || (isDirty && !isValid)) return null;
         if (!watchPrice || !watchAmount || errors.price || errors.amount)
             return null;
         const { platformFeeBps, royaltyBps, royaltyReceiver } = terms;
@@ -342,7 +344,7 @@ export default function ListModal({
             onDismiss={() => closeModal(null, null, null)}
         >
             <section className="modal-card-body nft-quantity">
-                <SpokenStatus text={termsStatus} />
+                <SpokenStatus text={termsStatus || schemaStatus} />
                 <p>Balance: {balance?.toString()}</p>
                 <AvailableBalance
                     balance={balance}

@@ -4,6 +4,7 @@ import { positiveQuantity, subtractAmounts } from "../common/amounts";
 import ValidatedInput from "./ValidatedInput";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
+import SpokenStatus from "./SpokenStatus";
 
 const defaultValues = {
     amount: 1,
@@ -24,6 +25,7 @@ export default function BurnModal({
         watch,
         schemaReady,
         schemaNotice,
+        schemaStatus,
     } = useSchemaForm("burn", isOpen, {
         defaultValues,
     });
@@ -90,6 +92,7 @@ export default function BurnModal({
                 ) : (
                     <></>
                 )}
+                <SpokenStatus text={schemaStatus} />
                 {schemaNotice}
             </section>
             <footer className="modal-card-foot">

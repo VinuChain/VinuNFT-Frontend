@@ -7,6 +7,7 @@ import { exceedsTokenDecimals } from "../common/utils";
 import ActionButton from "./ActionButton";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
+import SpokenStatus from "./SpokenStatus";
 import { useReturnFocus } from "../common/returnFocus";
 
 const defaultValues = {
@@ -44,6 +45,7 @@ export default function EditModal({
         watch,
         schemaReady,
         schemaNotice,
+        schemaStatus,
     } = useSchemaForm("edit", true, {
         defaultValues,
         shouldUnregister: true,
@@ -251,6 +253,7 @@ export default function EditModal({
                 ) : (
                     <></>
                 )}
+                <SpokenStatus text={schemaStatus} />
                 {schemaNotice}
             </section>
             <footer className="modal-card-foot">

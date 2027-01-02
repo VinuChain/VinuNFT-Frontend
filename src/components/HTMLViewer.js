@@ -43,6 +43,8 @@ export function SandboxedContent({ source, title, announce, loadSanitizer }) {
         sanitize: sanitizers.get(loadSanitizer),
     }));
     const [failed, setFailed] = useState(false);
+    // A card that the visitor retried says how that went.
+    const [asked, setAsked] = useState(false);
     const [attempt, setAttempt] = useState(0);
     const [height, setHeight] = useState("0px");
     const [shown, setShown] = useState(false);
@@ -52,6 +54,8 @@ export function SandboxedContent({ source, title, announce, loadSanitizer }) {
 
     const retry = useCallback(() => {
         const node = box.current;
+        // Gone from the page, and not yet from the set below.
+        if (!node) return;
         // The button goes away, and would take the focus with it.
         if (node.contains(document.activeElement)) {
             node.tabIndex = -1;
@@ -113,7 +117,7 @@ export function SandboxedContent({ source, title, announce, loadSanitizer }) {
             {failed ? (
                 <div
                     className="nft-muted"
-                    role={announce ? "alert" : undefined}
+                    role={announce || asked ? "alert" : undefined}
                 >
                     <p>
                         This content couldn't be loaded. If trying again doesn't
@@ -123,7 +127,10 @@ export function SandboxedContent({ source, title, announce, loadSanitizer }) {
                         type="button"
                         className="button is-small nft-viewer-retry"
                         aria-label={`Try again: ${title}`}
-                        onClick={retry}
+                        onClick={() => {
+                            setAsked(true);
+                            retry();
+                        }}
                     >
                         Try again
                     </button>

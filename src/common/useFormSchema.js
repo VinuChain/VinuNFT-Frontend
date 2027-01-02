@@ -27,7 +27,8 @@ function loadSchemas() {
 /**
  * `useForm` for one of the dialogs' forms. `name` is the form's schema in
  * schemas.js. The caller must keep its submit button off until `schemaReady`,
- * and show `schemaNotice`.
+ * show `schemaNotice` and say `schemaStatus` in a status region, which is
+ * there before it has text.
  */
 export function useSchemaForm(name, isOpen, options) {
     const [status, setStatus] = useState(schemas ? "ready" : "loading");
@@ -90,9 +91,16 @@ export function useSchemaForm(name, isOpen, options) {
                 </button>
             </div>
         ) : status === "loading" ? (
-            // Not a live region: the dialogs already have theirs.
             <p className="help">Loading the form...</p>
         ) : null;
 
-    return { ...form, schemaReady: status === "ready", schemaNotice };
+    // Worded unlike the line on screen, which is also read in its place.
+    const schemaStatus = status === "loading" ? "The form is loading." : "";
+
+    return {
+        ...form,
+        schemaReady: status === "ready",
+        schemaNotice,
+        schemaStatus,
+    };
 }

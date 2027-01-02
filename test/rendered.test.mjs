@@ -5591,6 +5591,29 @@ for (const name of ["Marked", "Page"]) {
 }
 
 test(
+    "a card preview that fails again after its retry says so, and only it",
+    { skip: !hasBuild },
+    async () => {
+        const { context, gate, card } = await openGatedCards("fail");
+        try {
+            const marked = card("View Marked");
+            const other = card("View Page");
+            const retry = marked.getByRole("button", { name: /^Try again/ });
+            await retry.waitFor();
+            await other.getByRole("button", { name: /^Try again/ }).waitFor();
+            await retry.click();
+            await marked
+                .getByRole("alert")
+                .filter({ hasText: "This content couldn't be loaded." })
+                .waitFor();
+            assert.equal(await other.getByRole("alert").count(), 0);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
     "one retry brings back every failed card preview, and none of them alerts",
     { skip: !hasBuild },
     async () => {

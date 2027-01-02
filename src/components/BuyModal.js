@@ -129,6 +129,7 @@ export default function BuyModal({
         watch,
         schemaReady,
         schemaNotice,
+        schemaStatus,
     } = useSchemaForm("buy", isOpen, {
         defaultValues,
     });
@@ -571,7 +572,7 @@ export default function BuyModal({
         <div style={{ position: "relative", zIndex: 10000 }}>
             <ModalCard title="Buy NFT" onDismiss={() => closeModal(null, null)}>
                 <section className="modal-card-body nft-quantity">
-                    <SpokenStatus text={termsStatus} />
+                    <SpokenStatus text={termsStatus || schemaStatus} />
                     <p>Listed quantity: {maxAmount?.toString()}</p>
                     {sellerBalance == null ? (
                         <p>
