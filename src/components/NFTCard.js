@@ -3,7 +3,6 @@ import { ethers } from "ethers";
 import { useReadProvider } from "../common/provider";
 import config from "../config";
 import { v1 } from "../common/abi";
-import { navigate } from "gatsby-link";
 import TypeTag from "./TypeTag";
 import { useRecoilState } from "recoil";
 import {
@@ -15,6 +14,7 @@ import {
 import HTMLViewer from "./HTMLViewer";
 import MarkdownViewer from "./MarkdownViewer";
 import Address from "./Address";
+import RoutingLink from "./RoutingLink";
 import Skeleton from "react-loading-skeleton";
 import "react-loading-skeleton/dist/skeleton.css";
 import { fetchTokenMetadata, getTokenContent } from "../common/nftInfo";
@@ -198,30 +198,17 @@ export default function NFTCard({ id, type }) {
     }, [tokenData, contentHidden]);
 
     const effectiveTokenAuthor = tokenAuthor || null;
-    const nftPath = `/nft?type=${type}&id=${id}`;
-    const tokenLabel = tokenData?.name || `${type} NFT #${id}`;
+    // The title and the link's name. A hidden token's own name is in neither.
+    const tokenLabel =
+        (!contentHidden && tokenData?.name) || `${type} NFT #${id}`;
     const imageAltText = `${tokenLabel} image preview`;
-    const handleCardKeyDown = (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            navigate(nftPath);
-        }
-    };
 
     if (!exists) {
         return <></>;
     }
 
     return (
-        <div
-            className="card m-3 cursor-pointer"
-            style={styles.card}
-            onClick={() => navigate(nftPath)}
-            onKeyDown={handleCardKeyDown}
-            role="link"
-            tabIndex={0}
-            aria-label={`View ${tokenLabel}`}
-        >
+        <div className="card m-3" style={styles.card}>
             <div style={styles.cardPreview}>
                 {policyStatus ? (
                     <ContentNotice status={policyStatus} compact />
@@ -237,9 +224,15 @@ export default function NFTCard({ id, type }) {
                     />
                 ) : tokenType && tokenContent !== null ? (
                     tokenType == "text/html" ? (
-                        <HTMLViewer source={tokenContent} />
+                        <HTMLViewer
+                            source={tokenContent}
+                            title={`Preview of ${tokenLabel}`}
+                        />
                     ) : tokenType == "text/markdown" ? (
-                        <MarkdownViewer source={tokenContent} />
+                        <MarkdownViewer
+                            source={tokenContent}
+                            title={`Preview of ${tokenLabel}`}
+                        />
                     ) : (
                         <pre
                             className="nft-plain"
@@ -256,17 +249,20 @@ export default function NFTCard({ id, type }) {
             <div className="card-content">
                 <div className="media">
                     <div className="media-content">
-                        <p className="title is-4 mb-0 nft-card__title">
-                            {contentHidden
-                                ? `${type} NFT #${id}`
-                                : tokenData?.name ||
-                                  (tokenData ? (
-                                      "Untitled"
-                                  ) : previewError ? (
-                                      previewError
-                                  ) : (
-                                      <Skeleton />
-                                  ))}
+                        <p className="title is-4 mb-0">
+                            {/* Its ::after covers the whole card (globals.css),
+                                so the preview frame stays outside the link. */}
+                            <RoutingLink
+                                className="nft-card__title"
+                                href={`/nft/?type=${type}&id=${id}`}
+                                aria-label={`View ${tokenLabel}`}
+                            >
+                                {contentHidden || tokenData || previewError ? (
+                                    tokenLabel
+                                ) : (
+                                    <Skeleton />
+                                )}
+                            </RoutingLink>
                         </p>
                         <span className="subtitle is-6 mt-0 nft-card__author">
                             {effectiveTokenAuthor !== null ? (

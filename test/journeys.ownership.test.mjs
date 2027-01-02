@@ -2436,7 +2436,7 @@ const vaultMetadataURI = `data:application/json;base64,${Buffer.from(
     JSON.stringify({ name: null, description: null })
 ).toString("base64")}`;
 const vaultCardsSelector =
-    '[role="link"][aria-label^="View text NFT #"], [role="link"][aria-label^="View image NFT #"]';
+    '.card a[aria-label^="View text NFT #"], .card a[aria-label^="View image NFT #"]';
 const balanceSelector = new ethers.utils.Interface([
     "function balanceOf(address,uint256) view returns (uint256)",
 ]).getSighash("balanceOf");
@@ -2532,7 +2532,9 @@ for (const delayed of [false, true]) {
                 await installMockWallet(page, { chain: { answers: wallet } });
                 await routeOffline(page, origin, { rpc: { eth_call: (body) => answerCall(publicReads, body) } });
                 await page.goto(origin + "/", { waitUntil: "domcontentloaded" });
-                const card = page.getByRole("link", { name: "View Reader card" });
+                const card = page.locator(".card", {
+                    has: page.getByRole("link", { name: "View Reader card" }),
+                });
                 const preview = card.getByText("Recovered preview", { exact: true });
                 const failure = card.getByText("Creator unavailable, media not checked", { exact: true });
                 await failure.waitFor();
@@ -2560,7 +2562,9 @@ for (const delayed of [false, true]) {
                 await preview.waitFor();
                 if (delayed) {
                     assert.equal(await banner.innerText(), message, "another card's URI error stays");
-                    await page.getByRole("link", { name: "View text NFT #2" }).getByText("No media").waitFor();
+                    await page.locator(".card", {
+                        has: page.getByRole("link", { name: "View text NFT #2" }),
+                    }).getByText("No media").waitFor();
                 } else {
                     assert.equal(await banner.count(), 0, "the recovered creator's own error cleared");
                 }

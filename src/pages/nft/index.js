@@ -1162,6 +1162,7 @@ function NFTDetail({ location }) {
                                         `.tabs li a` geometry still applies. */}
                                     <ul role="tablist">
                                         <li
+                                            role="presentation"
                                             className={
                                                 isOwners
                                                     ? "is-active has-text-weight-semibold"
@@ -1184,6 +1185,7 @@ function NFTDetail({ location }) {
                                             </a>
                                         </li>
                                         <li
+                                            role="presentation"
                                             className={
                                                 isOwners
                                                     ? ""

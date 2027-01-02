@@ -14,10 +14,6 @@ a {
     box-sizing: border-box;
 }
 
-.cursor-pointer {
-    cursor: pointer;
-}
-
 .nft-plain {
     background-color: inherit;
 }
@@ -63,6 +59,28 @@ html:not([data-hydrated]) input:not(.file-input),
 html:not([data-hydrated]) select,
 html:not([data-hydrated]) label.file-label {
     animation: vinunft-not-ready 150ms 300ms forwards;
+}
+
+/* Out of sight until the keyboard reaches it, then over the header. */
+.skip-link {
+    background: #79ebc6;
+    border-radius: 8px;
+    color: #07100d;
+    font-weight: 900;
+    left: 0.75rem;
+    padding: 0.75rem 1rem;
+    position: fixed;
+    top: 0.75rem;
+    z-index: 35;
+}
+
+.skip-link:not(:focus) {
+    transform: translateY(-200%);
+}
+
+.skip-link:focus-visible {
+    outline: 2px solid #07100d;
+    outline-offset: -5px;
 }
 
 .vinunft-header-shell {
@@ -403,6 +421,27 @@ html:not([data-hydrated]) label.file-label {
     min-height: 2.5em;
 }
 
+/* The link of the whole card. Bulma colours links blue. */
+.card a.nft-card__title {
+    color: inherit;
+}
+
+.card .nft-card__title::after {
+    border-radius: 0.25rem;
+    content: "";
+    inset: 0;
+    position: absolute;
+}
+
+.card .nft-card__title:focus-visible {
+    outline: none;
+}
+
+.card .nft-card__title:focus-visible::after {
+    outline: 3px solid #26745f;
+    outline-offset: 2px;
+}
+
 .card .nft-card__author {
     -webkit-line-clamp: 1;
     line-height: 1.5;
@@ -471,6 +510,10 @@ html:not([data-hydrated]) label.file-label {
     line-height: 1.35;
     margin: 0;
     text-transform: uppercase;
+}
+
+.marketplace-coverage {
+    margin-bottom: 1.5rem;
 }
 
 .marketplace-filters {
@@ -1178,6 +1221,33 @@ body .help {
  * same signal while clearing AA. */
 .notification.is-danger {
     background-color: #c8203f;
+}
+
+/* White on Bulma's own green, blue and red is 2.14:1, 3.51:1 and 3.61:1. Here it
+ * is 5.3:1 or more. `body` outranks Bulma's own rule. */
+body .tag:not(body).is-success {
+    background-color: #257953;
+}
+
+body .tag:not(body).is-info {
+    background-color: #2b6ca3;
+}
+
+body .tag:not(body).is-danger {
+    background-color: #c8203f;
+}
+
+/* The same greens and reds as text on white. Bulma's helpers use !important. */
+.marketplace-listing__availability.has-text-success {
+    color: #257953 !important;
+}
+
+.marketplace-listing__availability.has-text-warning {
+    color: #8a5a00 !important;
+}
+
+.marketplace-listing__availability.has-text-danger {
+    color: #c8203f !important;
 }
 
 /* WCAG 2.5.8: pointer targets need 24x24 CSS px. Native checkboxes render at

@@ -6,6 +6,7 @@ import TransactionNotifications from "./components/TransactionNotifications";
 import "./styles/globals.css";
 import config from "./config";
 import { CONTENT_POLICY_URL, REPORT_URL } from "./common/contentPolicy";
+import { focusInPlace } from "./common/returnFocus";
 
 const VINUCHAIN_SOCIAL_LINKS = [
     {
@@ -70,6 +71,30 @@ const FOOTER_LINKS = [
     },
 ];
 
+/**
+ * Each page renders its own header, so the header is inside <main>. Go to what
+ * comes after it and the page error. Without a header, or without JavaScript,
+ * the link works by its address alone.
+ */
+function skipToContent(event) {
+    let content = document.querySelector(
+        "#main .vinunft-header-shell"
+    )?.nextElementSibling;
+    while (content?.matches(".message")) content = content.nextElementSibling;
+    if (!content) return;
+    event.preventDefault();
+    if (!content.hasAttribute("tabindex")) {
+        content.tabIndex = -1;
+        // Only for now: a click on the page must not focus it later.
+        content.addEventListener(
+            "blur",
+            () => content.removeAttribute("tabindex"),
+            { once: true }
+        );
+    }
+    focusInPlace(content);
+}
+
 export default function Wrapper({ children }) {
     // The server HTML is on screen before React has attached a single handler.
     // Effects run once hydration has committed, so this is when buttons start
@@ -111,10 +136,15 @@ export default function Wrapper({ children }) {
             ) : (
                 <></>
             )}
+            <a className="skip-link" href="#main" onClick={skipToContent}>
+                Skip to main content
+            </a>
             <div>
                 {/* A full screen, so the footer starts below it and nothing
                     visible moves when the page's data arrives. */}
-                <div style={{ minHeight: "100vh" }}>{children}</div>
+                <main id="main" style={{ minHeight: "100vh" }}>
+                    {children}
+                </main>
                 <TransactionNotifications />
                 <footer className="vinunft-footer">
                     <div className="vinunft-footer__inner">

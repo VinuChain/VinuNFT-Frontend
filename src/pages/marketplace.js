@@ -353,19 +353,8 @@ export default function Marketplace() {
             </Helmet>
             <Header />
             <StandardErrorDisplay />
-            <main className="vinunft-page">
+            <div className="vinunft-page">
                 <section className="vinunft-page__header">
-                    <p className="vinunft-page__eyebrow">
-                        {error
-                            ? "Index scan failed - listing coverage is unknown"
-                            : coverageLine(coverage)}
-                        {hiddenByPolicy > 0
-                            ? ` ${hiddenByPolicy} listing(s) are not shown here under the content policy. They still exist on chain and can still be bought or delisted through any other client.`
-                            : ""}
-                        {withheldUnknownCreator > 0
-                            ? ` ${withheldUnknownCreator} listing(s) are held back because their creator could not be read, so the content policy could not be applied to them. Reload to try again.`
-                            : ""}
-                    </p>
                     <h1 className="title">Marketplace</h1>
                     <button
                         className="button is-small"
@@ -448,6 +437,19 @@ export default function Marketplace() {
                     </label>
                 </section>
 
+                {/* Below the filters: it grows when the data arrives. */}
+                <p className="vinunft-page__eyebrow marketplace-coverage">
+                    {error
+                        ? "Index scan failed - listing coverage is unknown"
+                        : coverageLine(coverage)}
+                    {hiddenByPolicy > 0
+                        ? ` ${hiddenByPolicy} listing(s) are not shown here under the content policy. They still exist on chain and can still be bought or delisted through any other client.`
+                        : ""}
+                    {withheldUnknownCreator > 0
+                        ? ` ${withheldUnknownCreator} listing(s) are held back because their creator could not be read, so the content policy could not be applied to them. Reload to try again.`
+                        : ""}
+                </p>
+
                 {error ? (
                     <p className="notification is-danger">{error}</p>
                 ) : loading ? (
@@ -493,7 +495,7 @@ export default function Marketplace() {
                         )}
                     </>
                 )}
-            </main>
+            </div>
         </div>
     );
 }
