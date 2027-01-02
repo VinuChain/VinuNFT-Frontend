@@ -309,7 +309,7 @@ const probes = {
                 notes.push(`content: ${config.ipfsGateways[0]} unreachable this run (${e.message})`);
             }
         }
-        return `text#1 metadata "${metadata.name}" (${source}) passed schemas.tokenMetadata; blocklist entries: ${blocklist.entries.length}`;
+        return `text#1 metadata "${metadata.name}" (${source}) passed validateTokenMetadata; blocklist entries: ${blocklist.entries.length}`;
     },
 
     async recovery() {

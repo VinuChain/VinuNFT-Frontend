@@ -162,3 +162,66 @@ test("a gateway serving an error page with a 200 does not end the metadata fetch
     assert.equal(result.metadata.name, "Recovered");
     assert.equal(seen.length, 2, "the working gateway must be reached");
 });
+
+// Every field the validator keeps, refused for each way it can be wrong.
+const LIMITS = { name: 512, description: 8192, image: 2048, text_uri: null };
+
+for (const [field, limit] of Object.entries(LIMITS)) {
+    test(`a ${field} that is not a string is refused`, async () => {
+        for (const value of [1, true, {}, ["a"]]) {
+            await assert.rejects(
+                () => fetchTokenMetadata(onChain({ [field]: value })),
+                /expected format/,
+                JSON.stringify(value)
+            );
+        }
+    });
+
+    test(`a ${field} may be empty or null`, async () => {
+        for (const value of ["", null]) {
+            const result = await fetchTokenMetadata(
+                onChain({ [field]: value })
+            );
+            assert.equal(result.metadata[field], value);
+        }
+    });
+
+    if (limit === null) continue;
+    test(`a ${field} is kept up to ${limit} characters and no further`, async () => {
+        const longest = "a".repeat(limit);
+        const result = await fetchTokenMetadata(onChain({ [field]: longest }));
+        assert.equal(result.metadata[field], longest);
+        await assert.rejects(
+            () => fetchTokenMetadata(onChain({ [field]: longest + "a" })),
+            /expected format/
+        );
+    });
+}
+
+test("a text_uri is bounded by the media cap", async () => {
+    const { default: config } = await import("../src/config.js");
+    const { validateTokenMetadata } = await import(
+        "../src/common/tokenMetadataSchema.js"
+    );
+    const longest = "a".repeat(config.maxMediaFetchBytes);
+    assert.ok(validateTokenMetadata({ text_uri: longest }));
+    assert.equal(validateTokenMetadata({ text_uri: longest + "a" }), null);
+});
+
+test("a document that is not an object is refused", async () => {
+    for (const document of [null, "text", 7, true]) {
+        await assert.rejects(
+            () => fetchTokenMetadata(onChain(document)),
+            /expected format/,
+            JSON.stringify(document)
+        );
+    }
+});
+
+test("a __proto__ key does not reach the result's prototype", async () => {
+    const result = await fetchTokenMetadata(
+        "data:application/json,%7B%22__proto__%22%3A%7B%22name%22%3A%22x%22%7D%7D"
+    );
+    assert.deepEqual(result.metadata, {});
+    assert.equal(result.metadata.name, undefined);
+});

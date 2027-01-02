@@ -4,7 +4,7 @@ import remarkRehype from "remark-rehype";
 import rehypeParse from "rehype-parse";
 import rehypeSanitize from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
-import schemas from "./schemas";
+import sanitizeSchemas from "./sanitizeSchemas";
 
 /*
  * The one sanitisation contract for user-authored NFT content.
@@ -32,7 +32,7 @@ import schemas from "./schemas";
  * `sanitizeMarkdown` uses.
  */
 export function markdownRehypePlugins() {
-    return [() => rehypeSanitize(schemas.validMarkdown)];
+    return [() => rehypeSanitize(sanitizeSchemas.validMarkdown)];
 }
 
 export function sanitizeMarkdown(source) {
@@ -40,7 +40,7 @@ export function sanitizeMarkdown(source) {
         unified()
             .use(remarkParse)
             .use(remarkRehype)
-            .use(rehypeSanitize, schemas.validMarkdown)
+            .use(rehypeSanitize, sanitizeSchemas.validMarkdown)
             .use(rehypeStringify)
             .processSync(source ?? "")
     );
@@ -50,7 +50,7 @@ export function sanitizeHtml(source) {
     return String(
         unified()
             .use(rehypeParse, { fragment: true })
-            .use(rehypeSanitize, schemas.validHTML)
+            .use(rehypeSanitize, sanitizeSchemas.validHTML)
             .use(rehypeStringify)
             .processSync(source ?? "")
     );

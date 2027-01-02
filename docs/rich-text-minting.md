@@ -15,8 +15,8 @@ page.
 Both formats go through `src/common/sanitize.js` before they are shown:
 
 - Markdown, in the editor preview and through `MarkdownViewer`, uses
-  `schemas.validMarkdown`.
-- HTML, through `HTMLViewer`, uses `schemas.validHTML`.
+  `sanitizeSchemas.validMarkdown`.
+- HTML, through `HTMLViewer`, uses `sanitizeSchemas.validHTML`.
 
 ## Disallowed Content
 

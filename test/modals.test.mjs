@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { ethers } from "ethers";
 import {
     hasBuild,
@@ -10,6 +12,8 @@ import {
     installMockWallet,
     connectWallet,
     openModal,
+    sends,
+    waitUntil,
     chainReceipt,
     answerCall,
     ifaces,
@@ -518,6 +522,196 @@ test(
             });
             assert.deepEqual(errors, []);
         } finally {
+            await context.close();
+        }
+    }
+);
+
+// --- the form schema, which each dialog fetches when it opens ---------------
+
+// A sentence only the schemas' script holds.
+const SCHEMA_MARKER = "without an exponent";
+
+/** Serve, hold or fail the scripts of the schema, and count the requests. */
+async function gateSchema(page) {
+    const gate = {
+        mode: "pass",
+        requests: 0,
+        held: [],
+        release() {
+            gate.mode = "pass";
+            for (const go of gate.held.splice(0)) go();
+        },
+    };
+    await page.route(
+        (url) =>
+            url.origin === origin &&
+            url.pathname.endsWith(".js") &&
+            readFileSync(join("public", url.pathname), "utf8").includes(
+                SCHEMA_MARKER
+            ),
+        async (route) => {
+            gate.requests += 1;
+            if (gate.mode === "fail") return route.abort();
+            if (gate.mode === "hold") {
+                await new Promise((go) => gate.held.push(go));
+            }
+            return route.fallback();
+        }
+    );
+    return gate;
+}
+
+// Each dialog, and input it accepts, so that only a missing schema can be what
+// keeps its button off.
+const FORMS = {
+    List: { answers: listedAnswers, open: /^List$/ },
+    "Edit listing": {
+        answers: listedAnswers,
+        open: /^Edit$/,
+        fill: async (card) => {
+            await card.getByLabel("Edit Price").check();
+            await card.locator('input[name="price"]').fill("2");
+        },
+    },
+    Burn: { answers: ownerAnswers, open: /^Burn$/ },
+    Gift: {
+        answers: ownerAnswers,
+        open: /^Gift$/,
+        fill: (card) => card.locator('input[name="to"]').fill(OTHER_SELLER),
+    },
+    Buy: { answers: sellerAnswers, open: /^Buy$/ },
+};
+
+async function openForm({ answers, open, fill }, mode) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const table = answers();
+    await installMockWallet(page, {
+        chain: {
+            answers: table,
+            blockNumber: BLOCK,
+            receipt: chainReceipt({ blockNumber: BLOCK }),
+        },
+    });
+    await routeOffline(page, origin, {
+        rpc: {
+            eth_blockNumber: BLOCK,
+            eth_call: (body) => answerCall(table, body),
+        },
+    });
+    const gate = await gateSchema(page);
+    await page.goto(`${origin}/nft/?type=text&id=1`, {
+        waitUntil: "domcontentloaded",
+    });
+    await connectWallet(page);
+    await page.locator("button", { hasText: open }).first().waitFor();
+    assert.equal(gate.requests, 0, "a closed dialog fetched the schema");
+    gate.mode = mode;
+    await openModal(page, open);
+    const card = activeCard(page);
+    await fill?.(card);
+    const button = card.locator(".modal-card-foot button").last();
+    return { page, context, card, button, gate };
+}
+
+// Press it whatever state it is in, and see that nothing reaches the wallet.
+async function pressAndExpectNothing(page, card, button) {
+    assert.equal(await button.isDisabled(), true);
+    await button.click({ force: true });
+    await button.focus().catch(() => {});
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    assert.deepEqual(await sends(page), []);
+    assert.equal(await card.count(), 1, "the dialog closed");
+}
+
+for (const [label, form] of Object.entries(FORMS)) {
+    test(
+        `${label}: nothing can be sent while the form is loading`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, card, button, gate } = await openForm(
+                form,
+                "hold"
+            );
+            try {
+                await card.getByText("Loading the form...").waitFor();
+                await waitUntil(() => gate.held.length > 0, {
+                    label: "the schema request",
+                });
+                await pressAndExpectNothing(page, card, button);
+                gate.release();
+                await card
+                    .getByText("Loading the form...")
+                    .waitFor({ state: "detached" });
+                await waitUntil(async () => !(await button.isDisabled()), {
+                    label: `${label}'s button`,
+                });
+            } finally {
+                gate.release();
+                await context.close();
+            }
+        }
+    );
+
+    test(
+        `${label}: a form that fails to load says so and can be retried`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, card, button, gate } = await openForm(
+                form,
+                "fail"
+            );
+            try {
+                const failure = card
+                    .getByRole("alert")
+                    .filter({ hasText: "We couldn't load this form." });
+                await failure.waitFor();
+                await pressAndExpectNothing(page, card, button);
+                gate.mode = "pass";
+                await failure
+                    .getByRole("button", { name: "Try again" })
+                    .press("Enter");
+                await failure.waitFor({ state: "detached" });
+                assert.ok(
+                    await focusIsInDialog(page),
+                    "the retry took the focus out of the dialog"
+                );
+                await waitUntil(async () => !(await button.isDisabled()), {
+                    label: `${label}'s button`,
+                });
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "what was typed while the form loaded is checked once it has",
+    { skip: !hasBuild },
+    async () => {
+        const { context, card, button, gate } = await openForm(
+            {
+                ...FORMS.Burn,
+                fill: (card) => card.locator('input[name="amount"]').fill("1e3"),
+            },
+            "hold"
+        );
+        try {
+            await waitUntil(() => gate.held.length > 0, {
+                label: "the schema request",
+            });
+            gate.release();
+            await card
+                .getByText(
+                    '"Amount" must be a whole number, without an exponent'
+                )
+                .waitFor();
+            assert.equal(await button.isDisabled(), true);
+        } finally {
+            gate.release();
             await context.close();
         }
     }

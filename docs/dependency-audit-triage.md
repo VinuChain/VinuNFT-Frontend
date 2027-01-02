@@ -79,8 +79,9 @@ No `package.json` range changed; this is a lockfile re-resolution.
 | `react-hook-form` | 7.15.3 | 7.87.0 | 0 |
 | `react-tooltip` | 4.2.21 | 4.5.1 | 1 |
 
-`joi` matters most here: it validates hostile token metadata in
-`src/common/nftInfo.js`, and 17.5.0 carried an uncaught `RangeError` on deeply
+`joi` mattered most here: it then validated hostile token metadata in
+`src/common/nftInfo.js` (now checked without joi, by
+`src/common/tokenMetadataSchema.js`), and 17.5.0 carried an uncaught `RangeError` on deeply
 nested input through recursive `link()` schemas. `query-string` pulled
 `decode-uri-component` from 0.2.0 to 0.2.2, closing the high-severity DoS on
 `location.search` parsing.

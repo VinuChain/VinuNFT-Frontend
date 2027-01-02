@@ -185,13 +185,21 @@ test("header exposes branded navigation and accessible mobile menu state", () =>
 });
 
 test("HTML sanitization does not allow style or data URL expansion", () => {
-    const schemas = read("src/common/schemas.js");
-    const validHtml = schemas.slice(schemas.indexOf("const validHTML"));
+    const schemas = read("src/common/sanitizeSchemas.js");
+    const markdownAt = schemas.indexOf("const validMarkdown");
+    const htmlAt = schemas.indexOf("const validHTML");
+    // A marker that moved must fail here, not slice the wrong text and pass.
+    assert.ok(markdownAt >= 0, "validMarkdown not found");
+    assert.ok(htmlAt > markdownAt, "validHTML not found after validMarkdown");
+    const validMarkdown = schemas.slice(markdownAt, htmlAt);
+    const validHtml = schemas.slice(htmlAt);
     const mint = read("src/pages/mint.js");
     const multiEditor = read("src/components/MultiEditor.js");
 
     assert.equal(validHtml.includes('"style"'), false);
     assert.equal(validHtml.includes('"data"'), false);
+    assert.equal(validMarkdown.includes('"style"'), false);
+    assert.equal(validMarkdown.includes('"data"'), false);
     assert.equal(mint.includes('value="text/markdown"'), true);
     assert.equal(mint.includes('value="text/html"'), false);
     assert.equal(mint.includes("Markdown is sanitized"), true);
@@ -202,8 +210,8 @@ test("HTML sanitization does not allow style or data URL expansion", () => {
     assert.equal(multiEditor.includes("rehypeSanitize"), false);
 
     const sanitize = read("src/common/sanitize.js");
-    assert.equal(sanitize.includes("schemas.validMarkdown"), true);
-    assert.equal(sanitize.includes("schemas.validHTML"), true);
+    assert.equal(sanitize.includes("sanitizeSchemas.validMarkdown"), true);
+    assert.equal(sanitize.includes("sanitizeSchemas.validHTML"), true);
 
     // Both viewers must go through that module, not build their own pipeline.
     for (const viewer of ["MarkdownViewer", "HTMLViewer"]) {
@@ -214,6 +222,14 @@ test("HTML sanitization does not allow style or data URL expansion", () => {
             `${viewer} must not build its own pipeline`
         );
         assert.equal(source.includes("common/sanitize"), true);
+        // Each renders through the one shared frame and builds none itself.
+        assert.equal(source.includes("<SandboxedContent"), true);
+        assert.equal(source.includes("dangerouslySetInnerHTML"), false);
+    }
+    {
+        const source = read("src/components/HTMLViewer.js");
+        assert.equal(source.match(/<iframe\b/g).length, 1);
+        assert.equal(source.includes("srcDoc={html}"), true);
         // Sanitised output is still rendered into a sandboxed iframe. The
         // value matters: a bare `sandbox` is `sandbox={true}` in JSX, which
         // React drops for a non-boolean attribute, so the frame shipped with

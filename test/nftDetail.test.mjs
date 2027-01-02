@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { ethers } from "ethers";
 import {
     hasBuild,
@@ -1209,5 +1211,145 @@ test(
         const text = await page.evaluate(() => document.body.innerText);
         assert.equal(text.match(/\bAGO\b/g)?.length, 2);
         assert.doesNotMatch(text, /BLOCK \d+/);
+    }
+);
+
+// --- the viewers, which fetch the sanitiser when they first render ----------
+
+// Only the sanitiser's scripts hold this.
+const SANITIZER_MARKER = "clobberPrefix";
+
+const VIEWERS = {
+    HTML: "data:text/html,<p>seen</p><script>unseen()</script>",
+    Markdown: "data:text/markdown,seen<script>unseen()</script>",
+};
+
+/** The item page of a token, with the sanitiser served, held or failed. */
+async function openViewer(textUri, mode) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const answers = nftPageAnswers({
+        uri: onChain({ name: "Viewed", text_uri: textUri }),
+    });
+    await routeOffline(page, origin, {
+        rpc: {
+            eth_blockNumber: BLOCK,
+            eth_call: (body) => answerCall(answers, body),
+        },
+    });
+    const gate = {
+        mode,
+        requests: 0,
+        held: [],
+        release() {
+            gate.mode = "pass";
+            for (const go of gate.held.splice(0)) go();
+        },
+    };
+    await page.route(
+        (url) =>
+            url.origin === origin &&
+            url.pathname.endsWith(".js") &&
+            readFileSync(join("public", url.pathname), "utf8").includes(
+                SANITIZER_MARKER
+            ),
+        async (route) => {
+            gate.requests += 1;
+            if (gate.mode === "fail") return route.abort();
+            if (gate.mode === "hold") {
+                await new Promise((go) => gate.held.push(go));
+            }
+            return route.fallback();
+        }
+    );
+    await page.goto(`${origin}/nft/?type=text&id=1`, {
+        waitUntil: "domcontentloaded",
+    });
+    return { page, gate };
+}
+
+const frameText = (page) =>
+    page
+        .locator("iframe")
+        .first()
+        .evaluate((node) => node.contentDocument?.body?.innerText ?? "");
+
+/** The frame holds the sanitised content, sandboxed as ever. */
+async function sanitisedFrame(page) {
+    await page.locator("iframe").waitFor({ state: "attached" });
+    await waitUntil(async () => /seen/.test(await frameText(page)), {
+        label: "the content in the viewer",
+    });
+    const frame = page.locator("iframe").first();
+    assert.equal(await frame.getAttribute("sandbox"), "allow-same-origin");
+    assert.doesNotMatch(await frame.getAttribute("srcdoc"), /<script|unseen/);
+    await page
+        .getByText("Loading content...")
+        .waitFor({ state: "detached" });
+}
+
+for (const [kind, textUri] of Object.entries(VIEWERS)) {
+    test(
+        `${kind} viewer: says it is loading and shows nothing of the token until it can sanitise it`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, gate } = await openViewer(textUri, "hold");
+            try {
+                await page.getByText("Loading content...").waitFor();
+                await waitUntil(() => gate.held.length > 0, {
+                    label: "the sanitiser request",
+                });
+                assert.equal(await page.locator("iframe").count(), 0);
+                assert.doesNotMatch(
+                    await page.locator("main").innerHTML(),
+                    /unseen/
+                );
+                gate.release();
+                await sanitisedFrame(page);
+            } finally {
+                gate.release();
+            }
+        }
+    );
+
+    test(
+        `${kind} viewer: says when it cannot load, and a retry shows the content`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, gate } = await openViewer(textUri, "fail");
+            const failure = page
+                .getByRole("alert")
+                .filter({ hasText: "This content couldn't be loaded." });
+            await failure.waitFor();
+            assert.equal(await page.locator("iframe").count(), 0);
+            assert.doesNotMatch(
+                await page.locator("main").innerHTML(),
+                /unseen/
+            );
+            gate.mode = "pass";
+            await failure.getByRole("button").press("Enter");
+            await sanitisedFrame(page);
+            assert.equal(await failure.count(), 0);
+            assert.equal(
+                await page.evaluate(() =>
+                    Boolean(
+                        document.activeElement?.querySelector(":scope > iframe")
+                    )
+                ),
+                true,
+                "the retry dropped the focus"
+            );
+        }
+    );
+}
+
+test(
+    "a plain text token never fetches the sanitiser",
+    { skip: !hasBuild },
+    async () => {
+        const { page, gate } = await openViewer("data:text/plain,seen", "pass");
+        await page.locator(".nft-plain").waitFor();
+        await page.waitForTimeout(1000);
+        assert.equal(gate.requests, 0);
     }
 );

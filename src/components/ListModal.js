@@ -1,14 +1,9 @@
 import React, { useState, useEffect } from "react";
-import { useForm } from "react-hook-form";
-import { joiResolver } from "@hookform/resolvers/joi";
-import {
-    minAmount,
-    positiveQuantity,
-    subtractAmounts,
-} from "../common/amounts";
+import { useSchemaForm } from "../common/useFormSchema";
+import { minAmount, positiveQuantity } from "../common/amounts";
+import { listingWarning } from "../common/listingWarning";
 import { useSettlementTerms } from "../common/useSettlementTerms";
 import ValidatedInput from "./ValidatedInput";
-import schemas from "../common/schemas";
 import { useTransactionHelper } from "../common/transaction_status";
 import { atom, useRecoilState, useSetRecoilState } from "recoil";
 import { asReadError, formatError, standardErrorState } from "../common/error";
@@ -92,10 +87,10 @@ export default function ListModal({
         formState: { isDirty, isValid, errors },
         handleSubmit,
         watch,
-    } = useForm({
+        schemaReady,
+        schemaNotice,
+    } = useSchemaForm("list", isOpen, {
         defaultValues,
-        mode: "onChange",
-        resolver: joiResolver(schemas.list),
     });
 
     const watchAmount = positiveQuantity(watch("amount"));
@@ -144,29 +139,6 @@ export default function ListModal({
         if (data) {
             onClose(data.amount, data.paymentToken, data.price);
         }
-    };
-
-    const warningMessage = () => {
-        let message = "";
-        if (availableAmount == 0) {
-            message +=
-                'You don\'t have any "free" (not tied to listings) tokens. ';
-        } else {
-            message += `You only have ${availableAmount} "free" (not tied to listings) token${
-                availableAmount == 1 ? "" : "s"
-            }. `;
-        }
-
-        message += `Proceeding will use ${subtractAmounts(
-            watchAmount,
-            availableAmount
-        )} token${
-            subtractAmounts(watchAmount, availableAmount) == 1 ? "" : "s"
-        } `;
-        message +=
-            "tied to existing listings, making some listings unfulfillable.";
-
-        return message;
     };
 
     const handleTransaction = useTransactionHelper();
@@ -317,7 +289,7 @@ export default function ListModal({
     const mayApprove = limit != null && balance > 0;
     const warning =
         limit != null && watchAmount > limit && watchAmount <= balance
-            ? warningMessage()
+            ? listingWarning(watchAmount, availableAmount)
             : null;
     // What the dialog still has to read before it can offer to list.
     const approvalUnknown = approval === "failed" || pending === "late";
@@ -326,6 +298,7 @@ export default function ListModal({
         if (termsFailed) retryTerms();
     };
     const cannotList =
+        !schemaReady ||
         limit == null ||
         (!isValid && isDirty) ||
         watchAmount == null ||
@@ -524,6 +497,7 @@ export default function ListModal({
                 ) : (
                     <></>
                 )}
+                {schemaNotice}
             </section>
             <footer className="modal-card-foot">
                 <ActionButton {...action} terms={[walletAddress, warning]} />

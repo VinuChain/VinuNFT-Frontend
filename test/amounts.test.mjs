@@ -13,13 +13,18 @@ const {
 const LIMIT = 2n ** 53n;
 
 test("preview quantities accept only positive safe integers", () => {
-    for (const input of [3, "3e0", "3.0"]) {
+    for (const input of [3, "3", "3.0", " +3 "]) {
         assert.equal(positiveQuantity(input), 3);
     }
     assert.equal(positiveQuantity("9007199254740991"), Number.MAX_SAFE_INTEGER);
     for (const input of [
         "",
         "3e",
+        "3e0",
+        "1e3",
+        "3E2",
+        "0x3",
+        null,
         "1.5",
         "3.0000000000000001",
         "0.99999999999999999",
@@ -69,4 +74,22 @@ test("a missing amount leaves the minimum unknown in either order", () => {
             assert.equal(minAmount(missing, known), null);
         }
     }
+});
+
+// The preview and the submitted value must not disagree about what is typed.
+test("the dialogs' schema takes the quantities the preview takes", async () => {
+    const { default: schemas } = await import("../src/common/schemas.js");
+    for (const input of ["1", "3", "3.0", "9007199254740991"]) {
+        const { value, error } = schemas.buy.validate({ amount: input });
+        assert.equal(error, undefined, input);
+        assert.equal(value.amount, positiveQuantity(input), input);
+    }
+    for (const input of ["3e0", "1e3", "3E2", "1.5", "0", "-1", "0x3"]) {
+        assert.ok(schemas.buy.validate({ amount: input }).error, input);
+        assert.equal(positiveQuantity(input), null, input);
+    }
+    assert.equal(
+        schemas.buy.validate({ amount: "1e3" }).error.message,
+        '"Amount" must be a whole number, without an exponent'
+    );
 });

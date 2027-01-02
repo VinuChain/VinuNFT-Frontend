@@ -872,3 +872,110 @@ test(
         }
     }
 );
+
+// --- prices and amounts the token parser would refuse -----------------------
+
+const EXPONENT =
+    '"Price" must be written as a plain number, without an exponent';
+const TOO_PRECISE =
+    /USDT prices must have at most 6 decimal places after the decimal point\./;
+
+/** Open the list or edit dialog on a USDT listing, ready for a price. */
+async function priceDialog(kind) {
+    const { page, context } = await openNft(listingFixture());
+    await waitForQuiet(page);
+    const body = page.locator(".modal-card-body");
+    const price = body.locator('input[name="price"]');
+    if (kind === "List") {
+        await openModal(page, /^List$/);
+        await body.locator("select").selectOption("usdt");
+        await waitForTextMatch(footerButton(page), /^List$/);
+    } else {
+        await openModal(page, /^Edit$/);
+        await body.getByLabel("Edit Price").check();
+    }
+    return { page, context, body, price };
+}
+
+const ready = (button) =>
+    waitUntil(async () => !(await button.isDisabled()), {
+        label: "the footer button",
+    });
+
+for (const kind of ["List", "Edit"]) {
+    for (const [typed, message] of [
+        ["1e-7", EXPONENT],
+        ["1e3", EXPONENT],
+        ["0.0000001", TOO_PRECISE],
+    ]) {
+        test(
+            `${kind}: the price ${typed} is refused before anything is sent`,
+            { skip: !hasBuild },
+            async () => {
+                const { page, context, body, price } = await priceDialog(kind);
+                try {
+                    // A good price first, so the refusal is this one's doing.
+                    await price.fill("2");
+                    await ready(footerButton(page));
+                    await price.fill(typed);
+                    await waitForTextMatch(
+                        body,
+                        message instanceof RegExp
+                            ? message
+                            : new RegExp(message)
+                    );
+                    assert.equal(await footerButton(page).isDisabled(), true);
+                    await footerButton(page).click({ force: true });
+                    await page.waitForTimeout(500);
+                    assert.deepEqual(await sends(page), []);
+                } finally {
+                    await context.close();
+                }
+            }
+        );
+    }
+
+    test(
+        `${kind}: a price with all of USDT's six decimals is sent`,
+        { skip: !hasBuild },
+        async () => {
+            const { page, context, price } = await priceDialog(kind);
+            try {
+                await price.fill("0.000001");
+                await ready(footerButton(page));
+                await footerButton(page).click();
+                await waitForWalletCalls(page, "eth_sendTransaction", 1);
+                const [tx] = (await sends(page))[0].params;
+                const decoded = marketplaceIface.decodeFunctionData(
+                    kind === "List" ? "listToken" : "editListing",
+                    tx.data
+                );
+                // The price is the fourth argument of both calls.
+                assert.equal(decoded[3].toString(), "1");
+            } finally {
+                await context.close();
+            }
+        }
+    );
+}
+
+test(
+    "List: the amount 1e0 is refused rather than read as a number",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context, body } = await priceDialog("List");
+        try {
+            await body.locator('input[name="amount"]').fill("1e0");
+            await waitForTextMatch(
+                body,
+                /"Amount" must be a whole number, without an exponent/
+            );
+            assert.equal(await footerButton(page).isDisabled(), true);
+            await footerButton(page).click({ force: true });
+            await page.waitForTimeout(500);
+            assert.deepEqual(await sends(page), []);
+        } finally {
+            await context.close();
+        }
+    }
+);

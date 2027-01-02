@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const { default: schemas } = await import("../src/common/schemas.js");
+const { default: sanitizeSchemas } = await import(
+    "../src/common/sanitizeSchemas.js"
+);
 
 // etherValidator exercised via schemas.list
 
@@ -33,9 +36,25 @@ test("schemas.list: 19-decimal price sets error (over-18-decimals)", () => {
     assert.ok(result.error !== undefined, "expected a validation error");
 });
 
-test("schemas.validMarkdown.protocols.src does not include data URIs", () => {
+for (const price of ["1e-7", "1e3", "1E3"]) {
+    for (const form of ["list", "edit"]) {
+        test(`schemas.${form}: refuses the exponent price ${price}`, () => {
+            const result = schemas[form].validate({
+                amount: 1,
+                price,
+                ...(form === "list" && { paymentToken: "USDT" }),
+            });
+            assert.equal(
+                result.error?.message,
+                '"Price" must be written as a plain number, without an exponent'
+            );
+        });
+    }
+}
+
+test("sanitizeSchemas.validMarkdown.protocols.src does not include data URIs", () => {
     assert.equal(
-        schemas.validMarkdown.protocols.src.includes("data"),
+        sanitizeSchemas.validMarkdown.protocols.src.includes("data"),
         false,
         "validMarkdown must not allow data: URIs in src to prevent data-URI XSS"
     );

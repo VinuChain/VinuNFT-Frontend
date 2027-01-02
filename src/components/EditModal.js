@@ -1,9 +1,9 @@
 import React, { useState } from "react";
-import { useForm } from "react-hook-form";
-import { joiResolver } from "@hookform/resolvers/joi";
-import { positiveQuantity, subtractAmounts } from "../common/amounts";
-import schemas from "../common/schemas";
+import { useSchemaForm } from "../common/useFormSchema";
+import { positiveQuantity } from "../common/amounts";
+import { listingWarning } from "../common/listingWarning";
 import config from "../config";
+import { exceedsTokenDecimals } from "../common/utils";
 import ActionButton from "./ActionButton";
 import { AvailableBalance } from "./FulfillabilityInfo";
 import ModalCard from "./ModalCard";
@@ -42,15 +42,19 @@ export default function EditModal({
         formState: { isDirty, isValid, isSubmitting, errors },
         handleSubmit,
         watch,
-    } = useForm({
+        schemaReady,
+        schemaNotice,
+    } = useSchemaForm("edit", true, {
         defaultValues,
         shouldUnregister: true,
-        mode: "onChange",
-        resolver: joiResolver(schemas.edit),
     });
 
     const watchAmount = positiveQuantity(watch("amount"));
     const watchPrice = watch("price");
+    // The schema allows 18 decimal places for every token. The listing's token
+    // decides how many survive parseUnits, as in ListModal.
+    const priceTooPrecise =
+        editPrice && exceedsTokenDecimals(watchPrice ?? "", paymentToken);
 
     const submit = (data) => {
         if (removed || changed || (editAmount && !canEditAmount)) return;
@@ -58,29 +62,6 @@ export default function EditModal({
             editAmount ? data.amount : null,
             editPrice ? data.price : null
         );
-    };
-
-    const warningMessage = () => {
-        let message = "";
-        if (availableAmount == 0) {
-            message +=
-                'You don\'t have any "free" (not tied to listings) tokens. ';
-        } else {
-            message += `You only have ${availableAmount} "free" (not tied to listings) token${
-                availableAmount == 1 ? "" : "s"
-            }. `;
-        }
-
-        message += `Proceeding will use ${subtractAmounts(
-            watchAmount,
-            availableAmount
-        )} token${
-            subtractAmounts(watchAmount, availableAmount) == 1 ? "" : "s"
-        } `;
-        message +=
-            "tied to existing listings, making some listings unfulfillable.";
-
-        return message;
     };
 
     const validCheckboxes = () =>
@@ -92,12 +73,16 @@ export default function EditModal({
     const overAvailable =
         editAmount && canEditAmount && watchAmount > availableAmount;
     const warning =
-        overAvailable && watchAmount <= balance ? warningMessage() : null;
+        overAvailable && watchAmount <= balance
+            ? listingWarning(watchAmount, availableAmount)
+            : null;
 
     const disabled =
         removed ||
         changed ||
         isSubmitting ||
+        !schemaReady ||
+        priceTooPrecise ||
         (!isValid && isDirty) ||
         !validCheckboxes();
 
@@ -243,6 +228,17 @@ export default function EditModal({
                     )}
                 </div>
 
+                {priceTooPrecise ? (
+                    <p className="notification is-danger">
+                        <b>Error</b>: {config.tokens[paymentToken].symbol}{" "}
+                        prices must have at most{" "}
+                        {config.tokens[paymentToken].decimals} decimal places
+                        after the decimal point.
+                    </p>
+                ) : (
+                    <></>
+                )}
+
                 {warning ? (
                     <p className="notification is-warning">
                         <b>Warning</b>: {warning}
@@ -255,6 +251,7 @@ export default function EditModal({
                 ) : (
                     <></>
                 )}
+                {schemaNotice}
             </section>
             <footer className="modal-card-foot">
                 <ActionButton

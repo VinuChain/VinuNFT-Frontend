@@ -1,0 +1,103 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useForm } from "react-hook-form";
+import { joiResolver } from "@hookform/resolvers/joi";
+import { useReturnFocus } from "./returnFocus";
+
+/*
+ * The dialogs' form schemas need a validation library that no page needs in
+ * order to be read, so it is fetched when a dialog is opened.
+ */
+
+let schemas;
+let request;
+
+function loadSchemas() {
+    request ??= import("./schemas").then(
+        (module) => {
+            schemas = module.default;
+        },
+        (error) => {
+            request = undefined;
+            throw error;
+        }
+    );
+    return request;
+}
+
+/**
+ * `useForm` for one of the dialogs' forms. `name` is the form's schema in
+ * schemas.js. The caller must keep its submit button off until `schemaReady`,
+ * and show `schemaNotice`.
+ */
+export function useSchemaForm(name, isOpen, options) {
+    const [status, setStatus] = useState(schemas ? "ready" : "loading");
+    const [attempt, setAttempt] = useState(0);
+    const open = useRef(isOpen);
+    open.current = isOpen;
+
+    const resolver = useCallback(
+        async (values, context, resolverOptions) => {
+            // react-hook-form validates on mount too, and a closed dialog must
+            // not fetch anything. Nothing can be submitted from it.
+            if (!schemas && !open.current) return { values, errors: {} };
+            try {
+                await loadSchemas();
+            } catch {
+                return { values: {}, errors: { schema: { type: "load" } } };
+            }
+            return joiResolver(schemas[name])(values, context, resolverOptions);
+        },
+        [name]
+    );
+
+    const form = useForm({ ...options, mode: "onChange", resolver });
+
+    useEffect(() => {
+        if (!isOpen || status === "ready") return undefined;
+        let replaced = false;
+        setStatus("loading");
+        loadSchemas().then(
+            () => !replaced && setStatus("ready"),
+            (error) => {
+                console.log(error);
+                if (!replaced) setStatus("failed");
+            }
+        );
+        return () => {
+            replaced = true;
+        };
+    }, [isOpen, attempt]);
+
+    // What was typed while the schema was out has not been checked yet.
+    const { isDirty, dirtyFields } = form.formState;
+    useEffect(() => {
+        if (status === "ready" && isDirty) {
+            form.trigger(Object.keys(dirtyFields));
+        }
+    }, [status]);
+
+    const retryButton = useReturnFocus();
+    const schemaNotice =
+        status === "failed" ? (
+            <div className="notification is-danger mt-4" role="alert">
+                <p className="mb-2">
+                    <b>Error</b>: We couldn't load this form. Check your
+                    connection and try again.
+                </p>
+                <button
+                    ref={retryButton}
+                    type="button"
+                    className="button is-small"
+                    onClick={() => setAttempt((count) => count + 1)}
+                >
+                    Try again
+                </button>
+            </div>
+        ) : status === "loading" ? (
+            <p className="help" role="status">
+                Loading the form...
+            </p>
+        ) : null;
+
+    return { ...form, schemaReady: status === "ready", schemaNotice };
+}
