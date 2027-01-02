@@ -35,6 +35,9 @@ import {
     openModal,
 } from "./helpers/browserHarness.mjs";
 
+const wanbridge = await import("../src/common/wanbridge.js");
+const { buildVinuChainRoutes } = wanbridge.default || wanbridge;
+
 const ROUTES = [
     ["/", "Home"],
     ["/marketplace/", "Marketplace"],
@@ -4754,6 +4757,93 @@ test(
             await page.goto(`${origin}/nft/?type=image&id=1`);
             await settledItem(page);
             assert.equal((await axe(page)).contrastPassed("tag is-success"), 1);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "axe finds nothing serious or critical in the mint form with a wallet",
+    { skip: !hasBuild },
+    async () => {
+        const { page, context } = await openFull("/mint/", { wallet: true });
+        try {
+            await page.locator("select#content").selectOption("text/plain");
+            await page.locator('input[name="title"]').fill("Title");
+            await page.locator('input[name="description"]').fill("Text");
+            await page.locator("textarea.textarea").fill("Hello");
+            const mint = page.getByRole("button", { name: "Mint", exact: true });
+            await waitUntil(() => mint.isEnabled(), { label: "a valid form" });
+            await axeFindsNothingSerious(page, "the mint form");
+            // Axe skips a disabled button, so this one has to be judged.
+            assert.equal((await axe(page)).contrastPassed("button is-primary"), 1);
+        } finally {
+            await context.close();
+        }
+    }
+);
+
+test(
+    "axe finds nothing serious or critical in the bridge with a route and a wallet",
+    { skip: !hasBuild },
+    async () => {
+        const context = await browser.newContext({ viewport: DESKTOP });
+        try {
+            const page = await context.newPage();
+            await installMockWallet(page);
+            await routeOffline(page, origin);
+            const end = (chainType, chainName, chainId, decimals, byte) => [
+                { chainType, chainName, chainId },
+                {
+                    symbol: "USDT",
+                    decimals,
+                    address: ethers.utils.getAddress(`0x${byte.repeat(20)}`),
+                },
+            ];
+            const [fromChain, fromToken] = end("VC", "VinuChain", 207, 6, "aa");
+            const [toChain, toToken] = end("BNB", "BNB Chain", 56, 18, "55");
+            const fee = { value: "0", isPercent: false };
+            await page.route(`${origin}/api/**`, (route) => {
+                const url = route.request().url();
+                // Never answered, so the page keeps saying what it waits for.
+                if (url.includes("create-tx")) return;
+                const json = url.includes("token-pairs")
+                    ? {
+                          routes: buildVinuChainRoutes([
+                              {
+                                  tokenPairID: "1",
+                                  symbol: "USDT",
+                                  fromChain,
+                                  fromToken,
+                                  toChain,
+                                  toToken,
+                              },
+                          ]),
+                      }
+                    : {
+                          success: true,
+                          data: {
+                              minQuota: "1000000",
+                              maxQuota: "1000000000",
+                              networkFee: fee,
+                              operationFee: fee,
+                          },
+                      };
+                return route.fulfill({ json });
+            });
+            await page.goto(`${origin}/bridge/?direction=out`);
+            await connectWallet(page);
+            await page.locator(".bridge-metrics").waitFor();
+            await page.locator("input").first().fill("5");
+            await page
+                .getByRole("button", { name: /Bridge with WanBridge/i })
+                .click();
+            await page.getByText("Preparing WanBridge transaction").waitFor();
+            await axeFindsNothingSerious(page, "the bridge");
+            const { contrastPassed } = await axe(page);
+            assert.equal(contrastPassed("notification is-success"), 1);
+            assert.equal(contrastPassed("notification is-info"), 1);
         } finally {
             await context.close();
         }
