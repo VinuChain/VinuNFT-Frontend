@@ -724,7 +724,8 @@ test(
         const { context, card, button, gate } = await openForm(
             {
                 ...FORMS.Burn,
-                fill: (card) => card.locator('input[name="amount"]').fill("1e3"),
+                fill: (card) =>
+                    card.locator('input[name="amount"]').fill("1e3"),
             },
             "hold"
         );
