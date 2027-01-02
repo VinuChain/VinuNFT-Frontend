@@ -1221,7 +1221,8 @@ const SANITIZER_MARKER = "clobberPrefix";
 
 const VIEWERS = {
     HTML: "data:text/html,<p>seen</p><script>unseen()</script>",
-    Markdown: "data:text/markdown,seen<script>unseen()</script>",
+    // Its own block: inline raw HTML loses its tags and keeps its text.
+    Markdown: "data:text/markdown,seen%0A%0A<script>unseen()</script>",
 };
 
 /** The item page of a token, with the sanitiser served, held or failed. */

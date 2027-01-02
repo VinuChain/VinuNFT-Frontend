@@ -18,6 +18,7 @@ import {
     answerCall,
     ifaces,
     nftPageAnswers,
+    chainAnswers,
     BLOCK,
     TEST_ACCOUNT,
 } from "./helpers/browserHarness.mjs";
@@ -580,7 +581,20 @@ const FORMS = {
         open: /^Gift$/,
         fill: (card) => card.locator('input[name="to"]').fill(OTHER_SELLER),
     },
-    Buy: { answers: sellerAnswers, open: /^Buy$/ },
+    // With WVC to pay with, so that its button can come on.
+    Buy: {
+        answers: () => ({
+            ...sellerAnswers(),
+            ...chainAnswers([
+                {
+                    to: "wvc",
+                    fn: "balanceOf",
+                    returns: [ethers.utils.parseEther("100")],
+                },
+            ]),
+        }),
+        open: /^Buy$/,
+    },
 };
 
 async function openForm({ answers, open, fill }, mode) {

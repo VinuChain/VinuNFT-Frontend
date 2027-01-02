@@ -94,9 +94,8 @@ export function useSchemaForm(name, isOpen, options) {
                 </button>
             </div>
         ) : status === "loading" ? (
-            <p className="help" role="status">
-                Loading the form...
-            </p>
+            // Not a live region: the dialogs already have theirs.
+            <p className="help">Loading the form...</p>
         ) : null;
 
     return { ...form, schemaReady: status === "ready", schemaNotice };
